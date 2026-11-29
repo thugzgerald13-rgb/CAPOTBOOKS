@@ -3,7 +3,7 @@
 // CAPOTBOOKS Report Center (Phase 1 + Phase 2).
 
 import type { Client, GeneralLedgerAccount, GeneralLedgerEntry } from '../types';
-import { entryDateKey, getCurrentYear, normalizeIsoDate } from './accountingBalances';
+import { entryDateKey, normalizeIsoDate } from './accountingBalances';
 
 export type ReportSourceId =
   | 'gl_entries'
@@ -872,7 +872,7 @@ export function executeReport(
   // PHASE 2 MODE A: 12-MONTH SIDE-BY-SIDE PIVOT MATRIX (Jan .. Dec + Total)
   // =========================================================================
   if (def.viewMode === 'pivot_monthly' && source.dateField && primaryMetric) {
-    const year = def.pivotYear || getCurrentYear();
+    const year = def.pivotYear || new Date().getFullYear();
     const yearRange = { start: `${year}-01-01`, end: `${year}-12-31`, label: `12-Month Matrix (${year})` };
     const rawRows = extractSourceRows(client, def.sourceId, yearRange);
     const filtered = filterRowsForRange(rawRows, source, yearRange, def.filters || [], fieldMap);

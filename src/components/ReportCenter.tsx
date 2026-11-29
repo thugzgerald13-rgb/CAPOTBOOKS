@@ -29,7 +29,7 @@ import {
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { getClientLegalDisplayName, getCurrentYear } from '../lib/accountingBalances';
+import { getClientLegalDisplayName } from '../lib/accountingBalances';
 import { cn, generateCSV } from '../lib/utils';
 import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
 import {
@@ -103,7 +103,7 @@ const makeBlankCustomReport = (sourceId: ReportSourceId = 'sales'): ReportDefini
     groupBy: '',
     viewMode: 'table',
     pivotMetric: src.defaultMetric,
-    pivotYear: getCurrentYear(),
+    pivotYear: new Date().getFullYear(),
     comparePrior: false,
     sortBy: src.dateField || src.defaultColumns[0],
     sortDir: 'desc',
@@ -259,7 +259,7 @@ export function ReportCenter() {
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
   // Phase 2: Budget vs. Actual state
-  const [budgetYear, setBudgetYear] = useState<number>(() => getCurrentYear());
+  const [budgetYear, setBudgetYear] = useState<number>(() => new Date().getFullYear());
   const [budgetsByAccount, setBudgetsByAccount] = useState<Record<string, number>>({});
 
   // Load saved custom reports + favorites
@@ -431,7 +431,7 @@ export function ReportCenter() {
   const handleOpenReport = (rep: ReportDefinition) => {
     setActiveReport({
       ...rep,
-      pivotYear: rep.pivotYear || getCurrentYear(),
+      pivotYear: rep.pivotYear || new Date().getFullYear(),
       filters: (rep.filters || []).map(f => ({ ...f })),
     });
     setViewerSearch('');
@@ -446,7 +446,7 @@ export function ReportCenter() {
       name: rep.isBuiltIn ? `${rep.name} (Custom)` : rep.name,
       category: 'custom',
       isBuiltIn: false,
-      pivotYear: rep.pivotYear || getCurrentYear(),
+      pivotYear: rep.pivotYear || new Date().getFullYear(),
       filters: (rep.filters || []).map(f => ({ ...f })),
       columns: [...rep.columns],
     };
@@ -675,7 +675,7 @@ export function ReportCenter() {
   }
 
   const legalName = getClientLegalDisplayName(currentClient);
-  const currentYr = getCurrentYear();
+  const currentYr = new Date().getFullYear();
   const yearChoices = [currentYr + 1, currentYr, currentYr - 1, currentYr - 2, currentYr - 3];
 
   return (
