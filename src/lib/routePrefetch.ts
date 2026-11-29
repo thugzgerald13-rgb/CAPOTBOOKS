@@ -20,6 +20,7 @@ const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
   'purchase-journal': () => import('../components/PurchasesJournal'),
   'cash-disbursement': () => import('../components/CashDisbursementsJournal'),
   'cash-receipt': () => import('../components/CashReceiptsJournal'),
+  reports: () => import('../components/ReportCenter'),
   pl: () => import('../components/ProfitAndLoss'),
   balancesheet: () => import('../components/BalanceSheet'),
   trialbalance: () => import('../components/Extras'),

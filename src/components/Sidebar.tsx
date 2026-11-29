@@ -179,6 +179,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   ];
 
   const reportItems = [
+    { id: 'reports', label: 'Report Center & Builder', icon: BarChart3 },
     { id: 'trialbalance', label: 'Trial Balance', icon: Scale },
     { id: 'balancesheet', label: 'Balance Sheet', icon: Landmark },
     { id: 'pl', label: 'Profit & Loss', icon: TrendingUp },
@@ -231,6 +232,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     { label: 'Cash Disbursement Book', pageId: 'cash-disbursement', icon: CreditCard, keywords: 'cash disbursement cdb book' },
     { label: 'Cash Receipt Journal', pageId: 'cash-receipt', icon: Wallet, keywords: 'cash receipt crj book' },
     { label: 'Bank Reconciliation', pageId: 'bank-reconciliation', icon: Landmark, keywords: 'bank reconciliation statement csv ofx bdo bpi gcash maya cleared uncleared match' },
+    { label: 'Report Center & Builder', pageId: 'reports', icon: BarChart3, keywords: 'report center custom report builder advanced reporting presets vat ewt sales expenses inventory' },
     { label: 'Trial Balance', pageId: 'trialbalance', icon: Scale, keywords: 'trial balance tb report' },
     { label: 'Balance Sheet', pageId: 'balancesheet', icon: Landmark, keywords: 'balance sheet bs financial position' },
     { label: 'Profit & Loss', pageId: 'pl', icon: TrendingUp, keywords: 'profit loss pnl income statement' },
@@ -813,8 +815,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               title={isCollapsed ? "Reports" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
-                (isReportsOpen || ['trialbalance','balancesheet','pl','assetlapsing'].includes(displayPage)) ? "bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                (!canUse('view_reports') || !['trialbalance','balancesheet','pl','assetlapsing'].some(canUsePage)) && 'hidden',
+                (isReportsOpen || ['reports','trialbalance','balancesheet','pl','assetlapsing'].includes(displayPage)) ? "bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                (!canUse('view_reports') || !['reports','trialbalance','balancesheet','pl','assetlapsing'].some(canUsePage)) && 'hidden',
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >

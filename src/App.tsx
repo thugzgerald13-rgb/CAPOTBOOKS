@@ -47,6 +47,7 @@ const ProfitAndLoss = lazy(() => import('./components/ProfitAndLoss').then(m => 
 const BalanceSheet = lazy(() => import('./components/BalanceSheet').then(m => ({ default: m.BalanceSheet })));
 const CashFlow = lazy(() => import('./components/CashFlow').then(m => ({ default: m.CashFlow })));
 const AssetLapsing = lazy(() => import('./components/AssetLapsing').then(m => ({ default: m.AssetLapsing })));
+const ReportCenter = lazy(() => import('./components/ReportCenter').then(m => ({ default: m.ReportCenter })));
 const Extras = lazy(() => import('./components/Extras').then(m => ({ default: m.Extras })));
 const AdminSettings = lazy(() => import('./components/AdminSettings').then(m => ({ default: m.AdminSettings })));
 const Diagnostics = lazy(() => import('./components/Diagnostics').then(m => ({ default: m.Diagnostics })));
@@ -265,7 +266,7 @@ function AppLayout() {
             <Route path="/team" element={<Swappable slot="page.team" Universal={TeamSettings} />} />
             <Route path="/clients" element={<Swappable slot="page.clients" Universal={Extras} />} />
             <Route path="/business" element={<Swappable slot="page.business" Universal={Extras} />} />
-            <Route path="/reports" element={<Swappable slot="page.reports" Universal={Extras} />} />
+            <Route path="/reports" element={<Swappable slot="page.reports" Universal={ReportCenter} />} />
             <Route path="/books" element={<Swappable slot="page.books" Universal={Extras} />} />
             <Route path="/taxnotes" element={<Swappable slot="page.taxnotes" Universal={Extras} />} />
             <Route path="/trialbalance" element={<Swappable slot="page.trialbalance" Universal={Extras} />} />
