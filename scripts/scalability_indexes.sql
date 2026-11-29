@@ -59,9 +59,13 @@ BEGIN
     CREATE INDEX IF NOT EXISTS idx_billing_invoices_client_date
       ON public.billing_invoices (client_id, date DESC);
   END IF;
-  IF to_regclass('public.tin_entries') IS NOT NULL THEN
+  IF to_regclass('public.tin_entries') IS NOT NULL
+     AND EXISTS (
+       SELECT 1 FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'tin_entries' AND column_name = 'party_type'
+     ) THEN
     CREATE INDEX IF NOT EXISTS idx_tin_entries_client_type
-      ON public.tin_entries (client_id, entry_type);
+      ON public.tin_entries (client_id, party_type);
   END IF;
   IF to_regclass('public.app_files') IS NOT NULL THEN
     CREATE INDEX IF NOT EXISTS idx_app_files_client_folder
