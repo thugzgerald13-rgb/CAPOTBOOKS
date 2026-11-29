@@ -12,7 +12,6 @@ import {
 } from '../lib/accountingBalances';
 import { generateCSV } from '../lib/utils';
 import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
-import { exportAfBundle, type AfsSheetRow } from '../lib/afsExport';
 import { NET_INCOME_ID } from '../utils/fileParser';
 import ImportDataModal from './ImportDataModal';
 import { useImportedData, ImportedDataToolbar, ReportYearSelect, ReportAmount } from './ImportedData';
@@ -40,7 +39,6 @@ function formatAsOfLabel(iso: string): string {
 }
 
 export function BalanceSheet() {
-  const canExport = usePermission('export_data');
   const canEdit = usePermission('edit_transactions');
 
   const { currentClient, currentClientId, saveFinancialReportSnapshot } = useAccounting();
@@ -186,33 +184,7 @@ export function BalanceSheet() {
   const update = (field: 'companyName' | 'address' | 'reportName', value: string) =>
     saveFinancialReportSnapshot('Balance Sheet', { ...data, [field]: value });
 
-  const [notes, setNotes] = useState<string>(data.notes || '');
   const [drilldown, setDrilldown] = useState<DrilldownTarget | null>(null);
-  const saveNotes = () => saveFinancialReportSnapshot('Balance Sheet', { ...data, notes });
-
-  const rowsFor = (items: Line[], sign: 'debit' | 'credit'): AfsSheetRow[] =>
-    items.map(x => ({ account: (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), current: amt(x, sign, 'cur'), prior: amt(x, sign, 'prior') }));
-
-  const handleExportBundle = () => {
-    exportAfBundle({
-      company: data.companyName,
-      period: formatAsOfLabel(effectiveAsOf),
-      balanceSheet: [
-        ...rowsFor(assets, 'debit'),
-        { account: 'TOTAL ASSETS', current: T.assetTotal, prior: P.assetTotal },
-        ...rowsFor(liabilities, 'credit'),
-        { account: 'TOTAL LIABILITIES', current: T.liabilityTotal, prior: P.liabilityTotal },
-        ...rowsFor(equity, 'credit'),
-        { account: 'Current Year Net Income', current: T.netIncome, prior: P.netIncome },
-        { account: 'TOTAL EQUITY', current: T.totalEquity, prior: P.totalEquity },
-      ],
-      incomeStatement: [],
-      cashFlow: [],
-      notes: notes || '(Notes to financial statements — to be completed by the accountant.)',
-      filename: `AFS-bundle-${effectiveYear}.xlsx`,
-    });
-  };
-
   const handleExportCsv = () => {
     const header = [
       'Section', 'Account', String(effectiveYear),
@@ -433,26 +405,7 @@ export function BalanceSheet() {
                 <div className="text-xs font-medium mt-1">{effectiveYear - 1} column differs by {formatAccountAmount(diffPrior)}</div>
               )}
             </div>
-            <div className="no-print flex justify-end">
-              <button type="button" onClick={handleExportBundle} disabled={!canExport} className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed" title={canExport ? 'Export AFS Bundle' : 'Export Data permission not granted'}>
-                <FileDown className="w-4 h-4" /> Export AFS Bundle (.xlsx)
-              </button>
-            </div>
-            <div className={`mt-4 ${notes.trim() ? "" : "no-print"}`}>
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Notes to Financial Statements</div>
-              <textarea
-                disabled={!canEdit}
-                title={canEdit ? undefined : 'Edit Transactions permission not granted'}
-                value={notes}
-                onChange={e => setNotes(e.target.value)}
-                onBlur={saveNotes}
-                placeholder="Enter notes to the financial statements here — saved automatically on blur."
-                rows={5}
-                className="w-full text-xs border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-              />
-            </div>
-
-          </div>
+</div>
         </div>
       </div>
 
