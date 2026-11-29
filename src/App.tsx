@@ -62,7 +62,7 @@ const PlanBillingPage = lazy(() => import('./components/PlanBillingPage').then(m
 const TeamSettings = lazy(() => import('./components/TeamSettings').then(m => ({ default: m.TeamSettings })));
 const PaymentApproval = lazy(() => import('./components/PaymentApproval').then(m => ({ default: m.PaymentApproval })));
 const EisCenter = lazy(() => import('./components/EisCenter').then(m => ({ default: m.EisCenter })));
-const PayrollHub = lazy(() => import('./payroll/PayrollHub').then(m => ({ default: m.PayrollHub })));
+const UniversalPayroll = lazy(() => import('./components/UniversalPayroll').then(m => ({ default: m.UniversalPayroll })));
 const PharmacyPos = lazy(() => import('./components/pos/PharmacyPos').then(m => ({ default: m.default })));
 
 /**
@@ -286,8 +286,8 @@ function AppLayout() {
             <Route path="/alphalist" element={<Swappable slot="page.alphalist" Universal={Alphalist} />} />
             <Route path="/compliance-tracker" element={<Swappable slot="page.compliance-tracker" Universal={ComplianceTracker} />} />
             <Route path="/eis-center" element={<Swappable slot="page.eis-center" Universal={EisCenter} />} />
-            <Route path="/payroll" element={<Swappable slot="page.payroll" Universal={PayrollHub} componentProps={{ company: payrollCompany, initialPage: 'dashboard' as const }} />} />
-            <Route path="/payroll/settings" element={<Swappable slot="page.payroll-settings" Universal={PayrollHub} componentProps={{ company: payrollCompany, initialPage: 'settings' as const }} />} />
+            <Route path="/payroll" element={<Swappable slot="page.payroll" Universal={UniversalPayroll} componentProps={{ company: payrollCompany, initialPage: 'dashboard' as const }} />} />
+            <Route path="/payroll/settings" element={<Swappable slot="page.payroll-settings" Universal={UniversalPayroll} componentProps={{ company: payrollCompany, initialPage: 'settings' as const }} />} />
             <Route path="/ap-workspace" element={<Navigate to="/purchases/ap" replace />} />
             <Route path="/functions" element={<Navigate to="/account-settings" replace />} />
           </Routes>

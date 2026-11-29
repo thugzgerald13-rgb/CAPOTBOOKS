@@ -36,6 +36,25 @@ registerComponentVariant('page.inventory', {
   load: () => import('./pages/PharmacyInventory'),
 });
 
+// Enterprise Payroll Suite — full HRIS, DTR, Leave/OT & multi-branch payroll
+// (moved from universal PayrollHub into custom variants).
+// Assigned from Developer System Config -> UI Variants -> slots `page.payroll`
+// and `page.payroll-settings`.
+registerComponentVariant('page.payroll', {
+  id: 'enterprise-payroll',
+  label: 'Enterprise — Full Payroll Suite (HRIS / DTR / Compliance)',
+  description: 'Enterprise-grade PayrollHub with full DTR, attendance, leave/OT workflows, and compliance suite.',
+  load: () => import('./pages/EnterprisePayroll'),
+});
+
+registerComponentVariant('page.payroll-settings', {
+  id: 'enterprise-payroll-settings',
+  label: 'Enterprise — Payroll Settings',
+  description: 'Settings view for the Enterprise-grade PayrollHub.',
+  load: () => import('./pages/EnterprisePayroll'),
+});
+
+
 // registerComponentVariant('page.sales', {
 //   id: 'acme-sales',                       // stored in the database — never rename once assigned
 //   label: 'Acme — Sales (with approval column)',
