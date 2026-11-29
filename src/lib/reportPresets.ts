@@ -40,6 +40,69 @@ export const REPORT_CATEGORY_META: Record<
 
 export const BUILT_IN_REPORT_PRESETS: ReportDefinition[] = [
   // =========================================================================
+  // PHASE 3: BRANCH / CLASS & PROJECT / JOB COSTING (4)
+  // =========================================================================
+  {
+    id: 'dim-sales-by-branch',
+    name: 'Sales by Branch / Class Summary',
+    description: 'Revenue, Output VAT, and gross sales grouped by Branch or Department tag.',
+    category: 'sales',
+    industries: ['all'],
+    sourceId: 'sales',
+    columns: ['branchTag', 'netOfVat', 'outputTax', 'amount'],
+    datePreset: 'this_year',
+    filters: [],
+    groupBy: 'branchTag',
+    sortBy: 'amount',
+    sortDir: 'desc',
+    isBuiltIn: true,
+  },
+  {
+    id: 'dim-expenses-by-branch',
+    name: 'Expenses by Branch / Class Summary',
+    description: 'Operating spend and Input VAT grouped by Branch or Department tag.',
+    category: 'purchases',
+    industries: ['all'],
+    sourceId: 'purchases',
+    columns: ['branchTag', 'netOfVat', 'inputTax', 'amount'],
+    datePreset: 'this_year',
+    filters: [],
+    groupBy: 'branchTag',
+    sortBy: 'amount',
+    sortDir: 'desc',
+    isBuiltIn: true,
+  },
+  {
+    id: 'dim-sales-by-project',
+    name: 'Sales by Project / Job Summary',
+    description: 'Contract revenue and Output VAT grouped by Project or Job tag.',
+    category: 'sales',
+    industries: ['construction', 'general-services', 'manufacturing'],
+    sourceId: 'sales',
+    columns: ['projectTag', 'netOfVat', 'outputTax', 'amount'],
+    datePreset: 'this_year',
+    filters: [],
+    groupBy: 'projectTag',
+    sortBy: 'amount',
+    sortDir: 'desc',
+    isBuiltIn: true,
+  },
+  {
+    id: 'dim-expenses-by-project',
+    name: 'Expenses by Project / Job Summary',
+    description: 'Direct job costs and vendor bills grouped by Project or Job tag.',
+    category: 'purchases',
+    industries: ['construction', 'general-services', 'manufacturing'],
+    sourceId: 'purchases',
+    columns: ['projectTag', 'netOfVat', 'inputTax', 'amount'],
+    datePreset: 'this_year',
+    filters: [],
+    groupBy: 'projectTag',
+    sortBy: 'amount',
+    sortDir: 'desc',
+    isBuiltIn: true,
+  },
+  // =========================================================================
   // PHASE 2 HIGHLIGHTS: 12-MONTH PIVOT MATRICES (8)
   // =========================================================================
   {

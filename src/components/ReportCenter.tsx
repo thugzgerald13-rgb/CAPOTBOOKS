@@ -25,6 +25,8 @@ import {
   Shield,
   TrendingUp,
   TrendingDown,
+  FolderKanban,
+  CalendarClock,
 } from 'lucide-react';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
@@ -49,8 +51,26 @@ import {
   type ReportViewMode,
 } from '../lib/reportEngine';
 import { BUILT_IN_REPORT_PRESETS, REPORT_CATEGORY_META } from '../lib/reportPresets';
+import {
+  EMPTY_DIMENSIONS,
+  deleteDimensionCatalogCloud,
+  loadDimensionsCloud,
+  loadDimensionsLocal,
+  loadSchedulesCloud,
+  loadSchedulesLocal,
+  saveDimensionsLocal,
+  saveSchedulesLocal,
+  txDimensionKey,
+  upsertDimensionCatalogCloud,
+  upsertTxDimensionCloud,
+  type ClientDimensionsState,
+  type DimensionTxType,
+  type ScheduledReportPack,
+  type TransactionDimensionTag,
+} from '../lib/dimensions';
+import { DimensionsAndJobCostingPanel, ScheduledPacksPanel } from './ReportPhase3Panels';
 
-type ActiveView = 'library' | 'viewer' | 'builder' | 'budget';
+type ActiveView = 'library' | 'viewer' | 'builder' | 'budget' | 'dimensions' | 'schedules';
 type CategoryTab = 'all' | 'favorites' | 'recommended' | 'matrix' | 'comparative' | ReportCategory;
 
 const DATE_PRESET_OPTIONS: Array<{ value: DatePreset; label: string }> = [
@@ -262,6 +282,10 @@ export function ReportCenter() {
   const [budgetYear, setBudgetYear] = useState<number>(() => new Date().getFullYear());
   const [budgetsByAccount, setBudgetsByAccount] = useState<Record<string, number>>({});
 
+  // Phase 3: Dimensions (Branch/Project) & Scheduled Report Packs
+  const [dimensions, setDimensions] = useState<ClientDimensionsState>(EMPTY_DIMENSIONS);
+  const [schedules, setSchedules] = useState<ScheduledReportPack[]>([]);
+
   // Load saved custom reports + favorites
   useEffect(() => {
     if (!currentClient || !isAdmin) return;
@@ -311,6 +335,156 @@ export function ReportCenter() {
       cancelled = true;
     };
   }, [clientId, currentClient, isAdmin, user?.id]);
+
+  // Phase 3: Load dimensions & scheduled packs (cloud + localStorage fallback)
+  useEffect(() => {
+    if (!currentClient || !isAdmin) return;
+    let cancelled = false;
+    setDimensions(loadDimensionsLocal(clientId));
+    setSchedules(loadSchedulesLocal(clientId));
+
+    if (isSupabaseConfigured && user?.id) {
+      loadDimensionsCloud(user.id, clientId).then(cloudDim => {
+        if (cancelled || !cloudDim) return;
+        setDimensions(cloudDim);
+        saveDimensionsLocal(clientId, cloudDim);
+      });
+      loadSchedulesCloud(user.id, clientId).then(cloudSched => {
+        if (cancelled || !cloudSched) return;
+        setSchedules(cloudSched);
+        saveSchedulesLocal(clientId, cloudSched);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [clientId, currentClient, isAdmin, user?.id]);
+
+  const handleAddDimension = (dimType: 'branch' | 'project', name: string) => {
+    setDimensions(prev => {
+      const listKey = dimType === 'branch' ? 'branches' : 'projects';
+      if (prev[listKey].includes(name)) return prev;
+      const next: ClientDimensionsState = {
+        ...prev,
+        [listKey]: [...prev[listKey], name].sort(),
+      };
+      saveDimensionsLocal(clientId, next);
+      return next;
+    });
+    upsertDimensionCatalogCloud(user?.id, clientId, dimType, name);
+  };
+
+  const handleRemoveDimension = (dimType: 'branch' | 'project', name: string) => {
+    setDimensions(prev => {
+      const listKey = dimType === 'branch' ? 'branches' : 'projects';
+      const next: ClientDimensionsState = {
+        ...prev,
+        [listKey]: prev[listKey].filter(x => x !== name),
+      };
+      saveDimensionsLocal(clientId, next);
+      return next;
+    });
+    deleteDimensionCatalogCloud(user?.id, clientId, dimType, name);
+  };
+
+  const handleAssignTxDimension = (
+    txType: DimensionTxType,
+    txId: string | number,
+    tag: TransactionDimensionTag
+  ) => {
+    const key = txDimensionKey(txType, txId);
+    setDimensions(prev => {
+      const next: ClientDimensionsState = {
+        ...prev,
+        assignments: { ...prev.assignments, [key]: tag },
+      };
+      saveDimensionsLocal(clientId, next);
+      return next;
+    });
+    upsertTxDimensionCloud(user?.id, clientId, txType, txId, tag);
+  };
+
+  const handleBulkAssignDimensions = (
+    items: Array<{ txType: DimensionTxType; txId: string | number }>,
+    patch: Partial<TransactionDimensionTag>
+  ) => {
+    setDimensions(prev => {
+      const nextAssignments = { ...prev.assignments };
+      items.forEach(({ txType, txId }) => {
+        const key = txDimensionKey(txType, txId);
+        const cur = nextAssignments[key] || { branchTag: '', projectTag: '' };
+        const updated: TransactionDimensionTag = {
+          branchTag: 'branchTag' in patch ? patch.branchTag || '' : cur.branchTag,
+          projectTag: 'projectTag' in patch ? patch.projectTag || '' : cur.projectTag,
+        };
+        nextAssignments[key] = updated;
+        upsertTxDimensionCloud(user?.id, clientId, txType, txId, updated);
+      });
+      const next = { ...prev, assignments: nextAssignments };
+      saveDimensionsLocal(clientId, next);
+      return next;
+    });
+  };
+
+  const handleSaveSchedule = async (pack: ScheduledReportPack) => {
+    let finalPack = pack;
+    if (isSupabaseConfigured && user?.id) {
+      try {
+        const { data, error } = await supabase
+          .from('report_schedules')
+          .insert({
+            user_id: user.id,
+            client_id: clientId,
+            name: pack.name,
+            frequency: pack.frequency,
+            schedule_day: pack.scheduleDay,
+            recipients: pack.recipients,
+            report_ids: pack.reportIds,
+            is_active: pack.isActive,
+          })
+          .select('id')
+          .single();
+        if (!error && data?.id) {
+          finalPack = { ...pack, id: String(data.id) };
+        }
+      } catch {
+        // Fallback to localStorage
+      }
+    }
+    setSchedules(prev => {
+      const next = [finalPack, ...prev];
+      saveSchedulesLocal(clientId, next);
+      return next;
+    });
+  };
+
+  const handleDeleteSchedule = (id: string) => {
+    setSchedules(prev => {
+      const next = prev.filter(s => s.id !== id);
+      saveSchedulesLocal(clientId, next);
+      return next;
+    });
+    if (isSupabaseConfigured && user?.id && /^[0-9a-f-]{36}$/i.test(id)) {
+      supabase.from('report_schedules').delete().eq('id', id).eq('user_id', user.id).then(() => {});
+    }
+  };
+
+  const handleToggleSchedule = (id: string) => {
+    setSchedules(prev => {
+      const next = prev.map(s => (s.id === id ? { ...s, isActive: !s.isActive } : s));
+      saveSchedulesLocal(clientId, next);
+      const target = next.find(s => s.id === id);
+      if (target && isSupabaseConfigured && user?.id && /^[0-9a-f-]{36}$/i.test(id)) {
+        supabase
+          .from('report_schedules')
+          .update({ is_active: target.isActive, updated_at: new Date().toISOString() })
+          .eq('id', id)
+          .eq('user_id', user.id)
+          .then(() => {});
+      }
+      return next;
+    });
+  };
 
   // Load budgets for active client & year
   useEffect(() => {
@@ -412,13 +586,13 @@ export function ReportCenter() {
 
   const execution = useMemo(() => {
     if (!activeReport) return null;
-    return executeReport(currentClient, activeReport, viewerSearch);
-  }, [activeReport, currentClient, viewerSearch]);
+    return executeReport(currentClient, activeReport, viewerSearch, dimensions);
+  }, [activeReport, currentClient, viewerSearch, dimensions]);
 
   const builderPreview = useMemo(() => {
     if (view !== 'builder') return null;
-    return executeReport(currentClient, draft, '');
-  }, [currentClient, draft, view]);
+    return executeReport(currentClient, draft, '', dimensions);
+  }, [currentClient, draft, view, dimensions]);
 
   const budgetRows = useMemo(
     () => (view === 'budget' ? computeBudgetVsActual(currentClient, budgetYear, budgetsByAccount) : []),
@@ -729,6 +903,32 @@ export function ReportCenter() {
           >
             <Target className="w-3.5 h-3.5" />
             Budget vs. Actual
+          </button>
+
+          <button
+            onClick={() => setView('dimensions')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-all',
+              view === 'dimensions'
+                ? 'bg-purple-600 text-white border-purple-600'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <FolderKanban className="w-3.5 h-3.5" />
+            Branches &amp; Jobs
+          </button>
+
+          <button
+            onClick={() => setView('schedules')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-all',
+              view === 'schedules'
+                ? 'bg-indigo-600 text-white border-indigo-600'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <CalendarClock className="w-3.5 h-3.5" />
+            Scheduled Packs ({schedules.length})
           </button>
 
           <button
@@ -1920,6 +2120,35 @@ export function ReportCenter() {
             )}
           </div>
         </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* VIEW 5: PHASE 3 BRANCHES / CLASSES & JOB COSTING                  */}
+      {/* ================================================================= */}
+      {view === 'dimensions' && (
+        <DimensionsAndJobCostingPanel
+          client={currentClient}
+          dimensions={dimensions}
+          onAddDimension={handleAddDimension}
+          onRemoveDimension={handleRemoveDimension}
+          onAssignTx={handleAssignTxDimension}
+          onBulkAssign={handleBulkAssignDimensions}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* VIEW 6: PHASE 3 SCHEDULED REPORT PACKS                            */}
+      {/* ================================================================= */}
+      {view === 'schedules' && (
+        <ScheduledPacksPanel
+          client={currentClient}
+          dimensions={dimensions}
+          allReports={allReports}
+          schedules={schedules}
+          onSaveSchedule={handleSaveSchedule}
+          onDeleteSchedule={handleDeleteSchedule}
+          onToggleActive={handleToggleSchedule}
+        />
       )}
 
       {/* Clickable GL Drill-Down Modal */}

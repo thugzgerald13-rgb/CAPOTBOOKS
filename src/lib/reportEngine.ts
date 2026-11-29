@@ -4,6 +4,7 @@
 
 import type { Client, GeneralLedgerAccount, GeneralLedgerEntry } from '../types';
 import { entryDateKey, normalizeIsoDate } from './accountingBalances';
+import { txDimensionKey, type ClientDimensionsState } from './dimensions';
 
 export type ReportSourceId =
   | 'gl_entries'
@@ -233,6 +234,8 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
       { key: 'outputTax', label: 'Output VAT', type: 'currency', defaultAgg: 'sum', align: 'right' },
       { key: 'amount', label: 'Gross Amount', type: 'currency', defaultAgg: 'sum', align: 'right' },
       { key: 'eisStatus', label: 'EIS Status', type: 'string', groupable: true },
+      { key: 'branchTag', label: 'Branch / Class', type: 'string', groupable: true },
+      { key: 'projectTag', label: 'Project / Job', type: 'string', groupable: true },
       { key: 'desc', label: 'Description', type: 'string' },
     ],
   },
@@ -265,6 +268,8 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
       { key: 'whtRate', label: 'WHT Rate %', type: 'percent', defaultAgg: 'avg', align: 'right' },
       { key: 'whtAmount', label: 'EWT Withheld', type: 'currency', defaultAgg: 'sum', align: 'right' },
       { key: 'amount', label: 'Gross Amount', type: 'currency', defaultAgg: 'sum', align: 'right' },
+      { key: 'branchTag', label: 'Branch / Class', type: 'string', groupable: true },
+      { key: 'projectTag', label: 'Project / Job', type: 'string', groupable: true },
       { key: 'transactionDetails', label: 'Details', type: 'string' },
     ],
   },
@@ -360,6 +365,8 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
       { key: 'month', label: 'Month', type: 'string', groupable: true },
       { key: 'year', label: 'Year', type: 'string', groupable: true },
       { key: 'reference', label: 'JV Ref #', type: 'string', groupable: true },
+      { key: 'branchTag', label: 'Branch / Class', type: 'string', groupable: true },
+      { key: 'projectTag', label: 'Project / Job', type: 'string', groupable: true },
       { key: 'memo', label: 'Memo / Narration', type: 'string' },
       { key: 'accountId', label: 'Account Code', type: 'string', groupable: true },
       { key: 'accountName', label: 'Account Name', type: 'string', groupable: true },
@@ -519,7 +526,8 @@ export function resolvePriorDatePreset(
 export function extractSourceRows(
   client: Client,
   sourceId: ReportSourceId,
-  dateRange?: { start: string | null; end: string | null }
+  dateRange?: { start: string | null; end: string | null },
+  dimensions?: ClientDimensionsState
 ): ReportResultRow[] {
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -595,6 +603,7 @@ export function extractSourceRows(
     case 'sales': {
       return (client.sales || []).map((s, idx) => {
         const date = normalizeIsoDate(s.date);
+        const dim = dimensions?.assignments?.[txDimensionKey('sales', s.id)];
         return {
           _rowKey: String(s.id ?? idx),
           date,
@@ -610,6 +619,8 @@ export function extractSourceRows(
           outputTax: toNum(s.outputTax),
           amount: toNum(s.amount),
           eisStatus: s.eisStatus || 'Not Transmitted',
+          branchTag: dim?.branchTag || 'Unassigned',
+          projectTag: dim?.projectTag || 'Unassigned',
           desc: s.desc || '',
         };
       });
@@ -618,6 +629,7 @@ export function extractSourceRows(
     case 'purchases': {
       return (client.purchases || []).map((p, idx) => {
         const date = normalizeIsoDate(p.date);
+        const dim = dimensions?.assignments?.[txDimensionKey('purchases', p.id)];
         const amount = toNum(p.amount);
         const inputTax = toNum(p.inputTax);
         return {
@@ -642,6 +654,8 @@ export function extractSourceRows(
           whtRate: toNum(p.whtRate),
           whtAmount: toNum(p.whtAmount),
           amount,
+          branchTag: dim?.branchTag || 'Unassigned',
+          projectTag: dim?.projectTag || 'Unassigned',
           transactionDetails: p.transactionDetails || '',
         };
       });
@@ -741,6 +755,7 @@ export function extractSourceRows(
       const rows: ReportResultRow[] = [];
       (client.journalVouchers || []).forEach((jv, jIdx) => {
         const date = normalizeIsoDate(jv.date);
+        const dim = dimensions?.assignments?.[txDimensionKey('jv', jv.id)];
         (jv.lines || []).forEach((line, lIdx) => {
           const debit = toNum(line.debit);
           const credit = toNum(line.credit);
@@ -752,6 +767,8 @@ export function extractSourceRows(
             month: monthKeyOf(date),
             year: yearKeyOf(date),
             reference: jv.reference || '',
+            branchTag: dim?.branchTag || 'Unassigned',
+            projectTag: dim?.projectTag || 'Unassigned',
             memo: jv.memo || '',
             accountId: line.accountId || '',
             accountName: line.accountName || '',
@@ -845,7 +862,8 @@ function pickPrimaryMetric(def: ReportDefinition, source: ReportSourceDef, field
 export function executeReport(
   client: Client | null,
   def: ReportDefinition,
-  quickSearch = ''
+  quickSearch = '',
+  dimensions?: ClientDimensionsState
 ): ReportExecutionResult {
   const source = REPORT_SOURCES[def.sourceId];
   const dateRange = resolveDatePreset(def.datePreset, def.customStartDate, def.customEndDate);
@@ -874,7 +892,7 @@ export function executeReport(
   if (def.viewMode === 'pivot_monthly' && source.dateField && primaryMetric) {
     const year = def.pivotYear || new Date().getFullYear();
     const yearRange = { start: `${year}-01-01`, end: `${year}-12-31`, label: `12-Month Matrix (${year})` };
-    const rawRows = extractSourceRows(client, def.sourceId, yearRange);
+    const rawRows = extractSourceRows(client, def.sourceId, yearRange, dimensions);
     const filtered = filterRowsForRange(rawRows, source, yearRange, def.filters || [], fieldMap);
 
     const groupKey =
@@ -975,7 +993,7 @@ export function executeReport(
   // =========================================================================
   // STANDARD / GROUPED TABLE + OPTIONAL PHASE 2 PERIOD-OVER-PERIOD COMPARISON
   // =========================================================================
-  const rawRows = extractSourceRows(client, def.sourceId, dateRange);
+  const rawRows = extractSourceRows(client, def.sourceId, dateRange, dimensions);
   const filtered = filterRowsForRange(rawRows, source, dateRange, def.filters || [], fieldMap);
 
   const selectedKeys = (def.columns && def.columns.length > 0 ? def.columns : source.defaultColumns)
@@ -992,7 +1010,7 @@ export function executeReport(
     : null;
   const priorFiltered = priorRange
     ? filterRowsForRange(
-        extractSourceRows(client, def.sourceId, priorRange),
+        extractSourceRows(client, def.sourceId, priorRange, dimensions),
         source,
         priorRange,
         def.filters || [],
