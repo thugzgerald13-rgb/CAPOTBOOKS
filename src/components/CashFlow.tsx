@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, FileDown, Loader2, Printer } from 'lucide-react';
-import { PageHeader } from './ui/PageHeader';
+import { FileDown, Loader2, Printer } from 'lucide-react';
 import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
@@ -103,29 +102,21 @@ export function CashFlow() {
 
   return (
     <div className="w-full flex flex-col">
-      <PageHeader
-        title="Cash Flow"
-        icon={<Activity className="text-cyan-500" />}
-        centered
-        className="no-print"
-        actions={
-          <div className="no-print flex items-center gap-2">
-            <select
-              value={year}
-              onChange={e => setSelectedYear(Number(e.target.value))}
-              className="px-2.5 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
-            >
-              {yearChoices.map(y => <option key={y} value={y}>Year {y}</option>)}
-            </select>
-            <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">
-              <FileDown className="h-3.5 w-3.5" />CSV
-            </button>
-            <button type="button" onClick={() => printReportPage('Statement of Cash Flows', { orientation: 'portrait', subtitle: `Year ${year}` })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90">
-              <Printer className="h-3.5 w-3.5" />Print
-            </button>
-          </div>
-        }
-      />
+      <div className="no-print px-4 md:px-6 pt-4 flex flex-wrap items-center justify-end gap-2">
+        <select
+          value={year}
+          onChange={e => setSelectedYear(Number(e.target.value))}
+          className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+        >
+          {yearChoices.map(y => <option key={y} value={y}>Year {y}</option>)}
+        </select>
+        <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">
+          <FileDown className="h-3.5 w-3.5" />CSV
+        </button>
+        <button type="button" onClick={() => printReportPage('Statement of Cash Flows', { orientation: 'portrait', subtitle: `Year ${year}` })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:opacity-90">
+          <Printer className="h-3.5 w-3.5" />Print
+        </button>
+      </div>
       <div className="p-4 md:p-6 flex-1">
         <div className="p-8 text-sm">
           <div className="text-center mb-8">

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Landmark, FileDown, Printer } from 'lucide-react';
-import { PageHeader } from './ui/PageHeader';
+import { FileDown, Printer } from 'lucide-react';
 import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
@@ -316,24 +315,8 @@ export function BalanceSheet() {
 
   return (
     <div className="w-full flex flex-col">
-      <PageHeader
-        title="Balance Sheet"
-        icon={<Landmark className="text-blue-500" />}
-        centered
-        className="no-print"
-        actions={
-          <div className="no-print flex items-center gap-2">
-            <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">
-              <FileDown className="h-3.5 w-3.5" />CSV
-            </button>
-            <button type="button" onClick={() => printReportPage('Balance Sheet', { orientation: showVariance || showPctAssets ? 'landscape' : 'portrait', subtitle: formatAsOfLabel(effectiveAsOf) })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90">
-              <Printer className="h-3.5 w-3.5" />Print
-            </button>
-          </div>
-        }
-      />
 
-      <div className="no-print px-4 md:px-6 flex flex-wrap items-center gap-2.5 mb-2">
+      <div className="no-print px-4 md:px-6 pt-4 flex flex-wrap items-center gap-2.5 mb-2">
         <ReportYearSelect year={year} glYear={glYear} importedYears={imported.years} onChange={(y) => { setReportYear(y); setCustomAsOf(''); }} />
         <div className="inline-flex items-center gap-1.5 text-xs">
           <span className="font-semibold text-slate-500">As of:</span>
@@ -364,6 +347,14 @@ export function BalanceSheet() {
           ₱ &amp; % Change
         </button>
         <ImportedDataToolbar api={imported} pageType="balance-sheet" onImportClick={() => setImportModalOpen(true)} />
+        <div className="ml-auto flex items-center gap-2">
+          <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">
+            <FileDown className="h-3.5 w-3.5" />CSV
+          </button>
+          <button type="button" onClick={() => printReportPage('Balance Sheet', { orientation: showVariance || showPctAssets ? 'landscape' : 'portrait', subtitle: formatAsOfLabel(effectiveAsOf) })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:opacity-90">
+            <Printer className="h-3.5 w-3.5" />Print
+          </button>
+        </div>
       </div>
 
       <div className="p-4 md:p-6 flex-1">

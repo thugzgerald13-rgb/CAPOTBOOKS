@@ -1984,7 +1984,6 @@ export function Extras() {
       {/* Placeholders for deep accounting features that were blank in the original HTML */}
       {activePage === 'trialbalance' && (
         <div className="w-full flex flex-col">
-          <PageHeader title="Trial Balance" icon={<Scale />} centered className="no-print" />
           <div className="p-4 md:p-6 flex-1">
             {currentClient ? (() => {
               const balances = [...trialBalances];
