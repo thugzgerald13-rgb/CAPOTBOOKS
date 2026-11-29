@@ -1,3 +1,4 @@
+import { printReportPage } from '../lib/reportPrint';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
@@ -6,6 +7,7 @@ import { useAuth } from '../context/AuthContext';
 import { Users, TrendingUp, Key, Lightbulb, BookOpen, BookText, LineChart, Scale, Plus, Building2, Save, X, RotateCcw, Library, FileText, Receipt, ShoppingCart, Banknote, Wallet, CreditCard, Trash2, Pencil, Upload, Loader2, CheckCircle2, AlertTriangle, FileImage, Clock3 } from 'lucide-react';
 import { Client, BusinessProfile, ClientIndustry, VatRegistrationType, TaxpayerSubClassification, TaxpayerSizeTier, IncomeTaxRegime, DeductionMethod } from '../types';
 import { RDO_CODES } from '../lib/utils';
+import { generateCSV as _unusedCsv } from '../lib/utils';
 import { resolveBusinessWorkflow, computeBusinessTax, computeIncomeTaxByRegime } from '../lib/taxEngine';
 import { supabase } from '../lib/supabase';
 import { storageBucket } from '../lib/r2Storage';
@@ -50,6 +52,10 @@ export function Extras() {
   const [trialBalances, setTrialBalances] = useState<any[]>([]);
   const [trialBalanceError, setTrialBalanceError] = useState<string | null>(null);
   const [tbDrilldown, setTbDrilldown] = useState<DrilldownTarget | null>(null);
+  const [tbMode, setTbMode] = useState<'standard' | 'working6'>('standard');
+  const [tbPreset, setTbPreset] = useState<'full_year' | 'q1' | 'q2' | 'q3' | 'q4' | 'custom'>('full_year');
+  const [tbCustomStart, setTbCustomStart] = useState<string>(`${new Date().getFullYear()}-01-01`);
+  const [tbCustomEnd, setTbCustomEnd] = useState<string>(`${new Date().getFullYear()}-12-31`);
   const trialBalanceYear = new Date().getFullYear();
   // Rebuild the General Ledger (auto-postings from all journals) once per
   // client so the Trial Balance's Debit/Credit columns can be summed from the
@@ -2100,59 +2106,208 @@ export function Extras() {
                     );
                   })()}
                   {!trialBalanceError && balances.length === 0 && <div className="mb-4 text-center text-sm text-slate-400">Loading server-calculated balances…</div>}
-                  <div className="text-center mb-6">
-                    <h2 className="font-bold text-lg uppercase">{getClientLegalDisplayName(currentClient)}</h2>
-                    <p className="text-sm text-slate-500">Trial Balance — Current Year {trialBalanceYear}</p>
-                  </div>
-                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold">
-                          <th className="px-4 py-3 text-left">Account</th>
-                          <th className="px-4 py-3 text-right">Beginning Balance</th>
-                          <th className="px-4 py-3 text-right">Debit</th>
-                          <th className="px-4 py-3 text-right">Credit</th>
-                          <th className="px-4 py-3 text-right">Ending Balance</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {balances.map(x => {
-                          const coaAccount = resolveCoaAccount(x);
-                          const accountCode = coaAccount?.id || x.account_id;
-                          const accountTitle = coaAccount?.name || x.account_name;
-                          const beginningBalance = getBeginningBalance(x);
-                          const debit = rowYearDebit(x);
-                          const credit = rowYearCredit(x);
-                          // Ending Balance = Beginning + period Debits − period Credits
-                          // (beginning is signed: debit-normal positive, credit-normal negative)
-                          const endingBalance = beginningBalance + debit - credit;
-                          return (
-                            <tr
-                              key={x.account_id}
-                              onClick={() => setTbDrilldown({ accountId: String(accountCode), accountName: accountTitle, year: trialBalanceYear, mode: 'ytd' })}
-                              title="Click to inspect General Ledger transactions"
-                              className="border-t border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
-                            >
-                              <td className="px-4 py-2 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{accountCode} — {accountTitle}</td>
-                              <td className="px-4 py-2 text-right font-mono">{beginningBalance ? formatAccountAmount(beginningBalance) : ''}</td>
-                              <td className="px-4 py-2 text-right font-mono">{debit ? formatAccountAmount(debit) : ''}</td>
-                              <td className="px-4 py-2 text-right font-mono">{credit ? formatAccountAmount(credit) : ''}</td>
-                              <td className="px-4 py-2 text-right font-mono">{endingBalance ? formatAccountAmount(endingBalance) : ''}</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                      <tfoot>
-                        <tr className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2">
-                          <td className="px-4 py-3">TOTAL</td>
-                          <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(totalBeginning)}</td>
-                          <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(totalDebit)}</td>
-                          <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(totalCredit)}</td>
-                          <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(totalEnding)}</td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
+                  {(() => {
+                    const tbStart = tbPreset === 'q1' ? `${trialBalanceYear}-01-01`
+                      : tbPreset === 'q2' ? `${trialBalanceYear}-04-01`
+                      : tbPreset === 'q3' ? `${trialBalanceYear}-07-01`
+                      : tbPreset === 'q4' ? `${trialBalanceYear}-10-01`
+                      : tbPreset === 'custom' ? (tbCustomStart || `${trialBalanceYear}-01-01`)
+                      : `${trialBalanceYear}-01-01`;
+                    const tbEnd = tbPreset === 'q1' ? `${trialBalanceYear}-03-31`
+                      : tbPreset === 'q2' ? `${trialBalanceYear}-06-30`
+                      : tbPreset === 'q3' ? `${trialBalanceYear}-09-30`
+                      : tbPreset === 'q4' ? `${trialBalanceYear}-12-31`
+                      : tbPreset === 'custom' ? (tbCustomEnd || `${trialBalanceYear}-12-31`)
+                      : `${trialBalanceYear}-12-31`;
+                    const rangeList = getAccountBalancesForRange(glClient, tbStart, tbEnd);
+                    const rangeById = new Map(rangeList.map(r => [String(r.account.id), r]));
+                    const isCustomPeriod = tbPreset !== 'full_year';
+                    const tbRows = balances.map(x => {
+                      const coaAccount = resolveCoaAccount(x);
+                      const accountCode = String(coaAccount?.id || x.account_id);
+                      const accountTitle = coaAccount?.name || x.account_name;
+                      const rb = rangeById.get(accountCode);
+                      const beginningBalance = isCustomPeriod && rb ? rb.beginningBalance : getBeginningBalance(x);
+                      const debit = isCustomPeriod && rb ? rb.periodDebit : rowYearDebit(x);
+                      const credit = isCustomPeriod && rb ? rb.periodCredit : rowYearCredit(x);
+                      const endingBalance = beginningBalance + debit - credit;
+                      const unadjBal = beginningBalance + (rb?.unadjDebit || 0) - (rb?.unadjCredit || 0);
+                      const adjDr = rb?.adjDebit || 0;
+                      const adjCr = rb?.adjCredit || 0;
+                      return {
+                        key: x.account_id,
+                        accountCode,
+                        accountTitle,
+                        beginningBalance,
+                        debit,
+                        credit,
+                        endingBalance,
+                        unadjDr: unadjBal > 0 ? unadjBal : 0,
+                        unadjCr: unadjBal < 0 ? -unadjBal : 0,
+                        adjDr,
+                        adjCr,
+                        finalDr: endingBalance > 0 ? endingBalance : 0,
+                        finalCr: endingBalance < 0 ? -endingBalance : 0,
+                      };
+                    });
+                    const sumOf = (fn: (r: typeof tbRows[number]) => number) => tbRows.reduce((s, r) => s + fn(r), 0);
+                    const tBeg = sumOf(r => r.beginningBalance);
+                    const tDr = sumOf(r => r.debit);
+                    const tCr = sumOf(r => r.credit);
+                    const tEnd = tBeg + tDr - tCr;
+                    const periodSubtitle = tbPreset === 'full_year'
+                      ? `Trial Balance — Current Year ${trialBalanceYear}`
+                      : `Trial Balance — ${tbStart} to ${tbEnd}`;
+
+                    const handleExportTbCsv = () => {
+                      const legal = getClientLegalDisplayName(currentClient);
+                      if (tbMode === 'working6') {
+                        generateCSV(`working-trial-balance-${tbStart}-to-${tbEnd}.csv`, [
+                          [legal], [periodSubtitle + ' (6-Column Working TB)'], [],
+                          ['Account', 'Unadjusted Dr', 'Unadjusted Cr', 'Adjustments Dr', 'Adjustments Cr', 'Adjusted Dr', 'Adjusted Cr'],
+                          ...tbRows.map(r => [`${r.accountCode} — ${r.accountTitle}`, r.unadjDr.toFixed(2), r.unadjCr.toFixed(2), r.adjDr.toFixed(2), r.adjCr.toFixed(2), r.finalDr.toFixed(2), r.finalCr.toFixed(2)]),
+                          ['TOTAL', sumOf(r => r.unadjDr).toFixed(2), sumOf(r => r.unadjCr).toFixed(2), sumOf(r => r.adjDr).toFixed(2), sumOf(r => r.adjCr).toFixed(2), sumOf(r => r.finalDr).toFixed(2), sumOf(r => r.finalCr).toFixed(2)],
+                        ]);
+                      } else {
+                        generateCSV(`trial-balance-${tbStart}-to-${tbEnd}.csv`, [
+                          [legal], [periodSubtitle], [],
+                          ['Account', 'Beginning Balance', 'Debit', 'Credit', 'Ending Balance'],
+                          ...tbRows.map(r => [`${r.accountCode} — ${r.accountTitle}`, r.beginningBalance.toFixed(2), r.debit.toFixed(2), r.credit.toFixed(2), r.endingBalance.toFixed(2)]),
+                          ['TOTAL', tBeg.toFixed(2), tDr.toFixed(2), tCr.toFixed(2), tEnd.toFixed(2)],
+                        ]);
+                      }
+                    };
+
+                    return (
+                      <>
+                        <div className="no-print flex flex-wrap items-center justify-between gap-2 mb-4 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select value={tbPreset} onChange={e => setTbPreset(e.target.value as any)} className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                              <option value="full_year">Full Year {trialBalanceYear}</option>
+                              <option value="q1">Q1 (Jan – Mar)</option>
+                              <option value="q2">Q2 (Apr – Jun)</option>
+                              <option value="q3">Q3 (Jul – Sep)</option>
+                              <option value="q4">Q4 (Oct – Dec)</option>
+                              <option value="custom">Custom Date Range</option>
+                            </select>
+                            {tbPreset === 'custom' && (
+                              <div className="flex items-center gap-1.5 text-xs">
+                                <input type="date" value={tbCustomStart} onChange={e => setTbCustomStart(e.target.value)} className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+                                <span className="text-slate-400">to</span>
+                                <input type="date" value={tbCustomEnd} onChange={e => setTbCustomEnd(e.target.value)} className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900" />
+                              </div>
+                            )}
+                            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-white dark:bg-slate-900">
+                              <button type="button" onClick={() => setTbMode('standard')} className={`px-2.5 py-1 text-xs font-bold rounded-md ${tbMode === 'standard' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-500'}`}>Standard TB</button>
+                              <button type="button" onClick={() => setTbMode('working6')} className={`px-2.5 py-1 text-xs font-bold rounded-md ${tbMode === 'working6' ? 'bg-blue-600 text-white' : 'text-slate-500'}`}>6-Col Working TB</button>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button type="button" onClick={handleExportTbCsv} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
+                              Export CSV
+                            </button>
+                            <button type="button" onClick={() => printReportPage('Trial Balance')} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:opacity-90">
+                              Print
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="text-center mb-6">
+                          <h2 className="font-bold text-lg uppercase">{getClientLegalDisplayName(currentClient)}</h2>
+                          <p className="text-sm text-slate-500">{periodSubtitle}{tbMode === 'working6' ? ' (6-Column Working Trial Balance)' : ''}</p>
+                        </div>
+
+                        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
+                          {tbMode === 'standard' ? (
+                            <table className="w-full text-sm">
+                              <thead>
+                                <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold">
+                                  <th className="px-4 py-3 text-left">Account</th>
+                                  <th className="px-4 py-3 text-right">Beginning Balance</th>
+                                  <th className="px-4 py-3 text-right">Debit</th>
+                                  <th className="px-4 py-3 text-right">Credit</th>
+                                  <th className="px-4 py-3 text-right">Ending Balance</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {tbRows.map(r => (
+                                  <tr
+                                    key={r.key}
+                                    onClick={() => setTbDrilldown({ accountId: r.accountCode, accountName: r.accountTitle, year: trialBalanceYear, mode: 'ytd' })}
+                                    title="Click to inspect General Ledger transactions"
+                                    className="border-t border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
+                                  >
+                                    <td className="px-4 py-2 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{r.accountCode} — {r.accountTitle}</td>
+                                    <td className="px-4 py-2 text-right font-mono">{r.beginningBalance ? formatAccountAmount(r.beginningBalance) : ''}</td>
+                                    <td className="px-4 py-2 text-right font-mono">{r.debit ? formatAccountAmount(r.debit) : ''}</td>
+                                    <td className="px-4 py-2 text-right font-mono">{r.credit ? formatAccountAmount(r.credit) : ''}</td>
+                                    <td className="px-4 py-2 text-right font-mono">{r.endingBalance ? formatAccountAmount(r.endingBalance) : ''}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot>
+                                <tr className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2">
+                                  <td className="px-4 py-3">TOTAL</td>
+                                  <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(tBeg)}</td>
+                                  <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(tDr)}</td>
+                                  <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(tCr)}</td>
+                                  <td className="px-4 py-3 text-right font-mono">{formatAccountAmount(tEnd)}</td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          ) : (
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="bg-slate-100 dark:bg-slate-800/80 font-bold text-[11px] uppercase text-slate-500">
+                                  <th rowSpan={2} className="px-3 py-2 text-left border-r border-slate-200 dark:border-slate-700">Account</th>
+                                  <th colSpan={2} className="px-3 py-1.5 text-center border-r border-slate-200 dark:border-slate-700">Unadjusted TB</th>
+                                  <th colSpan={2} className="px-3 py-1.5 text-center border-r border-slate-200 dark:border-slate-700">Adjustments (JVs)</th>
+                                  <th colSpan={2} className="px-3 py-1.5 text-center">Adjusted TB</th>
+                                </tr>
+                                <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold">
+                                  <th className="px-3 py-2 text-right">Debit</th>
+                                  <th className="px-3 py-2 text-right border-r border-slate-200 dark:border-slate-700">Credit</th>
+                                  <th className="px-3 py-2 text-right">Debit</th>
+                                  <th className="px-3 py-2 text-right border-r border-slate-200 dark:border-slate-700">Credit</th>
+                                  <th className="px-3 py-2 text-right">Debit</th>
+                                  <th className="px-3 py-2 text-right">Credit</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {tbRows.map(r => (
+                                  <tr
+                                    key={r.key}
+                                    onClick={() => setTbDrilldown({ accountId: r.accountCode, accountName: r.accountTitle, year: trialBalanceYear, mode: 'ytd' })}
+                                    title="Click to inspect General Ledger transactions"
+                                    className="border-t border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
+                                  >
+                                    <td className="px-3 py-2 border-r border-slate-100 dark:border-slate-800 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline">{r.accountCode} — {r.accountTitle}</td>
+                                    <td className="px-3 py-2 text-right font-mono">{r.unadjDr ? formatAccountAmount(r.unadjDr) : ''}</td>
+                                    <td className="px-3 py-2 text-right font-mono border-r border-slate-100 dark:border-slate-800">{r.unadjCr ? formatAccountAmount(r.unadjCr) : ''}</td>
+                                    <td className="px-3 py-2 text-right font-mono text-blue-600 dark:text-blue-400">{r.adjDr ? formatAccountAmount(r.adjDr) : ''}</td>
+                                    <td className="px-3 py-2 text-right font-mono text-blue-600 dark:text-blue-400 border-r border-slate-100 dark:border-slate-800">{r.adjCr ? formatAccountAmount(r.adjCr) : ''}</td>
+                                    <td className="px-3 py-2 text-right font-mono font-semibold">{r.finalDr ? formatAccountAmount(r.finalDr) : ''}</td>
+                                    <td className="px-3 py-2 text-right font-mono font-semibold">{r.finalCr ? formatAccountAmount(r.finalCr) : ''}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot>
+                                <tr className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2">
+                                  <td className="px-3 py-2.5 border-r border-slate-200 dark:border-slate-700">TOTAL</td>
+                                  <td className="px-3 py-2.5 text-right font-mono">{formatAccountAmount(sumOf(r => r.unadjDr))}</td>
+                                  <td className="px-3 py-2.5 text-right font-mono border-r border-slate-200 dark:border-slate-700">{formatAccountAmount(sumOf(r => r.unadjCr))}</td>
+                                  <td className="px-3 py-2.5 text-right font-mono text-blue-600 dark:text-blue-400">{formatAccountAmount(sumOf(r => r.adjDr))}</td>
+                                  <td className="px-3 py-2.5 text-right font-mono text-blue-600 dark:text-blue-400 border-r border-slate-200 dark:border-slate-700">{formatAccountAmount(sumOf(r => r.adjCr))}</td>
+                                  <td className="px-3 py-2.5 text-right font-mono">{formatAccountAmount(sumOf(r => r.finalDr))}</td>
+                                  <td className="px-3 py-2.5 text-right font-mono">{formatAccountAmount(sumOf(r => r.finalCr))}</td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
                   <AccountDrilldownModal client={glClient} target={tbDrilldown} onClose={() => setTbDrilldown(null)} />
                   <div className={`mt-4 p-3 rounded-lg text-center font-bold ${Math.abs(totalDebit - totalCredit) < 0.01 ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
                     {Math.abs(totalDebit - totalCredit) < 0.01 ? 'BALANCED' : `OUT OF BALANCE — Difference: ${formatAccountAmount(totalDebit - totalCredit)}`}

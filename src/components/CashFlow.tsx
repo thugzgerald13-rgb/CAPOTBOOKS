@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, Loader2, Printer } from 'lucide-react';
+import { Activity, FileDown, Loader2, Printer } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
-import { formatAccountAmount } from '../lib/accountingBalances';
+import { formatAccountAmount, getClientLegalDisplayName, getCurrentYear } from '../lib/accountingBalances';
+import { generateCSV } from '../lib/utils';
 import { supabase } from '../lib/supabase';
 
 interface CashFlowRow {
@@ -22,10 +23,14 @@ export function CashFlow() {
   const canEdit = usePermission('edit_transactions');
 
   const { currentClient, currentClientId, saveFinancialReportSnapshot } = useAccounting();
-  const year = new Date().getFullYear();
+  const glYear = getCurrentYear(currentClient || ({ glAccounts: [] } as any));
+  const [selectedYear, setSelectedYear] = useState<number | null>(null);
+  const year = selectedYear ?? glYear;
   const [rows, setRows] = useState<CashFlowRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+
+  useEffect(() => { setSelectedYear(null); }, [currentClientId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,10 +60,14 @@ export function CashFlow() {
     return () => { cancelled = true; };
   }, [currentClientId, currentClient, year]);
 
+  const grouped = useMemo(() => Object.fromEntries(
+    SECTION_ORDER.map(section => [section, rows.filter(r => r.section === section)])
+  ) as Record<string, CashFlowRow[]>, [rows]);
+
   if (!currentClient || !currentClientId) return null;
 
   const data = currentClient.cfData || {
-    companyName: currentClient.tradeName || currentClient.name || '',
+    companyName: getClientLegalDisplayName(currentClient),
     address: [currentClient.street, currentClient.barangay, currentClient.city, currentClient.zipCode].filter(Boolean).join(', ') || '',
     reportName: 'STATEMENT OF CASH FLOWS',
   };
@@ -66,19 +75,56 @@ export function CashFlow() {
   const update = (field: 'companyName' | 'address' | 'reportName', value: string) =>
     saveFinancialReportSnapshot('Cash Flow', { ...data, [field]: value });
 
-  const grouped = useMemo(() => Object.fromEntries(
-    SECTION_ORDER.map(section => [section, rows.filter(r => r.section === section)])
-  ) as Record<string, CashFlowRow[]>, [rows]);
-
   const sectionTotal = (section: string) => (grouped[section] || []).reduce((n, r) => n + r.amount, 0);
   const operating = sectionTotal('Operating Activities');
   const investing = sectionTotal('Investing Activities');
   const financing = sectionTotal('Financing Activities');
   const netChange = operating + investing + financing;
 
+  const handleExportCsv = () => {
+    const csvRows: any[][] = [
+      [data.companyName],
+      [data.reportName],
+      [`For the year ended December 31, ${year}`],
+      [],
+      ['Section', 'Account', 'Amount'],
+    ];
+    SECTION_ORDER.forEach(sec => {
+      (grouped[sec] || []).forEach(r => {
+        csvRows.push([sec, `${r.account_id ? `${r.account_id} — ` : ''}${r.account_name}`, Number(r.amount.toFixed(2))]);
+      });
+      csvRows.push([sec, `NET CASH FROM ${sec.toUpperCase()}`, Number(sectionTotal(sec).toFixed(2))]);
+    });
+    csvRows.push(['Summary', 'NET CHANGE IN CASH', Number(netChange.toFixed(2))]);
+    generateCSV(`cash-flow-${year}.csv`, csvRows);
+  };
+
+  const yearChoices = [glYear + 1, glYear, glYear - 1, glYear - 2, glYear - 3];
+
   return (
     <div className="w-full flex flex-col">
-      <PageHeader title="Cash Flow" icon={<Activity className="text-cyan-500" />} centered actions={<button type="button" onClick={() => printReportPage('Cash Flow')} className="no-print inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90"><Printer className="h-4 w-4" />Print</button>} />
+      <PageHeader
+        title="Cash Flow"
+        icon={<Activity className="text-cyan-500" />}
+        centered
+        actions={
+          <div className="no-print flex items-center gap-2">
+            <select
+              value={year}
+              onChange={e => setSelectedYear(Number(e.target.value))}
+              className="px-2.5 py-2 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+            >
+              {yearChoices.map(y => <option key={y} value={y}>Year {y}</option>)}
+            </select>
+            <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">
+              <FileDown className="h-3.5 w-3.5" />CSV
+            </button>
+            <button type="button" onClick={() => printReportPage('Cash Flow')} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90">
+              <Printer className="h-3.5 w-3.5" />Print
+            </button>
+          </div>
+        }
+      />
       <div className="p-4 md:p-6 flex-1">
         <div className="p-8 text-sm">
           <div className="text-center mb-8">
@@ -127,4 +173,3 @@ export function CashFlow() {
     </div>
   );
 }
-

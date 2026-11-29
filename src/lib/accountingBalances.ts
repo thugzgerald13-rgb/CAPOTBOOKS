@@ -348,3 +348,122 @@ export function getClientLegalDisplayName(client: Partial<Client> | null | undef
   }
   return registered || name || trade;
 }
+
+export interface RangeAccountBalance {
+  account: CoaAccount;
+  beginningBalance: number;
+  periodDebit: number;
+  periodCredit: number;
+  endingBalance: number;
+  /** Operational/auto-posted debits & credits (Unadjusted TB). */
+  unadjDebit: number;
+  unadjCredit: number;
+  /** Manual Journal Voucher / Manual GL adjusting debits & credits. */
+  adjDebit: number;
+  adjCredit: number;
+}
+
+/**
+ * Computes account balances over an inclusive [startISO, endISO] date range
+ * with Unadjusted vs. Adjusting (Manual JV / Manual GL) splits for 6-Column
+ * Working Trial Balance, custom-range P&L, and custom As-Of Balance Sheet.
+ */
+export function getAccountBalancesForRange(
+  client: Client,
+  startISO: string,
+  endISO: string
+): RangeAccountBalance[] {
+  const gl = client.glAccounts || [];
+  return getCoaAccounts(client).map(account => {
+    const g = gl.find(x => x.accountId === account.id || x.id === account.id);
+    const openingRaw = isNominalAccountType(account.type) ? 0 : glOpeningBalance(account);
+    const normal = account.normalSide || getNormalSide(account.type || '');
+    let beginningBalance = normal === 'credit' ? -Math.abs(openingRaw) : Math.abs(openingRaw);
+    let periodDebit = 0;
+    let periodCredit = 0;
+    let unadjDebit = 0;
+    let unadjCredit = 0;
+    let adjDebit = 0;
+    let adjCredit = 0;
+
+    (g?.entries || []).forEach(e => {
+      const d = entryDateKey(e);
+      const dr = num(e.debit);
+      const cr = num(e.credit);
+      if (d && d < startISO) {
+        if (!isNominalAccountType(account.type)) {
+          beginningBalance += dr - cr;
+        }
+        return;
+      }
+      if (d && (d < startISO || d > endISO)) return;
+      periodDebit += dr;
+      periodCredit += cr;
+      const isAdjusting = !e.auto || /journal voucher/i.test(String(e.autoSource || ''));
+      if (isAdjusting) {
+        adjDebit += dr;
+        adjCredit += cr;
+      } else {
+        unadjDebit += dr;
+        unadjCredit += cr;
+      }
+    });
+
+    const endingBalance = beginningBalance + periodDebit - periodCredit;
+    return {
+      account,
+      beginningBalance,
+      periodDebit,
+      periodCredit,
+      endingBalance,
+      unadjDebit,
+      unadjCredit,
+      adjDebit,
+      adjCredit,
+    };
+  });
+}
+
+/**
+ * Exact same structure as getProfitAndLossTotals, calculated over any inclusive
+ * [startISO, endISO] date range.
+ */
+export function getProfitAndLossForRange(
+  client: Client,
+  startISO: string,
+  endISO: string
+): ProfitAndLossTotals {
+  const yr = Number(startISO.slice(0, 4)) || getCurrentYear(client);
+  const rangeBalances = getAccountBalancesForRange(client, startISO, endISO);
+  const balances: ProfitAndLossAccountLine[] = rangeBalances
+    .filter(({ account }) =>
+      ['revenue', 'other income', 'cost', 'costs', 'expense', 'expenses', 'other expense'].includes(
+        String(account.type || '').toLowerCase()
+      )
+    )
+    .map(({ account, periodDebit, periodCredit, endingBalance }) => ({
+      account_id: String(account.id),
+      account_name: String(account.name || ''),
+      account_type: String(account.type || ''),
+      period_debit: periodDebit,
+      period_credit: periodCredit,
+      period_balance: periodDebit - periodCredit,
+      balance: endingBalance,
+    }));
+
+  const revenue = balances.filter(x =>
+    ['revenue', 'other income'].includes((x.account_type || '').toLowerCase())
+  );
+  const costs = balances.filter(x => ['cost', 'costs'].includes((x.account_type || '').toLowerCase()));
+  const expenses = balances.filter(x =>
+    ['expense', 'expenses', 'other expense'].includes((x.account_type || '').toLowerCase())
+  );
+
+  const revenueTotal = revenue.reduce((n, x) => n + (-x.balance), 0);
+  const costTotal = costs.reduce((n, x) => n + x.balance, 0);
+  const expenseTotal = expenses.reduce((n, x) => n + x.balance, 0);
+  const grossIncome = revenueTotal - costTotal;
+  const netIncome = grossIncome - expenseTotal;
+
+  return { year: yr, balances, revenue, costs, expenses, revenueTotal, costTotal, expenseTotal, grossIncome, netIncome };
+}
