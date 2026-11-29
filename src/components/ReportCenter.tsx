@@ -27,6 +27,7 @@ import {
   TrendingDown,
   FolderKanban,
   CalendarClock,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
@@ -70,8 +71,9 @@ import {
   type TransactionDimensionTag,
 } from '../lib/dimensions';
 import { DimensionsAndJobCostingPanel, ScheduledPacksPanel } from './ReportPhase3Panels';
+import { StatementWriterPanel } from './StatementWriterPanel';
 
-type ActiveView = 'library' | 'viewer' | 'builder' | 'budget' | 'dimensions' | 'schedules';
+type ActiveView = 'library' | 'viewer' | 'builder' | 'budget' | 'dimensions' | 'schedules' | 'statements';
 type CategoryTab = 'all' | 'favorites' | 'recommended' | 'matrix' | 'comparative' | ReportCategory;
 
 const DATE_PRESET_OPTIONS: Array<{ value: DatePreset; label: string }> = [
@@ -891,6 +893,19 @@ export function ReportCenter() {
           >
             <Layers className="w-3.5 h-3.5" />
             Library ({allReports.length})
+          </button>
+
+          <button
+            onClick={() => setView('statements')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-all',
+              view === 'statements'
+                ? 'bg-cyan-600 text-white border-cyan-600'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            Statement Writer
           </button>
 
           <button
@@ -2158,6 +2173,16 @@ export function ReportCenter() {
           onSaveSchedule={handleSaveSchedule}
           onDeleteSchedule={handleDeleteSchedule}
           onToggleActive={handleToggleSchedule}
+        />
+      )}
+
+      {/* ================================================================= */}
+      {/* VIEW 7: FINANCIAL STATEMENT WRITER (QSW-STYLE PFRS DESIGNER)      */}
+      {/* ================================================================= */}
+      {view === 'statements' && (
+        <StatementWriterPanel
+          client={currentClient}
+          onDrilldown={setDrilldownTarget}
         />
       )}
 
