@@ -51,7 +51,9 @@ export function Extras() {
   const [trialBalances, setTrialBalances] = useState<any[]>([]);
   const [trialBalanceError, setTrialBalanceError] = useState<string | null>(null);
   const [tbDrilldown, setTbDrilldown] = useState<DrilldownTarget | null>(null);
-  const [tbMode, setTbMode] = useState<'standard' | 'working6'>('standard');
+  const [tbMode, setTbMode] = useState<'qbd' | 'standard' | 'working6'>('qbd');
+  const [tbCollapsedParents, setTbCollapsedParents] = useState<Record<string, boolean>>({});
+  const [tbShowZero, setTbShowZero] = useState<boolean>(false);
   const [tbPreset, setTbPreset] = useState<'full_year' | 'q1' | 'q2' | 'q3' | 'q4' | 'custom'>('full_year');
   const [tbCustomStart, setTbCustomStart] = useState<string>(`${new Date().getFullYear()}-01-01`);
   const [tbCustomEnd, setTbCustomEnd] = useState<string>(`${new Date().getFullYear()}-12-31`);
@@ -2157,9 +2159,126 @@ export function Extras() {
                       ? `Trial Balance — Current Year ${trialBalanceYear}`
                       : `Trial Balance — ${tbStart} to ${tbEnd}`;
 
+                    // Build QBD parent -> sub-account hierarchy from CoA parentId
+                    const rowByCode = new Map(tbRows.map(r => [r.accountCode, r]));
+                    const visibleLeafRows = tbShowZero
+                      ? tbRows
+                      : tbRows.filter(r => Math.abs(r.endingBalance) >= 0.005);
+
+                    // Collect direct & ancestor parent accounts for visible rows
+                    const activeCoaIds = new Set<string>(visibleLeafRows.map(r => r.accountCode));
+                    visibleLeafRows.forEach(r => {
+                      let cur = coaById.get(r.accountCode);
+                      let guard = 0;
+                      while (cur?.parentId && guard++ < 6) {
+                        const pid = String(cur.parentId);
+                        const parentAcc = coaById.get(pid);
+                        if (!parentAcc) break;
+                        // Skip top-level summary headers like 100000/110000 only if isHeader; keep concrete parent accounts (e.g. 111000 Cash & Cash Equivalents)
+                        if (!parentAcc.isHeader) activeCoaIds.add(pid);
+                        cur = parentAcc;
+                      }
+                    });
+
+                    // Map parentId -> child account codes
+                    const childrenMap = new Map<string, string[]>();
+                    const hasParentInSet = new Set<string>();
+                    activeCoaIds.forEach(code => {
+                      const acc = coaById.get(code);
+                      const pid = acc?.parentId ? String(acc.parentId) : '';
+                      if (pid && activeCoaIds.has(pid) && pid !== code) {
+                        const arr = childrenMap.get(pid) || [];
+                        arr.push(code);
+                        childrenMap.set(pid, arr);
+                        hasParentInSet.add(code);
+                      }
+                    });
+                    childrenMap.forEach((arr, k) => {
+                      arr.sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+                      childrenMap.set(k, arr);
+                    });
+
+                    const rootCodes = Array.from(activeCoaIds)
+                      .filter(c => !hasParentInSet.has(c))
+                      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
+
+                    const subtreeEnding = (code: string, depth = 0): number => {
+                      if (depth > 6) return 0;
+                      const own = rowByCode.get(code)?.endingBalance || 0;
+                      const kids = childrenMap.get(code) || [];
+                      return kids.reduce((s, k) => s + subtreeEnding(k, depth + 1), own);
+                    };
+
+                    interface QbdDisplayNode {
+                      code: string;
+                      title: string;
+                      depth: number;
+                      hasChildren: boolean;
+                      isCollapsed: boolean;
+                      ownEnding: number;
+                      rollupEnding: number;
+                    }
+                    const qbdNodes: QbdDisplayNode[] = [];
+                    const walk = (code: string, depth: number) => {
+                      if (depth > 6) return;
+                      const kids = childrenMap.get(code) || [];
+                      const hasChildren = kids.length > 0;
+                      const isCollapsed = Boolean(tbCollapsedParents[code]);
+                      const acc = coaById.get(code);
+                      const row = rowByCode.get(code);
+                      const rollup = subtreeEnding(code);
+                      if (!tbShowZero && Math.abs(rollup) < 0.005 && Math.abs(row?.endingBalance || 0) < 0.005) return;
+                      qbdNodes.push({
+                        code,
+                        title: acc?.name || row?.accountTitle || code,
+                        depth,
+                        hasChildren,
+                        isCollapsed,
+                        ownEnding: row?.endingBalance || 0,
+                        rollupEnding: rollup,
+                      });
+                      if (hasChildren && !isCollapsed) {
+                        kids.forEach(k => walk(k, depth + 1));
+                      }
+                    };
+                    rootCodes.forEach(c => walk(c, 0));
+
+                    const allParentCodes = Array.from(childrenMap.keys());
+                    const allCollapsed = allParentCodes.length > 0 && allParentCodes.every(k => tbCollapsedParents[k]);
+                    const toggleAllParents = () => {
+                      if (allCollapsed) {
+                        setTbCollapsedParents({});
+                      } else {
+                        const next: Record<string, boolean> = {};
+                        allParentCodes.forEach(k => { next[k] = true; });
+                        setTbCollapsedParents(next);
+                      }
+                    };
+
+                    const qbdTotalDr = tbRows.reduce((s, r) => s + (r.endingBalance > 0 ? r.endingBalance : 0), 0);
+                    const qbdTotalCr = tbRows.reduce((s, r) => s + (r.endingBalance < 0 ? -r.endingBalance : 0), 0);
+                    const qbdAsOfLabel = tbPreset === 'full_year'
+                      ? `As of December 31, ${trialBalanceYear}`
+                      : `For the period ${tbStart} to ${tbEnd}`;
+
                     const handleExportTbCsv = () => {
                       const legal = getClientLegalDisplayName(currentClient);
-                      if (tbMode === 'working6') {
+                      if (tbMode === 'qbd') {
+                        generateCSV(`trial-balance-qbd-${tbEnd}.csv`, [
+                          [legal], ['Trial Balance'], [qbdAsOfLabel], ['Accrual Basis'], [],
+                          ['Account', 'Debit', 'Credit'],
+                          ...qbdNodes.map(n => {
+                            const showBal = n.hasChildren ? (n.isCollapsed ? n.rollupEnding : n.ownEnding) : n.ownEnding;
+                            const indent = '  '.repeat(n.depth);
+                            return [
+                              `${indent}${n.code} · ${n.title}`,
+                              showBal > 0.004 ? showBal.toFixed(2) : '',
+                              showBal < -0.004 ? Math.abs(showBal).toFixed(2) : '',
+                            ];
+                          }),
+                          ['TOTAL', qbdTotalDr.toFixed(2), qbdTotalCr.toFixed(2)],
+                        ]);
+                      } else if (tbMode === 'working6') {
                         generateCSV(`working-trial-balance-${tbStart}-to-${tbEnd}.csv`, [
                           [legal], [periodSubtitle + ' (6-Column Working TB)'], [],
                           ['Account', 'Unadjusted Dr', 'Unadjusted Cr', 'Adjustments Dr', 'Adjustments Cr', 'Adjusted Dr', 'Adjusted Cr'],
@@ -2196,27 +2315,114 @@ export function Extras() {
                               </div>
                             )}
                             <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-white dark:bg-slate-900">
-                              <button type="button" onClick={() => setTbMode('standard')} className={`px-2.5 py-1 text-xs font-bold rounded-md ${tbMode === 'standard' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-500'}`}>Standard TB</button>
+                              <button type="button" onClick={() => setTbMode('qbd')} className={`px-2.5 py-1 text-xs font-bold rounded-md ${tbMode === 'qbd' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-500'}`}>QBD Format</button>
+                              <button type="button" onClick={() => setTbMode('standard')} className={`px-2.5 py-1 text-xs font-bold rounded-md ${tbMode === 'standard' ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-500'}`}>5-Col Activity</button>
                               <button type="button" onClick={() => setTbMode('working6')} className={`px-2.5 py-1 text-xs font-bold rounded-md ${tbMode === 'working6' ? 'bg-blue-600 text-white' : 'text-slate-500'}`}>6-Col Working TB</button>
                             </div>
+                            {tbMode === 'qbd' && allParentCodes.length > 0 && (
+                              <button type="button" onClick={toggleAllParents} className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100">
+                                {allCollapsed ? 'Expand Subaccounts' : 'Collapse Subaccounts'}
+                              </button>
+                            )}
+                            {tbMode === 'qbd' && (
+                              <button type="button" onClick={() => setTbShowZero(v => !v)} className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg border ${tbShowZero ? 'bg-blue-600 text-white border-blue-600' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}>
+                                Show Zero
+                              </button>
+                            )}
                           </div>
                           <div className="flex items-center gap-2">
                             <button type="button" onClick={handleExportTbCsv} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
                               Export CSV
                             </button>
-                            <button type="button" onClick={() => printReportPage('Trial Balance', { orientation: tbMode === 'working6' ? 'landscape' : 'portrait', subtitle: periodSubtitle })} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:opacity-90">
+                            <button type="button" onClick={() => printReportPage('Trial Balance', { orientation: tbMode === 'working6' ? 'landscape' : 'portrait', subtitle: tbMode === 'qbd' ? qbdAsOfLabel : periodSubtitle })} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:opacity-90">
                               Print
                             </button>
                           </div>
                         </div>
 
-                        <div className="text-center mb-6">
-                          <h2 className="font-bold text-lg uppercase">{getClientLegalDisplayName(currentClient)}</h2>
-                          <p className="text-sm text-slate-500">{periodSubtitle}{tbMode === 'working6' ? ' (6-Column Working Trial Balance)' : ''}</p>
-                        </div>
+                        {tbMode === 'qbd' ? (
+                          <div className="mb-6">
+                            <div className="text-[11px] text-slate-400 font-medium mb-1">Accrual Basis</div>
+                            <div className="text-center">
+                              <h2 className="font-bold text-lg uppercase">{getClientLegalDisplayName(currentClient)}</h2>
+                              <div className="font-semibold text-sm uppercase tracking-wide mt-0.5">Trial Balance</div>
+                              <p className="text-xs text-slate-500 mt-0.5">{qbdAsOfLabel}</p>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="text-center mb-6">
+                            <h2 className="font-bold text-lg uppercase">{getClientLegalDisplayName(currentClient)}</h2>
+                            <p className="text-sm text-slate-500">{periodSubtitle}{tbMode === 'working6' ? ' (6-Column Working Trial Balance)' : ''}</p>
+                          </div>
+                        )}
 
                         <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
-                          {tbMode === 'standard' ? (
+                          {tbMode === 'qbd' ? (
+                            <table className="w-full text-sm">
+                              <thead>
+                                <tr className="bg-slate-50 dark:bg-slate-800/60 border-b-2 border-slate-300 dark:border-slate-600 font-bold text-xs uppercase text-slate-600 dark:text-slate-300">
+                                  <th className="px-4 py-2.5 text-left">Account</th>
+                                  <th className="px-4 py-2.5 text-right w-36">Debit</th>
+                                  <th className="px-4 py-2.5 text-right w-36">Credit</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {qbdNodes.map(n => {
+                                  const displayVal = n.hasChildren
+                                    ? (n.isCollapsed ? n.rollupEnding : n.ownEnding)
+                                    : n.ownEnding;
+                                  const dr = displayVal > 0.004 ? displayVal : 0;
+                                  const cr = displayVal < -0.004 ? -displayVal : 0;
+                                  return (
+                                    <tr
+                                      key={n.code}
+                                      onClick={() => {
+                                        if (n.hasChildren && Math.abs(n.ownEnding) < 0.005) {
+                                          setTbCollapsedParents(prev => ({ ...prev, [n.code]: !prev[n.code] }));
+                                        } else {
+                                          setTbDrilldown({ accountId: n.code, accountName: n.title, year: trialBalanceYear, mode: 'asof' });
+                                        }
+                                      }}
+                                      title={n.hasChildren ? 'Click arrow to expand/collapse subaccounts' : 'Click to inspect General Ledger transactions'}
+                                      className={`border-t border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group ${n.hasChildren ? 'font-semibold bg-slate-50/40 dark:bg-slate-800/20' : ''}`}
+                                    >
+                                      <td className="px-4 py-2" style={{ paddingLeft: `${16 + n.depth * 20}px` }}>
+                                        <div className="flex items-center gap-1.5">
+                                          {n.hasChildren ? (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setTbCollapsedParents(prev => ({ ...prev, [n.code]: !prev[n.code] }));
+                                              }}
+                                              className="no-print inline-flex items-center justify-center w-4 h-4 rounded text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 text-[11px] font-bold shrink-0"
+                                              aria-label={n.isCollapsed ? `Expand ${n.title}` : `Collapse ${n.title}`}
+                                            >
+                                              {n.isCollapsed ? '▸' : '▾'}
+                                            </button>
+                                          ) : (
+                                            <span className="inline-block w-4 shrink-0" />
+                                          )}
+                                          <span className="group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">
+                                            {n.code} · {n.title}
+                                          </span>
+                                        </div>
+                                      </td>
+                                      <td className="px-4 py-2 text-right font-mono tabular-nums">{dr ? formatAccountAmount(dr) : ''}</td>
+                                      <td className="px-4 py-2 text-right font-mono tabular-nums">{cr ? formatAccountAmount(cr) : ''}</td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                              <tfoot>
+                                <tr className="bg-slate-100 dark:bg-slate-800 font-bold border-t-2 border-slate-800 dark:border-slate-200 border-b-4 border-double">
+                                  <td className="px-4 py-3 uppercase">TOTAL</td>
+                                  <td className="px-4 py-3 text-right font-mono tabular-nums">{formatAccountAmount(qbdTotalDr)}</td>
+                                  <td className="px-4 py-3 text-right font-mono tabular-nums">{formatAccountAmount(qbdTotalCr)}</td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          ) : tbMode === 'standard' ? (
                             <table className="w-full text-sm">
                               <thead>
                                 <tr className="bg-slate-50 dark:bg-slate-800/60 font-bold">
