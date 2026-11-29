@@ -53,6 +53,7 @@ export function BalanceSheet() {
   const [customAsOf, setCustomAsOf] = useState<string>('');
   const [showPctAssets, setShowPctAssets] = useState<boolean>(false);
   const [showVariance, setShowVariance] = useState<boolean>(false);
+  const [showCodes, setShowCodes] = useState<boolean>(false);
 
   useEffect(() => {
     setReportYear(null);
@@ -190,7 +191,7 @@ export function BalanceSheet() {
   const saveNotes = () => saveFinancialReportSnapshot('Balance Sheet', { ...data, notes });
 
   const rowsFor = (items: Line[], sign: 'debit' | 'credit'): AfsSheetRow[] =>
-    items.map(x => ({ account: `${x.account_id} — ${x.account_name}`, current: amt(x, sign, 'cur'), prior: amt(x, sign, 'prior') }));
+    items.map(x => ({ account: (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), current: amt(x, sign, 'cur'), prior: amt(x, sign, 'prior') }));
 
   const handleExportBundle = () => {
     exportAfBundle({
@@ -231,12 +232,12 @@ export function BalanceSheet() {
       [formatAsOfLabel(effectiveAsOf)],
       [],
       header,
-      ...assets.map(x => rowOf('Assets', `${x.account_id} — ${x.account_name}`, amt(x, 'debit', 'cur'), amt(x, 'debit', 'prior'))),
+      ...assets.map(x => rowOf('Assets', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), amt(x, 'debit', 'cur'), amt(x, 'debit', 'prior'))),
       rowOf('Assets', 'TOTAL ASSETS', T.assetTotal, P.assetTotal),
-      ...liabilities.map(x => rowOf('Liabilities', `${x.account_id} — ${x.account_name}`, amt(x, 'credit', 'cur'), amt(x, 'credit', 'prior'))),
+      ...liabilities.map(x => rowOf('Liabilities', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), amt(x, 'credit', 'cur'), amt(x, 'credit', 'prior'))),
       rowOf('Liabilities', 'TOTAL LIABILITIES', T.liabilityTotal, P.liabilityTotal),
-      ...equity.map(x => rowOf('Equity', `${x.account_id} — ${x.account_name}`, amt(x, 'credit', 'cur'), amt(x, 'credit', 'prior'))),
-      ...drawings.map(x => rowOf('Equity', `${x.account_id} — ${x.account_name}`, -drawAmt(x, 'cur'), -drawAmt(x, 'prior'))),
+      ...equity.map(x => rowOf('Equity', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), amt(x, 'credit', 'cur'), amt(x, 'credit', 'prior'))),
+      ...drawings.map(x => rowOf('Equity', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), -drawAmt(x, 'cur'), -drawAmt(x, 'prior'))),
       rowOf('Equity', 'Current Year Net Income (Loss)', T.netIncome, P.netIncome),
       rowOf('Equity', 'TOTAL EQUITY', T.totalEquity, P.totalEquity),
       rowOf('Summary', 'TOTAL LIABILITIES & EQUITY', T.totalLiabEquity, P.totalLiabEquity),
@@ -304,7 +305,7 @@ export function BalanceSheet() {
         title="Click to inspect General Ledger transactions"
         className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
       >
-        <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+        <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{showCodes ? (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name) : x.account_name}</td>
         <td className={`${money} group-hover:text-cyan-700 dark:group-hover:text-cyan-300 font-semibold`}>{formatAccountAmount(cVal)}</td>
         {showPctAssets && <td className={pctCls}>{fmtPct(pctOfAssets(cVal))}</td>}
         {priorCell(x.account_id, pVal)}
@@ -345,6 +346,13 @@ export function BalanceSheet() {
           className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-colors ${showVariance ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}
         >
           ₱ &amp; % Change
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowCodes(v => !v)}
+          className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-colors ${showCodes ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}
+        >
+          Show Codes
         </button>
         <ImportedDataToolbar api={imported} pageType="balance-sheet" onImportClick={() => setImportModalOpen(true)} />
         <div className="ml-auto flex items-center gap-2">
@@ -398,7 +406,7 @@ export function BalanceSheet() {
                       title="Click to inspect General Ledger transactions"
                       className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
                     >
-                      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+                      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{showCodes ? (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name) : x.account_name}</td>
                       <td className={`${money} group-hover:text-cyan-700 dark:group-hover:text-cyan-300 font-semibold`}>({formatAccountAmount(dc)})</td>
                       {showPctAssets && <td className={pctCls}>{fmtPct(pctOfAssets(-dc))}</td>}
                       {priorCell(x.account_id, dp)}

@@ -78,6 +78,7 @@ export function ProfitAndLoss() {
   const [customEnd, setCustomEnd] = useState<string>(`${glYear}-12-31`);
   const [showVerticalPct, setShowVerticalPct] = useState<boolean>(false);
   const [showVariance, setShowVariance] = useState<boolean>(false);
+  const [showCodes, setShowCodes] = useState<boolean>(false);
   const [reportError, setReportError] = useState<string | null>(null);
   const [drilldown, setDrilldown] = useState<DrilldownTarget | null>(null);
 
@@ -196,7 +197,7 @@ export function ProfitAndLoss() {
       title="Click to inspect General Ledger transactions"
       className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
     >
-      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{showCodes ? (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name) : x.account_name}</td>
       {renderMetricCells(cur(x, sign), prior(x, sign))}
     </tr>
   )) : <tr><td colSpan={totalColSpan} className="pl-6 py-2 text-slate-400">No accounts in this category.</td></tr>;
@@ -217,7 +218,7 @@ export function ProfitAndLoss() {
       title="Click to inspect General Ledger transactions"
       className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
     >
-      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{showCodes ? (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name) : x.account_name}</td>
       {renderMetricCells(costAmt(x), costPrior(x))}
     </tr>
   );
@@ -253,12 +254,12 @@ export function ProfitAndLoss() {
       [range.label],
       [],
       header,
-      ...revenue.map(x => rowOf('Revenue', `${x.account_id} — ${x.account_name}`, cur(x, 'revenue'), prior(x, 'revenue'))),
+      ...revenue.map(x => rowOf('Revenue', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), cur(x, 'revenue'), prior(x, 'revenue'))),
       rowOf('Revenue', 'TOTAL REVENUE', revenueTotal, priorRevenueTotal),
-      ...costs.map(x => rowOf('Cost of Revenue', `${x.account_id} — ${x.account_name}`, costAmt(x), costPrior(x))),
+      ...costs.map(x => rowOf('Cost of Revenue', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), costAmt(x), costPrior(x))),
       rowOf('Cost of Revenue', 'TOTAL COST OF REVENUE', costTotal, priorCostTotal),
       rowOf('Summary', 'GROSS INCOME', grossIncome, priorGrossIncome),
-      ...expenses.map(x => rowOf('Operating Expenses', `${x.account_id} — ${x.account_name}`, cur(x, 'debit'), prior(x, 'debit'))),
+      ...expenses.map(x => rowOf('Operating Expenses', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), cur(x, 'debit'), prior(x, 'debit'))),
       rowOf('Operating Expenses', 'TOTAL OPERATING EXPENSES', expenseTotal, priorExpenseTotal),
       rowOf('Summary', 'NET INCOME (LOSS)', netIncome, priorNetIncome),
     ];
@@ -317,6 +318,13 @@ export function ProfitAndLoss() {
           className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-colors ${showVariance ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}
         >
           ₱ &amp; % Change
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowCodes(v => !v)}
+          className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-colors ${showCodes ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}
+        >
+          Show Codes
         </button>
         <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">
           <FileDown className="h-3.5 w-3.5" />CSV

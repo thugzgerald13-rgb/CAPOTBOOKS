@@ -28,6 +28,7 @@ export function CashFlow() {
   const [rows, setRows] = useState<CashFlowRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [reportError, setReportError] = useState<string | null>(null);
+  const [showCodes, setShowCodes] = useState<boolean>(false);
 
   useEffect(() => { setSelectedYear(null); }, [currentClientId]);
 
@@ -90,7 +91,7 @@ export function CashFlow() {
     ];
     SECTION_ORDER.forEach(sec => {
       (grouped[sec] || []).forEach(r => {
-        csvRows.push([sec, `${r.account_id ? `${r.account_id} — ` : ''}${r.account_name}`, Number(r.amount.toFixed(2))]);
+        csvRows.push([sec, `${showCodes && r.account_id ? `${r.account_id} — ` : ''}${r.account_name}`, Number(r.amount.toFixed(2))]);
       });
       csvRows.push([sec, `NET CASH FROM ${sec.toUpperCase()}`, Number(sectionTotal(sec).toFixed(2))]);
     });
@@ -110,6 +111,13 @@ export function CashFlow() {
         >
           {yearChoices.map(y => <option key={y} value={y}>Year {y}</option>)}
         </select>
+        <button
+          type="button"
+          onClick={() => setShowCodes(v => !v)}
+          className={`px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-colors ${showCodes ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'}`}
+        >
+          Show Codes
+        </button>
         <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">
           <FileDown className="h-3.5 w-3.5" />CSV
         </button>
@@ -145,7 +153,7 @@ export function CashFlow() {
                   <table className="w-full"><tbody>
                     {items.length ? items.map((r, i) => (
                       <tr key={`${r.account_id || r.line_type}-${i}`}>
-                        <td className="pl-6 py-1.5">{r.account_id ? `${r.account_id} — ` : ''}{r.account_name}</td>
+                        <td className="pl-6 py-1.5">{showCodes && r.account_id ? `${r.account_id} — ` : ''}{r.account_name}</td>
                         <td className="w-40 py-1.5 text-right font-mono pr-2">{formatAccountAmount(r.amount)}</td>
                       </tr>
                     )) : <tr><td colSpan={2} className="pl-6 py-2 text-slate-400">No activity.</td></tr>}
