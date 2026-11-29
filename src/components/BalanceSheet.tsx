@@ -320,6 +320,7 @@ export function BalanceSheet() {
         title="Balance Sheet"
         icon={<Landmark className="text-blue-500" />}
         centered
+        className="no-print"
         actions={
           <div className="no-print flex items-center gap-2">
             <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">

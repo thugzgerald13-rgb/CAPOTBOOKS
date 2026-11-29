@@ -86,9 +86,9 @@ export function printReportPage(title: string, options?: PrintReportOptions): vo
     .map((style) => `<style>${style.textContent || ''}</style>`).join('');
 
   const html = `<!doctype html><html class="light"><head><meta charset="utf-8"><base href="${escapeHtml(document.baseURI)}"><title>${escapeHtml(title)}</title>${styles}${inlineStyles}<style>
-    @page { size: A4 ${orientation}; margin: 12mm 10mm 14mm 10mm; }
+    @page { size: A4 ${orientation}; margin: 0; }
     html, body { background: #ffffff !important; color: #111827 !important; font-family: Arial, Helvetica, sans-serif !important; }
-    body { margin: 0; padding: 0; font-size: ${orientation === 'landscape' ? '9.5px' : '10.5px'}; line-height: 1.35; }
+    body { margin: 0; padding: 12mm 11mm 14mm 11mm; font-size: ${orientation === 'landscape' ? '9.5px' : '10.5px'}; line-height: 1.35; }
     *, *:before, *:after { box-sizing: border-box; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
     .no-print, .print\\:hidden, [data-print-hidden="true"] { display: none !important; }
     .transaction-page-content { max-width: none !important; width: 100% !important; padding: 0 !important; margin: 0 !important; overflow: visible !important; background: #ffffff !important; color: #111827 !important; }

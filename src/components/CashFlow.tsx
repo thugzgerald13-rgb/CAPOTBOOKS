@@ -107,6 +107,7 @@ export function CashFlow() {
         title="Cash Flow"
         icon={<Activity className="text-cyan-500" />}
         centered
+        className="no-print"
         actions={
           <div className="no-print flex items-center gap-2">
             <select
