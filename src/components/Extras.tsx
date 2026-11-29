@@ -10,6 +10,8 @@ import { resolveBusinessWorkflow, computeBusinessTax, computeIncomeTaxByRegime }
 import { supabase } from '../lib/supabase';
 import { storageBucket } from '../lib/r2Storage';
 import { formatAccountAmount, glAccountBalanceBefore, getAccountBalances } from '../lib/accountingBalances';
+import { getClientLegalDisplayName } from '../lib/accountingBalances';
+import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
 import { findAccountByLabel, syncGeneralLedger } from '../lib/glPosting';
 import { auditLedgerIntegrity } from '../lib/glPosting';
 import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, getNormalSide } from './ChartOfAccounts';
@@ -47,6 +49,7 @@ export function Extras() {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [trialBalances, setTrialBalances] = useState<any[]>([]);
   const [trialBalanceError, setTrialBalanceError] = useState<string | null>(null);
+  const [tbDrilldown, setTbDrilldown] = useState<DrilldownTarget | null>(null);
   const trialBalanceYear = new Date().getFullYear();
   // Rebuild the General Ledger (auto-postings from all journals) once per
   // client so the Trial Balance's Debit/Credit columns can be summed from the
@@ -2098,7 +2101,7 @@ export function Extras() {
                   })()}
                   {!trialBalanceError && balances.length === 0 && <div className="mb-4 text-center text-sm text-slate-400">Loading server-calculated balances…</div>}
                   <div className="text-center mb-6">
-                    <h2 className="font-bold text-lg uppercase">{currentClient.taxpayerClassification === 'Individual' ? (currentClient.tradeName || [currentClient.firstName, currentClient.lastName].filter(Boolean).join(' ') || currentClient.name) : (currentClient.registeredName || currentClient.name || currentClient.tradeName)}</h2>
+                    <h2 className="font-bold text-lg uppercase">{getClientLegalDisplayName(currentClient)}</h2>
                     <p className="text-sm text-slate-500">Trial Balance — Current Year {trialBalanceYear}</p>
                   </div>
                   <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
@@ -2124,8 +2127,13 @@ export function Extras() {
                           // (beginning is signed: debit-normal positive, credit-normal negative)
                           const endingBalance = beginningBalance + debit - credit;
                           return (
-                            <tr key={x.account_id} className="border-t border-slate-100 dark:border-slate-800">
-                              <td className="px-4 py-2">{accountCode} — {accountTitle}</td>
+                            <tr
+                              key={x.account_id}
+                              onClick={() => setTbDrilldown({ accountId: String(accountCode), accountName: accountTitle, year: trialBalanceYear, mode: 'ytd' })}
+                              title="Click to inspect General Ledger transactions"
+                              className="border-t border-slate-100 dark:border-slate-800 cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
+                            >
+                              <td className="px-4 py-2 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{accountCode} — {accountTitle}</td>
                               <td className="px-4 py-2 text-right font-mono">{beginningBalance ? formatAccountAmount(beginningBalance) : ''}</td>
                               <td className="px-4 py-2 text-right font-mono">{debit ? formatAccountAmount(debit) : ''}</td>
                               <td className="px-4 py-2 text-right font-mono">{credit ? formatAccountAmount(credit) : ''}</td>
@@ -2145,6 +2153,7 @@ export function Extras() {
                       </tfoot>
                     </table>
                   </div>
+                  <AccountDrilldownModal client={glClient} target={tbDrilldown} onClose={() => setTbDrilldown(null)} />
                   <div className={`mt-4 p-3 rounded-lg text-center font-bold ${Math.abs(totalDebit - totalCredit) < 0.01 ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}`}>
                     {Math.abs(totalDebit - totalCredit) < 0.01 ? 'BALANCED' : `OUT OF BALANCE — Difference: ${formatAccountAmount(totalDebit - totalCredit)}`}
                   </div>

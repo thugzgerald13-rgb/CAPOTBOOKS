@@ -5,6 +5,8 @@ import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { formatAccountAmount, getCurrentYear, getAccountBalances } from '../lib/accountingBalances';
+import { getClientLegalDisplayName } from '../lib/accountingBalances';
+import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
 import { exportAfBundle, type AfsSheetRow } from '../lib/afsExport';
 import { NET_INCOME_ID } from '../utils/fileParser';
 import ImportDataModal from './ImportDataModal';
@@ -126,7 +128,7 @@ export function BalanceSheet() {
   const diffPrior = P.assetTotal - P.totalLiabEquity;
 
   const data = currentClient.bsData || {
-    companyName: (currentClient.taxpayerClassification === 'Individual' ? (currentClient.tradeName || [currentClient.firstName, currentClient.lastName].filter(Boolean).join(' ') || currentClient.name) : (currentClient.registeredName || currentClient.name || currentClient.tradeName)) || '',
+    companyName: getClientLegalDisplayName(currentClient),
     address: [currentClient.street, currentClient.barangay, currentClient.city, currentClient.zipCode].filter(Boolean).join(', ') || '',
     reportName: 'BALANCE SHEET',
     asOfDate: `As of December 31, ${year}`,
@@ -139,6 +141,7 @@ export function BalanceSheet() {
 
   // ---- notes stub + AFS bundle export (uses the SAME numbers the report shows) ----
   const [notes, setNotes] = useState<string>(data.notes || '');
+  const [drilldown, setDrilldown] = useState<DrilldownTarget | null>(null);
   const saveNotes = () => saveFinancialReportSnapshot('Balance Sheet', { ...data, notes });
   const rowsFor = (items: Line[], sign: 'debit' | 'credit'): AfsSheetRow[] =>
     items.map(x => ({ account: `${x.account_id} — ${x.account_name}`, current: amt(x, sign, 'cur'), prior: amt(x, sign, 'prior') }));
@@ -184,10 +187,17 @@ export function BalanceSheet() {
       <td className="w-32 text-right font-mono pr-2 text-slate-400">{formatAccountAmount(prior)}</td>
     </tr>
   );
+  const openDrilldown = (accountId: string, accountName: string) =>
+    setDrilldown({ accountId: String(accountId), accountName, year, mode: 'asof' });
   const renderAccounts = (items: Line[], sign: 'debit' | 'credit') => items.map(x => (
-    <tr key={x.account_id}>
-      <td className="pl-6 py-1.5">{x.account_id} — {x.account_name}</td>
-      <td className={money}>{formatAccountAmount(amt(x, sign, 'cur'))}</td>
+    <tr
+      key={x.account_id}
+      onClick={() => openDrilldown(x.account_id, x.account_name)}
+      title="Click to inspect General Ledger transactions"
+      className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
+    >
+      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+      <td className={`${money} group-hover:text-cyan-700 dark:group-hover:text-cyan-300 font-semibold`}>{formatAccountAmount(amt(x, sign, 'cur'))}</td>
       {priorCell(x.account_id, amt(x, sign, 'prior'))}
     </tr>
   ));
@@ -233,9 +243,14 @@ export function BalanceSheet() {
               <div className="uppercase mb-2 font-bold">EQUITY</div>
               <table className="w-full"><tbody>{colHeaders}{renderAccounts(equity, 'credit')}
                 {drawings.map(x => (
-                  <tr key={x.account_id}>
-                    <td className="pl-6 py-1.5">{x.account_id} — {x.account_name}</td>
-                    <td className={money}>({formatAccountAmount(drawAmt(x, 'cur'))})</td>
+                  <tr
+                    key={x.account_id}
+                    onClick={() => openDrilldown(x.account_id, x.account_name)}
+                    title="Click to inspect General Ledger transactions"
+                    className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
+                  >
+                    <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+                    <td className={`${money} group-hover:text-cyan-700 dark:group-hover:text-cyan-300 font-semibold`}>({formatAccountAmount(drawAmt(x, 'cur'))})</td>
                     {priorCell(x.account_id, drawAmt(x, 'prior'))}
                   </tr>
                 ))}
@@ -288,6 +303,7 @@ export function BalanceSheet() {
         accounts={importAccounts}
         onImported={(y) => { imported.reload(); imported.setSelectedYear(y); }}
       />
+          <AccountDrilldownModal client={currentClient} target={drilldown} onClose={() => setDrilldown(null)} />
     </div>
   );
 }

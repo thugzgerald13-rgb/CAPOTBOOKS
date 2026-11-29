@@ -5,6 +5,8 @@ import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { formatAccountAmount, getCurrentYear, getProfitAndLossTotals } from '../lib/accountingBalances';
+import { getClientLegalDisplayName } from '../lib/accountingBalances';
+import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
 
 type BalanceItem = { account_id: string; account_name: string; period_debit?: number; period_credit?: number; balance?: number };
 
@@ -69,7 +71,7 @@ export function ProfitAndLoss() {
   const priorNetIncome = priorGrossIncome - priorExpenseTotal;
 
   const data = currentClient.plData || {
-    companyName: (currentClient.taxpayerClassification === 'Individual' ? (currentClient.tradeName || [currentClient.firstName, currentClient.lastName].filter(Boolean).join(' ') || currentClient.name) : (currentClient.registeredName || currentClient.name || currentClient.tradeName)) || '',
+    companyName: getClientLegalDisplayName(currentClient),
     address: [currentClient.street, currentClient.barangay, currentClient.city, currentClient.zipCode].filter(Boolean).join(', ') || '',
     reportName: 'INCOME STATEMENT',
     period: `For the year ended December 31, ${year}`,
@@ -77,11 +79,18 @@ export function ProfitAndLoss() {
   };
   const update = (field: 'companyName' | 'address' | 'reportName', value: string) =>
     saveFinancialReportSnapshot('P&L', { ...data, [field]: value });
+  const [drilldown, setDrilldown] = useState<DrilldownTarget | null>(null);
+  const openDrilldown = (accountId: string, accountName: string) => setDrilldown({ accountId: String(accountId), accountName, year, mode: 'ytd' });
 
   const renderAccounts = (items: BalanceItem[], sign: 'revenue' | 'debit') => items.length ? items.map(x => (
-    <tr key={x.account_id}>
-      <td className="pl-6 py-1.5">{x.account_id} — {x.account_name}</td>
-      <td className={money}>{formatAccountAmount(cur(x, sign))}</td>
+    <tr
+      key={x.account_id}
+      onClick={() => openDrilldown(x.account_id, x.account_name)}
+      title="Click to inspect General Ledger transactions"
+      className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
+    >
+      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+      <td className={`${money} group-hover:text-cyan-700 dark:group-hover:text-cyan-300 font-semibold`}>{formatAccountAmount(cur(x, sign))}</td>
       {priorCell(x.account_id, prior(x, sign))}
     </tr>
   )) : <tr><td colSpan={3} className="pl-6 py-2 text-slate-400">No accounts in this category.</td></tr>;
@@ -96,9 +105,14 @@ export function ProfitAndLoss() {
   const factoryOverhead = costs.filter(x => !rawMaterials.includes(x) && !directLabor.includes(x));
 
   const costItemRow = (x: CostLine) => (
-    <tr key={x.account_id}>
-      <td className="pl-6 py-1.5">{x.account_id} — {x.account_name}</td>
-      <td className={money}>{formatAccountAmount(costAmt(x))}</td>
+    <tr
+      key={x.account_id}
+      onClick={() => openDrilldown(x.account_id, x.account_name)}
+      title="Click to inspect General Ledger transactions"
+      className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
+    >
+      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{x.account_id} — {x.account_name}</td>
+      <td className={`${money} group-hover:text-cyan-700 dark:group-hover:text-cyan-300 font-semibold`}>{formatAccountAmount(costAmt(x))}</td>
       {priorCell(x.account_id, costPrior(x))}
     </tr>
   );
@@ -189,6 +203,7 @@ export function ProfitAndLoss() {
           </div>
         </div>
       </div>
+          <AccountDrilldownModal client={currentClient} target={drilldown} onClose={() => setDrilldown(null)} />
     </div>
   );
 }

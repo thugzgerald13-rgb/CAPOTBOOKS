@@ -1,5 +1,6 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { LineChart, ChevronDown, ChevronUp, Loader2, Printer, FileDown } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { printReportPage } from '../lib/reportPrint';
@@ -15,6 +16,9 @@ import { entryDateKey, glAccountBalanceBefore } from '../lib/accountingBalances'
 const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 
 const dateRange = (month: number, year: number) => {
+  if (month === 0) {
+    return { start: `${year}-01-01`, end: `${year + 1}-01-01` };
+  }
   const start = `${year}-${String(month).padStart(2,'0')}-01`;
   const endDate = new Date(Date.UTC(year, month, 1));
   const end = `${endDate.getUTCFullYear()}-${String(endDate.getUTCMonth()+1).padStart(2,'0')}-01`;
@@ -35,10 +39,28 @@ export function GeneralLedger() {
   const canExport = usePermission('export_data');
 
   const { currentClient, currentClientId } = useAccounting();
+  const [searchParams] = useSearchParams();
   const [typeFilter, setTypeFilter] = useState('All');
-  const [accountFilter, setAccountFilter] = useState('');
-  const [month, setMonth] = useState(new Date().getMonth()+1);
-  const [year, setYear] = useState(new Date().getFullYear());
+  const [accountFilter, setAccountFilter] = useState(() => searchParams.get('account') || '');
+  const [month, setMonth] = useState(() => {
+    const m = searchParams.get('month');
+    if (m !== null && /^\d+$/.test(m)) return Number(m);
+    return new Date().getMonth() + 1;
+  });
+  const [year, setYear] = useState(() => {
+    const y = searchParams.get('year');
+    if (y !== null && /^\d{4}$/.test(y)) return Number(y);
+    return new Date().getFullYear();
+  });
+
+  useEffect(() => {
+    const qAcct = searchParams.get('account');
+    const qYear = searchParams.get('year');
+    const qMonth = searchParams.get('month');
+    if (qAcct) setAccountFilter(qAcct);
+    if (qYear && /^\d{4}$/.test(qYear)) setYear(Number(qYear));
+    if (qMonth !== null && /^\d+$/.test(qMonth)) setMonth(Number(qMonth));
+  }, [searchParams]);
   const [ledgerEntries, setLedgerEntries] = useState<GeneralLedgerEntry[]>([]);
   const [beginningBalance, setBeginningBalance] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -156,7 +178,7 @@ export function GeneralLedger() {
             <div>
               <label className="block text-xs font-semibold text-slate-500 mb-1">Period</label>
               <div className="flex gap-2">
-                <select value={month} onChange={e=>setMonth(Number(e.target.value))} className="form-input text-sm py-2 min-w-[132px]">{MONTHS.map((m,i)=><option key={m} value={i+1}>{m}</option>)}</select>
+                <select value={month} onChange={e=>setMonth(Number(e.target.value))} className="form-input text-sm py-2 min-w-[132px]"><option value={0}>All Months (Full Year)</option>{MONTHS.map((m,i)=><option key={m} value={i+1}>{m}</option>)}</select>
                 <select value={year} onChange={e=>setYear(Number(e.target.value))} className="form-input text-sm py-2">{years.map(y=><option key={y} value={y}>{y}</option>)}</select>
               </div>
             </div>
@@ -169,7 +191,7 @@ export function GeneralLedger() {
             {availableTypes.length>1 && <div><label className="block text-xs font-semibold text-slate-500 mb-1">Type</label><select value={typeFilter} onChange={e=>setTypeFilter(e.target.value)} className="form-input text-sm py-2"><option value="All">All Types</option>{availableTypes.map(t=><option key={t} value={t}>{t}</option>)}</select></div>}
             {loading && <div className="flex items-center gap-2 text-sm text-slate-500 mt-5"><Loader2 className="w-4 h-4 animate-spin"/>Loading selected account…</div>}
           </div>
-          <p className="text-sm text-slate-500 dark:text-slate-400">Only the selected account's General Ledger entries for <b>{MONTHS[month-1]} {year}</b> are shown from the synchronized books of original entry.</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">Only the selected account's General Ledger entries for <b>{month === 0 ? `Full Year ${year}` : `${MONTHS[month-1]} ${year}`}</b> are shown from the synchronized books of original entry.</p>
           {loadError && <div className="text-sm text-red-600 bg-red-50 dark:bg-red-950/30 rounded-lg p-3">{loadError}</div>}
         </div>
 
