@@ -331,3 +331,20 @@ export function glAccountCurrentBalance(account: GeneralLedgerAccount): number {
   const cutoff = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
   return glAccountBalanceBefore(account, cutoff);
 }
+
+/** Single source of truth for displaying an entity's formal name on reports
+ *  (Trial Balance, P&L, Balance Sheet, Invoices, Aging). */
+export function getClientLegalDisplayName(client: Partial<Client> | null | undefined): string {
+  if (!client) return '';
+  const trade = String(client.tradeName || '').trim();
+  const registered = String(client.registeredName || '').trim();
+  const name = String(client.name || '').trim();
+  const person = [client.firstName, client.middleName, client.lastName]
+    .map(v => String(v || '').trim())
+    .filter(Boolean)
+    .join(' ');
+  if (client.taxpayerClassification === 'Individual') {
+    return trade || person || name || registered;
+  }
+  return registered || name || trade;
+}
