@@ -679,7 +679,7 @@ export function CashDisbursementsJournal() {
           </div>
         ) : (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto shadow-sm">
-            <table className="w-full text-xs text-left whitespace-nowrap min-w-[800px]">
+            <table className="w-full text-xs text-left whitespace-nowrap min-w-[1080px]">
               <thead>
                 <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 uppercase tracking-wider font-bold border-b border-slate-200 dark:border-slate-700">
                   <th className="px-3 py-3 w-10 text-center">#</th>
@@ -691,7 +691,7 @@ export function CashDisbursementsJournal() {
                   ))}
                   <th colSpan={2} className="px-3 py-2 text-center border-l border-slate-200 dark:border-slate-700">
                     <div>Sundries</div>
-                    <div className="grid grid-cols-2 mt-1 text-[10px] font-semibold normal-case tracking-normal">
+                    <div className="grid grid-cols-2 gap-6 mt-1 px-2 text-[10px] font-semibold normal-case tracking-normal">
                       <span>Account Title</span><span>Amount Dr/Cr</span>
                     </div>
                   </th>
@@ -735,7 +735,11 @@ export function CashDisbursementsJournal() {
                             isAuto
                               ? "border-transparent text-slate-500 dark:text-slate-400 cursor-default"
                               : "border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500",
-                            col.type === 'number' ? "text-right font-mono" : ""
+                            col.id === 'date' && "min-w-[112px] font-mono",
+                            col.id === 'payee' && "min-w-[170px]",
+                            col.id === 'folio_f' && "min-w-[100px] font-mono",
+                            col.id === CDJ_SUNDRY_ACCOUNT_TITLE_ID && "min-w-[200px]",
+                            col.type === 'number' ? "min-w-[108px] text-right font-mono" : ""
                           )}
                           placeholder={col.type === 'number' ? '0.00' : ''}
                         />

@@ -572,8 +572,18 @@ export function History() {
   };
   const setActiveTab = (tab: HistoryTab) => {
     if (!canViewHistoryTab(tab)) { showToast('You do not have permission to open this history section.'); return; }
+    setSearchTerm('');
+    setShowSavedFilters(false);
+    setShowExpenseColumns(false);
+    setShowExpenseExport(false);
     setHistoryTab(tab);
   };
+  useEffect(() => {
+    setSearchTerm('');
+    setShowSavedFilters(false);
+    setShowExpenseColumns(false);
+    setShowExpenseExport(false);
+  }, [activeTab]);
   useEffect(() => {
     if (canViewHistoryTab(activeTab)) return;
     const fallback: HistoryTab[] = ['expenses', 'income', 'slp', 'sls'];

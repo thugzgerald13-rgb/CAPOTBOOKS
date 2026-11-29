@@ -789,9 +789,9 @@ export function Billing() {
             <h3 className="text-sm font-black text-slate-800 dark:text-white mb-1">Customer & invoice details</h3>
             <p className="text-[11px] text-slate-500 mb-4">Choose a saved customer from the TIN Library or enter the buyer details manually.</p>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              <div>
+              <div className="md:col-span-2">
                 <label className="form-label">Saved customer</label>
-                <div className="flex flex-col sm:flex-row gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
                   <select value={customerDirectory.some(c => c.tin === customerTin) ? customerTin : ''} onChange={e => {
                     const customer = customerDirectory.find(c => c.tin === e.target.value);
                     if (customer) {
@@ -800,7 +800,7 @@ export function Billing() {
                       setCustomerAddress(customer.address || '');
                       setCustomerEmail('');
                     }
-                  }} className="form-input min-w-0 flex-1">
+                  }} className="form-input min-w-[220px] flex-1">
                     <option value="">Select customer (optional)</option>
                     {customerDirectory.map(customer => <option key={customer.id} value={customer.tin}>{customer.name} · {customer.tin}</option>)}
                   </select>
