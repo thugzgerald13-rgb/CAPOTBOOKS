@@ -1,9 +1,9 @@
-// reportEngine.ts — Universal query, filter, grouping, and aggregation engine
-// powering CAPOTBOOKS Report Center (built-in industry presets) and Custom
-// Report Builder ("Advanced Reporting").
+// reportEngine.ts — Universal query, filter, grouping, 12-month pivot matrix,
+// period-over-period comparison, and Budget vs. Actual engine powering
+// CAPOTBOOKS Report Center (Phase 1 + Phase 2).
 
 import type { Client, GeneralLedgerAccount, GeneralLedgerEntry } from '../types';
-import { entryDateKey, normalizeIsoDate } from './accountingBalances';
+import { entryDateKey, getCurrentYear, normalizeIsoDate } from './accountingBalances';
 
 export type ReportSourceId =
   | 'gl_entries'
@@ -48,6 +48,8 @@ export type DatePreset =
   | 'all_time'
   | 'custom';
 
+export type ReportViewMode = 'table' | 'pivot_monthly';
+
 export interface ReportFieldDef {
   key: string;
   label: string;
@@ -65,6 +67,7 @@ export interface ReportSourceDef {
   dateField?: string;
   fields: ReportFieldDef[];
   defaultColumns: string[];
+  defaultMetric?: string;
 }
 
 export interface ReportFilter {
@@ -89,6 +92,14 @@ export interface ReportDefinition {
   groupBy?: string;
   sortBy?: string;
   sortDir?: 'asc' | 'desc';
+  /** Phase 2: 'table' (default) or 'pivot_monthly' (12-Month Jan–Dec Matrix). */
+  viewMode?: ReportViewMode;
+  /** Phase 2: numeric field summed in 12-Month Matrix & Period Comparison. */
+  pivotMetric?: string;
+  /** Phase 2: calendar year for 12-Month Matrix (defaults to current year). */
+  pivotYear?: number;
+  /** Phase 2: enable Period-over-Period comparison (Current vs. Prior + Variance). */
+  comparePrior?: boolean;
   isBuiltIn?: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -102,6 +113,22 @@ export interface ReportResultRow {
   [key: string]: unknown;
 }
 
+export interface ComparisonSummary {
+  metricKey: string;
+  metricLabel: string;
+  currentTotal: number;
+  priorTotal: number;
+  varianceAmount: number;
+  variancePct: number | null;
+  priorPeriodLabel: string;
+}
+
+export interface ChartDatum {
+  label: string;
+  value: number;
+  priorValue?: number;
+}
+
 export interface ReportExecutionResult {
   columns: ReportFieldDef[];
   rows: ReportResultRow[];
@@ -110,7 +137,25 @@ export interface ReportExecutionResult {
   filteredRowCount: number;
   dateRangeLabel: string;
   isGrouped: boolean;
+  isMatrix: boolean;
+  comparison?: ComparisonSummary;
+  chartData: ChartDatum[];
+  chartTitle: string;
 }
+
+export interface BudgetVsActualRow {
+  accountId: string;
+  accountTitle: string;
+  accountType: string;
+  isRevenue: boolean;
+  annualBudget: number;
+  actualYtd: number;
+  variance: number;
+  pctUsed: number | null;
+  status: 'No Budget' | 'On Track' | 'Near Limit' | 'Over Budget' | 'Ahead' | 'Behind';
+}
+
+const MONTH_LABELS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 const toNum = (v: unknown): number => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -128,6 +173,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     shortLabel: 'GL Entries',
     description: 'Every debit and credit line posted across all General Ledger accounts.',
     dateField: 'date',
+    defaultMetric: 'netAmount',
     defaultColumns: ['date', 'accountId', 'accountTitle', 'autoSource', 'ref', 'particulars', 'debit', 'credit'],
     fields: [
       { key: 'date', label: 'Date', type: 'date', groupable: true },
@@ -151,6 +197,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     label: 'Chart of Accounts & Balances',
     shortLabel: 'GL Accounts',
     description: 'Account-level summary with opening balance, period debits/credits, and ending balance.',
+    defaultMetric: 'endingBalance',
     defaultColumns: ['accountId', 'accountTitle', 'accountType', 'openingBalance', 'totalDebit', 'totalCredit', 'endingBalance', 'entryCount'],
     fields: [
       { key: 'accountId', label: 'Account Code', type: 'string', groupable: true },
@@ -170,6 +217,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     shortLabel: 'Sales',
     description: 'All recorded sales, cash receipts, output VAT, and BIR EIS statuses.',
     dateField: 'date',
+    defaultMetric: 'amount',
     defaultColumns: ['date', 'ref', 'buyerName', 'paymentType', 'vatType', 'netOfVat', 'outputTax', 'amount'],
     fields: [
       { key: 'date', label: 'Date', type: 'date', groupable: true },
@@ -194,6 +242,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     shortLabel: 'Purchases',
     description: 'Supplier bills, cash disbursements, input VAT, exempt/zero-rated amounts, and EWT/ATC.',
     dateField: 'date',
+    defaultMetric: 'amount',
     defaultColumns: ['date', 'invoiceNo', 'supplierName', 'accountTitle', 'paymentMethod', 'vatType', 'inputTax', 'whtAmount', 'amount'],
     fields: [
       { key: 'date', label: 'Date', type: 'date', groupable: true },
@@ -225,6 +274,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     shortLabel: 'Billing',
     description: 'Customer invoices, payment status, due dates, overdue days, and recurring schedules.',
     dateField: 'date',
+    defaultMetric: 'amount',
     defaultColumns: ['date', 'dueDate', 'invoiceNo', 'customerName', 'status', 'daysOverdue', 'amount'],
     fields: [
       { key: 'date', label: 'Invoice Date', type: 'date', groupable: true },
@@ -252,6 +302,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     label: 'Inventory Items & Valuation',
     shortLabel: 'Inventory',
     description: 'Current stock on hand, cost & retail valuation, gross margins, and reorder alerts.',
+    defaultMetric: 'inventoryValue',
     defaultColumns: ['code', 'name', 'category', 'stockLevel', 'reorderPoint', 'reorderStatus', 'costPrice', 'sellingPrice', 'inventoryValue'],
     fields: [
       { key: 'code', label: 'Item Code', type: 'string', groupable: true },
@@ -278,6 +329,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     shortLabel: 'Stock Movements',
     description: 'Inbound/outbound stock cards, receiving logs, batch/lot numbers, and expiry dates.',
     dateField: 'date',
+    defaultMetric: 'totalValue',
     defaultColumns: ['date', 'itemCode', 'itemName', 'type', 'qty', 'unitCost', 'totalValue', 'batchLotNo', 'expiryDate', 'reference'],
     fields: [
       { key: 'date', label: 'Date', type: 'date', groupable: true },
@@ -301,6 +353,7 @@ export const REPORT_SOURCES: Record<ReportSourceId, ReportSourceDef> = {
     shortLabel: 'Journal Vouchers',
     description: 'Manual adjusting, closing, and reclassification journal voucher lines.',
     dateField: 'date',
+    defaultMetric: 'debit',
     defaultColumns: ['date', 'reference', 'memo', 'accountId', 'accountName', 'debit', 'credit'],
     fields: [
       { key: 'date', label: 'Date', type: 'date', groupable: true },
@@ -326,7 +379,7 @@ export function resolveDatePreset(
   now = new Date()
 ): { start: string | null; end: string | null; label: string } {
   const y = now.getFullYear();
-  const m = now.getMonth(); // 0-indexed
+  const m = now.getMonth();
   const pad = (n: number) => String(n).padStart(2, '0');
   const lastDay = (yr: number, mo0: number) => new Date(yr, mo0 + 1, 0).getDate();
 
@@ -382,6 +435,84 @@ export function resolveDatePreset(
     case 'all_time':
     default:
       return { start: null, end: null, label: 'All Dates' };
+  }
+}
+
+/** Phase 2: Resolve the matching previous period for Period-over-Period Comparison. */
+export function resolvePriorDatePreset(
+  preset: DatePreset,
+  customStart?: string,
+  customEnd?: string,
+  now = new Date()
+): { start: string | null; end: string | null; label: string } | null {
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const lastDay = (yr: number, mo0: number) => new Date(yr, mo0 + 1, 0).getDate();
+
+  switch (preset) {
+    case 'this_year':
+      return { start: `${y - 1}-01-01`, end: `${y - 1}-12-31`, label: `Full Year ${y - 1}` };
+    case 'last_year':
+      return { start: `${y - 2}-01-01`, end: `${y - 2}-12-31`, label: `Full Year ${y - 2}` };
+    case 'this_month': {
+      const lm = new Date(y, m - 1, 1);
+      const ly = lm.getFullYear();
+      const lmo = lm.getMonth();
+      return {
+        start: `${ly}-${pad(lmo + 1)}-01`,
+        end: `${ly}-${pad(lmo + 1)}-${pad(lastDay(ly, lmo))}`,
+        label: lm.toLocaleString(undefined, { month: 'long', year: 'numeric' }),
+      };
+    }
+    case 'last_month': {
+      const lm = new Date(y, m - 2, 1);
+      const ly = lm.getFullYear();
+      const lmo = lm.getMonth();
+      return {
+        start: `${ly}-${pad(lmo + 1)}-01`,
+        end: `${ly}-${pad(lmo + 1)}-${pad(lastDay(ly, lmo))}`,
+        label: lm.toLocaleString(undefined, { month: 'long', year: 'numeric' }),
+      };
+    }
+    case 'this_quarter': {
+      const q = Math.floor(m / 3) - 1;
+      const qy = q < 0 ? y - 1 : y;
+      const qq = q < 0 ? 3 : q;
+      const sm = qq * 3;
+      const em = sm + 2;
+      return {
+        start: `${qy}-${pad(sm + 1)}-01`,
+        end: `${qy}-${pad(em + 1)}-${pad(lastDay(qy, em))}`,
+        label: `Q${qq + 1} ${qy}`,
+      };
+    }
+    case 'last_quarter': {
+      const q = Math.floor(m / 3) - 2;
+      const qy = q < 0 ? y - 1 : y;
+      const qq = ((q % 4) + 4) % 4;
+      const sm = qq * 3;
+      const em = sm + 2;
+      return {
+        start: `${qy}-${pad(sm + 1)}-01`,
+        end: `${qy}-${pad(em + 1)}-${pad(lastDay(qy, em))}`,
+        label: `Q${qq + 1} ${qy}`,
+      };
+    }
+    case 'custom': {
+      if (!customStart || !customEnd) return null;
+      const s = new Date(normalizeIsoDate(customStart));
+      const e = new Date(normalizeIsoDate(customEnd));
+      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return null;
+      const spanDays = Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
+      const pe = new Date(s.getTime() - 86400000);
+      const ps = new Date(pe.getTime() - (spanDays - 1) * 86400000);
+      const psIso = ps.toISOString().slice(0, 10);
+      const peIso = pe.toISOString().slice(0, 10);
+      return { start: psIso, end: peIso, label: `${psIso} to ${peIso}` };
+    }
+    default:
+      return null;
   }
 }
 
@@ -642,7 +773,7 @@ function matchesFilter(row: ReportResultRow, filter: ReportFilter, fieldDef?: Re
 
   switch (filter.operator) {
     case 'is_empty':
-      return str === '' || str === '0' && (fieldDef?.type === 'currency' || fieldDef?.type === 'number');
+      return str === '' || (str === '0' && (fieldDef?.type === 'currency' || fieldDef?.type === 'number'));
     case 'is_not_empty':
       return str !== '' && !(str === '0' && (fieldDef?.type === 'currency' || fieldDef?.type === 'number'));
     case 'equals':
@@ -672,6 +803,45 @@ function matchesFilter(row: ReportResultRow, filter: ReportFilter, fieldDef?: Re
   }
 }
 
+function filterRowsForRange(
+  rawRows: ReportResultRow[],
+  source: ReportSourceDef,
+  dateRange: { start: string | null; end: string | null },
+  filters: ReportFilter[],
+  fieldMap: Map<string, ReportFieldDef>
+): ReportResultRow[] {
+  let out = rawRows;
+  if (source.dateField && (dateRange.start || dateRange.end)) {
+    const df = source.dateField;
+    out = out.filter(r => {
+      const d = String(r[df] ?? '');
+      if (!d) return false;
+      if (dateRange.start && d < dateRange.start) return false;
+      if (dateRange.end && d > dateRange.end) return false;
+      return true;
+    });
+  }
+  if (filters && filters.length > 0) {
+    out = out.filter(r => filters.every(f => matchesFilter(r, f, fieldMap.get(f.field))));
+  }
+  return out;
+}
+
+function pickPrimaryMetric(def: ReportDefinition, source: ReportSourceDef, fieldMap: Map<string, ReportFieldDef>): ReportFieldDef | null {
+  if (def.pivotMetric && fieldMap.has(def.pivotMetric)) {
+    const f = fieldMap.get(def.pivotMetric)!;
+    if (f.type === 'currency' || f.type === 'number' || f.type === 'percent') return f;
+  }
+  if (source.defaultMetric && fieldMap.has(source.defaultMetric)) {
+    return fieldMap.get(source.defaultMetric)!;
+  }
+  const fromCols = (def.columns || [])
+    .map(k => fieldMap.get(k))
+    .find(f => f && (f.type === 'currency' || f.type === 'number'));
+  if (fromCols) return fromCols;
+  return source.fields.find(f => f.type === 'currency' || f.type === 'number') || null;
+}
+
 export function executeReport(
   client: Client | null,
   def: ReportDefinition,
@@ -689,33 +859,125 @@ export function executeReport(
       filteredRowCount: 0,
       dateRangeLabel: dateRange.label,
       isGrouped: false,
+      isMatrix: false,
+      chartData: [],
+      chartTitle: '',
     };
   }
 
   const fieldMap = new Map<string, ReportFieldDef>(source.fields.map(f => [f.key, f]));
-  const rawRows = extractSourceRows(client, def.sourceId, dateRange);
+  const primaryMetric = pickPrimaryMetric(def, source, fieldMap);
 
-  // 1. Date range filter (for sources with a dateField)
-  let filtered = rawRows;
-  if (source.dateField && (dateRange.start || dateRange.end)) {
+  // =========================================================================
+  // PHASE 2 MODE A: 12-MONTH SIDE-BY-SIDE PIVOT MATRIX (Jan .. Dec + Total)
+  // =========================================================================
+  if (def.viewMode === 'pivot_monthly' && source.dateField && primaryMetric) {
+    const year = def.pivotYear || getCurrentYear();
+    const yearRange = { start: `${year}-01-01`, end: `${year}-12-31`, label: `12-Month Matrix (${year})` };
+    const rawRows = extractSourceRows(client, def.sourceId, yearRange);
+    const filtered = filterRowsForRange(rawRows, source, yearRange, def.filters || [], fieldMap);
+
+    const groupKey =
+      (def.groupBy && fieldMap.has(def.groupBy) && def.groupBy !== 'month' && def.groupBy !== 'date')
+        ? def.groupBy
+        : source.fields.find(f => f.groupable && f.key !== 'date' && f.key !== 'month' && f.key !== 'year')?.key || source.fields[0].key;
+    const groupField = fieldMap.get(groupKey)!;
+
+    const bucketMap = new Map<string, { months: number[]; drillId?: string; drillName?: string }>();
     const df = source.dateField;
-    filtered = filtered.filter(r => {
-      const d = String(r[df] ?? '');
-      if (!d) return false;
-      if (dateRange.start && d < dateRange.start) return false;
-      if (dateRange.end && d > dateRange.end) return false;
-      return true;
+
+    filtered.forEach(r => {
+      const iso = String(r[df] ?? '');
+      const moIdx = iso.length >= 7 ? parseInt(iso.slice(5, 7), 10) - 1 : -1;
+      if (moIdx < 0 || moIdx > 11) return;
+      const gVal = String(r[groupKey] ?? '').trim() || '(Blank)';
+      let entry = bucketMap.get(gVal);
+      if (!entry) {
+        entry = {
+          months: new Array(12).fill(0),
+          drillId: (groupKey === 'accountId' || groupKey === 'accountTitle') ? r._drilldownAccountId : undefined,
+          drillName: (groupKey === 'accountId' || groupKey === 'accountTitle') ? r._drilldownAccountName : undefined,
+        };
+        bucketMap.set(gVal, entry);
+      }
+      entry.months[moIdx] += toNum(r[primaryMetric.key]);
     });
+
+    const monthCols: ReportFieldDef[] = MONTH_LABELS.map((ml, i) => ({
+      key: `m${i + 1}`,
+      label: ml,
+      type: primaryMetric.type,
+      defaultAgg: 'sum',
+      align: 'right',
+    }));
+    const totalCol: ReportFieldDef = {
+      key: '_matrixTotal',
+      label: `Total ${year}`,
+      type: primaryMetric.type,
+      defaultAgg: 'sum',
+      align: 'right',
+    };
+    const columns: ReportFieldDef[] = [groupField, ...monthCols, totalCol];
+
+    let rows: ReportResultRow[] = Array.from(bucketMap.entries()).map(([gVal, info]) => {
+      const row: ReportResultRow = {
+        _rowKey: `mat-${gVal}`,
+        _drilldownAccountId: info.drillId,
+        _drilldownAccountName: info.drillName,
+        [groupKey]: gVal,
+      };
+      let rowTotal = 0;
+      info.months.forEach((v, i) => {
+        row[`m${i + 1}`] = v;
+        rowTotal += v;
+      });
+      row._matrixTotal = rowTotal;
+      return row;
+    });
+
+    const q = quickSearch.trim().toLowerCase();
+    if (q) {
+      rows = rows.filter(r => String(r[groupKey] ?? '').toLowerCase().includes(q));
+    }
+
+    const sortKey = def.sortBy && columns.some(c => c.key === def.sortBy) ? def.sortBy : '_matrixTotal';
+    const dir = def.sortDir === 'asc' ? 1 : -1;
+    rows = rows.slice().sort((a, b) => {
+      if (sortKey === groupKey) return String(a[groupKey] ?? '').localeCompare(String(b[groupKey] ?? '')) * dir;
+      return (toNum(a[sortKey]) - toNum(b[sortKey])) * dir;
+    });
+
+    const totals: Record<string, number> = {};
+    monthCols.forEach(mc => {
+      totals[mc.key] = rows.reduce((s, r) => s + toNum(r[mc.key]), 0);
+    });
+    totals._matrixTotal = rows.reduce((s, r) => s + toNum(r._matrixTotal), 0);
+
+    const chartData: ChartDatum[] = MONTH_LABELS.map((ml, i) => ({
+      label: ml,
+      value: totals[`m${i + 1}`] || 0,
+    }));
+
+    return {
+      columns,
+      rows,
+      totals,
+      rawRowCount: rawRows.length,
+      filteredRowCount: filtered.length,
+      dateRangeLabel: yearRange.label,
+      isGrouped: true,
+      isMatrix: true,
+      chartData,
+      chartTitle: `Monthly ${primaryMetric.label} Trend (${year})`,
+    };
   }
 
-  // 2. Dynamic field filters
-  if (def.filters && def.filters.length > 0) {
-    filtered = filtered.filter(r =>
-      def.filters.every(f => matchesFilter(r, f, fieldMap.get(f.field)))
-    );
-  }
+  // =========================================================================
+  // STANDARD / GROUPED TABLE + OPTIONAL PHASE 2 PERIOD-OVER-PERIOD COMPARISON
+  // =========================================================================
+  const rawRows = extractSourceRows(client, def.sourceId, dateRange);
+  const filtered = filterRowsForRange(rawRows, source, dateRange, def.filters || [], fieldMap);
 
-  // 3. Determine visible columns
   const selectedKeys = (def.columns && def.columns.length > 0 ? def.columns : source.defaultColumns)
     .filter(k => fieldMap.has(k));
 
@@ -723,20 +985,46 @@ export function executeReport(
   let outputRows: ReportResultRow[] = filtered;
   const isGrouped = Boolean(def.groupBy && fieldMap.has(def.groupBy));
 
-  // 4. Grouping & aggregation
+  // Resolve prior period if comparePrior is enabled
+  const canCompare = Boolean(def.comparePrior && primaryMetric && (source.dateField || def.sourceId === 'gl_accounts'));
+  const priorRange = canCompare
+    ? resolvePriorDatePreset(def.datePreset, def.customStartDate, def.customEndDate)
+    : null;
+  const priorFiltered = priorRange
+    ? filterRowsForRange(
+        extractSourceRows(client, def.sourceId, priorRange),
+        source,
+        priorRange,
+        def.filters || [],
+        fieldMap
+      )
+    : [];
+
+  let comparison: ComparisonSummary | undefined;
+
   if (isGrouped && def.groupBy) {
     const groupField = fieldMap.get(def.groupBy)!;
     const numericCols = columns.filter(
       c => c.key !== groupField.key && (c.type === 'currency' || c.type === 'number' || c.type === 'percent')
     );
-    const groupedMap = new Map<string, ReportResultRow[]>();
 
+    const groupedMap = new Map<string, ReportResultRow[]>();
     filtered.forEach(r => {
       const gVal = String(r[groupField.key] ?? '').trim() || '(Blank)';
       const bucket = groupedMap.get(gVal);
       if (bucket) bucket.push(r);
       else groupedMap.set(gVal, [r]);
     });
+
+    // If comparing prior period, map prior metric totals by the same group key
+    const priorGroupMap = new Map<string, number>();
+    if (priorRange && primaryMetric) {
+      priorFiltered.forEach(r => {
+        const gVal = String(r[groupField.key] ?? '').trim() || '(Blank)';
+        priorGroupMap.set(gVal, (priorGroupMap.get(gVal) || 0) + toNum(r[primaryMetric.key]));
+        if (!groupedMap.has(gVal)) groupedMap.set(gVal, []);
+      });
+    }
 
     const countCol: ReportFieldDef = {
       key: '_groupCount',
@@ -745,7 +1033,19 @@ export function executeReport(
       defaultAgg: 'sum',
       align: 'right',
     };
-    columns = [groupField, countCol, ...numericCols];
+
+    if (priorRange && primaryMetric) {
+      columns = [
+        groupField,
+        countCol,
+        { ...primaryMetric, label: `${primaryMetric.label} (Current)` },
+        { key: '_priorMetric', label: `Prior (${priorRange.label})`, type: primaryMetric.type, defaultAgg: 'sum', align: 'right' },
+        { key: '_varAmt', label: 'Variance', type: primaryMetric.type, defaultAgg: 'sum', align: 'right' },
+        { key: '_varPct', label: 'Var %', type: 'percent', defaultAgg: 'none', align: 'right' },
+      ];
+    } else {
+      columns = [groupField, countCol, ...numericCols];
+    }
 
     outputRows = Array.from(groupedMap.entries()).map(([gVal, items]) => {
       const row: ReportResultRow = {
@@ -757,24 +1057,61 @@ export function executeReport(
         row._drilldownAccountId = items[0]?._drilldownAccountId;
         row._drilldownAccountName = items[0]?._drilldownAccountName;
       }
-      numericCols.forEach(col => {
-        const vals = items.map(it => toNum(it[col.key]));
-        const agg = col.defaultAgg || 'sum';
-        if (agg === 'avg') {
-          row[col.key] = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
-        } else if (agg === 'max') {
-          row[col.key] = vals.length > 0 ? Math.max(...vals) : 0;
-        } else if (agg === 'min') {
-          row[col.key] = vals.length > 0 ? Math.min(...vals) : 0;
-        } else {
-          row[col.key] = vals.reduce((a, b) => a + b, 0);
-        }
-      });
+
+      if (priorRange && primaryMetric) {
+        const curVal = items.reduce((s, it) => s + toNum(it[primaryMetric.key]), 0);
+        const priorVal = priorGroupMap.get(gVal) || 0;
+        const varAmt = curVal - priorVal;
+        const varPct = Math.abs(priorVal) > 0.004 ? (varAmt / Math.abs(priorVal)) * 100 : null;
+        row[primaryMetric.key] = curVal;
+        row._priorMetric = priorVal;
+        row._varAmt = varAmt;
+        row._varPct = varPct;
+      } else {
+        numericCols.forEach(col => {
+          const vals = items.map(it => toNum(it[col.key]));
+          const agg = col.defaultAgg || 'sum';
+          if (agg === 'avg') {
+            row[col.key] = vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+          } else if (agg === 'max') {
+            row[col.key] = vals.length > 0 ? Math.max(...vals) : 0;
+          } else if (agg === 'min') {
+            row[col.key] = vals.length > 0 ? Math.min(...vals) : 0;
+          } else {
+            row[col.key] = vals.reduce((a, b) => a + b, 0);
+          }
+        });
+      }
       return row;
+    });
+  } else if (priorRange && primaryMetric && def.sourceId === 'gl_accounts') {
+    // Account-level YoY comparison for gl_accounts
+    const priorByAcct = new Map<string, number>();
+    priorFiltered.forEach(r => priorByAcct.set(String(r.accountId || ''), toNum(r[primaryMetric.key])));
+    columns = [
+      fieldMap.get('accountId')!,
+      fieldMap.get('accountTitle')!,
+      fieldMap.get('accountType')!,
+      { ...primaryMetric, label: `${primaryMetric.label} (Current)` },
+      { key: '_priorMetric', label: `Prior (${priorRange.label})`, type: primaryMetric.type, defaultAgg: 'sum', align: 'right' },
+      { key: '_varAmt', label: 'Variance', type: primaryMetric.type, defaultAgg: 'sum', align: 'right' },
+      { key: '_varPct', label: 'Var %', type: 'percent', defaultAgg: 'none', align: 'right' },
+    ];
+    outputRows = filtered.map(r => {
+      const curVal = toNum(r[primaryMetric.key]);
+      const priorVal = priorByAcct.get(String(r.accountId || '')) || 0;
+      const varAmt = curVal - priorVal;
+      const varPct = Math.abs(priorVal) > 0.004 ? (varAmt / Math.abs(priorVal)) * 100 : null;
+      return {
+        ...r,
+        _priorMetric: priorVal,
+        _varAmt: varAmt,
+        _varPct: varPct,
+      };
     });
   }
 
-  // 5. Quick search across visible columns
+  // Quick search across visible columns
   const q = quickSearch.trim().toLowerCase();
   if (q) {
     outputRows = outputRows.filter(r =>
@@ -782,7 +1119,7 @@ export function executeReport(
     );
   }
 
-  // 6. Sorting
+  // Sorting
   if (def.sortBy && columns.some(c => c.key === def.sortBy)) {
     const sortCol = columns.find(c => c.key === def.sortBy)!;
     const dir = def.sortDir === 'asc' ? 1 : -1;
@@ -794,15 +1131,53 @@ export function executeReport(
     });
   }
 
-  // 7. Grand totals
+  // Grand totals
   const totals: Record<string, number> = {};
   columns.forEach(col => {
+    if (col.key === '_varPct') return;
     if (col.type === 'currency' || col.type === 'number') {
       totals[col.key] = outputRows.reduce((s, r) => s + toNum(r[col.key]), 0);
     } else if (col.type === 'percent' && outputRows.length > 0) {
       totals[col.key] = outputRows.reduce((s, r) => s + toNum(r[col.key]), 0) / outputRows.length;
     }
   });
+
+  if (priorRange && primaryMetric) {
+    const curTotal = outputRows.reduce((s, r) => s + toNum(r[primaryMetric.key]), 0);
+    const priorTotal =
+      isGrouped || def.sourceId === 'gl_accounts'
+        ? outputRows.reduce((s, r) => s + toNum(r._priorMetric), 0)
+        : priorFiltered.reduce((s, r) => s + toNum(r[primaryMetric.key]), 0);
+    const varAmt = curTotal - priorTotal;
+    const varPct = Math.abs(priorTotal) > 0.004 ? (varAmt / Math.abs(priorTotal)) * 100 : null;
+    if (varPct !== null) totals._varPct = varPct;
+    comparison = {
+      metricKey: primaryMetric.key,
+      metricLabel: primaryMetric.label,
+      currentTotal: curTotal,
+      priorTotal,
+      varianceAmount: varAmt,
+      variancePct: varPct,
+      priorPeriodLabel: priorRange.label,
+    };
+  }
+
+  // Build chart data (top 12 groups or items)
+  let chartData: ChartDatum[] = [];
+  let chartTitle = '';
+  if (primaryMetric && outputRows.length > 0) {
+    const labelCol = columns[0];
+    if (isGrouped || def.sourceId === 'gl_accounts' || def.sourceId === 'inventory_items') {
+      chartTitle = `${primaryMetric.label} by ${labelCol.label}`;
+      chartData = outputRows
+        .slice(0, 12)
+        .map(r => ({
+          label: String(r[labelCol.key] ?? '(Blank)'),
+          value: toNum(r[primaryMetric.key]),
+          priorValue: priorRange ? toNum(r._priorMetric) : undefined,
+        }));
+    }
+  }
 
   return {
     columns,
@@ -812,7 +1187,82 @@ export function executeReport(
     filteredRowCount: filtered.length,
     dateRangeLabel: dateRange.label,
     isGrouped,
+    isMatrix: false,
+    comparison,
+    chartData,
+    chartTitle,
   };
+}
+
+/** Phase 2: Budget vs. Actual computation for Revenue & Expense GL accounts. */
+export function computeBudgetVsActual(
+  client: Client | null,
+  year: number,
+  budgetsByAccount: Record<string, number>
+): BudgetVsActualRow[] {
+  if (!client) return [];
+  const start = `${year}-01-01`;
+  const end = `${year}-12-31`;
+
+  const rows: BudgetVsActualRow[] = [];
+  (client.glAccounts || []).forEach((acct: GeneralLedgerAccount) => {
+    const accountId = String(acct.accountId || acct.id || '');
+    const accountTitle = acct.accountTitle || accountId;
+    const accountType = (acct.accountType || '').trim();
+    const typeLower = accountType.toLowerCase();
+    const codePrefix = accountId.charAt(0);
+
+    const isRevenue =
+      typeLower.includes('revenue') ||
+      typeLower.includes('income') ||
+      typeLower.includes('sales') ||
+      codePrefix === '4';
+    const isExpense =
+      typeLower.includes('expense') ||
+      typeLower.includes('cost') ||
+      codePrefix === '5' ||
+      codePrefix === '6' ||
+      codePrefix === '7';
+
+    if (!isRevenue && !isExpense) return;
+
+    const ytdEntries = (acct.entries || []).filter((e: GeneralLedgerEntry) => {
+      const d = entryDateKey(e);
+      return d >= start && d <= end;
+    });
+    const dr = ytdEntries.reduce((s, e) => s + toNum(e.debit), 0);
+    const cr = ytdEntries.reduce((s, e) => s + toNum(e.credit), 0);
+    const actualYtd = isRevenue ? cr - dr : dr - cr;
+    const annualBudget = toNum(budgetsByAccount[accountId]);
+
+    if (Math.abs(actualYtd) < 0.005 && annualBudget <= 0) return;
+
+    const variance = isRevenue ? actualYtd - annualBudget : annualBudget - actualYtd;
+    const pctUsed = annualBudget > 0 ? (actualYtd / annualBudget) * 100 : null;
+
+    let status: BudgetVsActualRow['status'] = 'No Budget';
+    if (annualBudget > 0 && pctUsed !== null) {
+      if (isRevenue) {
+        status = pctUsed >= 100 ? 'Ahead' : pctUsed >= 75 ? 'On Track' : 'Behind';
+      } else {
+        status = pctUsed > 100 ? 'Over Budget' : pctUsed >= 85 ? 'Near Limit' : 'On Track';
+      }
+    }
+
+    rows.push({
+      accountId,
+      accountTitle,
+      accountType: accountType || (isRevenue ? 'Revenue' : 'Expense'),
+      isRevenue,
+      annualBudget,
+      actualYtd,
+      variance,
+      pctUsed,
+      status,
+    });
+  });
+
+  return rows.sort((a, b) => a.accountId.localeCompare(b.accountId));
 }
 
 export function formatReportCell(value: unknown, type: FieldType): string {
@@ -823,7 +1273,8 @@ export function formatReportCell(value: unknown, type: FieldType): string {
     return n < -0.004 ? `-${abs}` : abs;
   }
   if (type === 'percent') {
-    return `${toNum(value).toFixed(1)}%`;
+    const n = toNum(value);
+    return `${n > 0 ? '+' : ''}${n.toFixed(1)}%`;
   }
   if (type === 'number') {
     const n = toNum(value);

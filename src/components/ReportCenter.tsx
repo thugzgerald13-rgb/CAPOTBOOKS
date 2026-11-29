@@ -19,6 +19,12 @@ import {
   X,
   Check,
   Database,
+  Table2,
+  GitCompare,
+  Target,
+  Shield,
+  TrendingUp,
+  TrendingDown,
 } from 'lucide-react';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
@@ -29,20 +35,23 @@ import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldo
 import {
   REPORT_SOURCES,
   REPORT_SOURCE_LIST,
+  computeBudgetVsActual,
   executeReport,
   extractSourceRows,
   formatReportCell,
+  type ChartDatum,
   type DatePreset,
   type FilterOperator,
   type ReportCategory,
   type ReportDefinition,
   type ReportFilter,
   type ReportSourceId,
+  type ReportViewMode,
 } from '../lib/reportEngine';
 import { BUILT_IN_REPORT_PRESETS, REPORT_CATEGORY_META } from '../lib/reportPresets';
 
-type ActiveView = 'library' | 'viewer' | 'builder';
-type CategoryTab = 'all' | 'favorites' | 'recommended' | ReportCategory;
+type ActiveView = 'library' | 'viewer' | 'builder' | 'budget';
+type CategoryTab = 'all' | 'favorites' | 'recommended' | 'matrix' | 'comparative' | ReportCategory;
 
 const DATE_PRESET_OPTIONS: Array<{ value: DatePreset; label: string }> = [
   { value: 'this_year', label: 'This Year' },
@@ -77,6 +86,7 @@ const INDUSTRY_LABELS: Record<string, string> = {
 
 const customStorageKey = (clientId: string) => `capotbooks_custom_reports_${clientId}`;
 const favStorageKey = (clientId: string) => `capotbooks_fav_reports_${clientId}`;
+const budgetStorageKey = (clientId: string, year: number) => `capotbooks_budgets_${clientId}_${year}`;
 
 const makeBlankCustomReport = (sourceId: ReportSourceId = 'sales'): ReportDefinition => {
   const src = REPORT_SOURCES[sourceId];
@@ -91,15 +101,142 @@ const makeBlankCustomReport = (sourceId: ReportSourceId = 'sales'): ReportDefini
     datePreset: src.dateField ? 'this_year' : 'all_time',
     filters: [],
     groupBy: '',
+    viewMode: 'table',
+    pivotMetric: src.defaultMetric,
+    pivotYear: getCurrentYear(),
+    comparePrior: false,
     sortBy: src.dateField || src.defaultColumns[0],
     sortDir: 'desc',
     isBuiltIn: false,
   };
 };
 
+function fmtPeso(n: number): string {
+  const abs = Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return n < -0.004 ? `-₱${abs}` : `₱${abs}`;
+}
+
+/** Lightweight zero-dependency visual chart for Matrix (12-Month Columns) & Grouped (Horizontal Bars). */
+function ReportVisualChart({
+  data,
+  title,
+  isMonthly,
+  hasPrior,
+}: {
+  data: ChartDatum[];
+  title: string;
+  isMonthly: boolean;
+  hasPrior: boolean;
+}) {
+  if (!data || data.length === 0) return null;
+  const maxVal = Math.max(
+    1,
+    ...data.map(d => Math.max(Math.abs(d.value), Math.abs(d.priorValue ?? 0)))
+  );
+
+  if (isMonthly) {
+    return (
+      <div className="px-6 py-4 bg-slate-50/70 dark:bg-slate-800/30 border-b border-slate-200 dark:border-slate-800">
+        <div className="flex items-center justify-between mb-3">
+          <span className="text-xs font-bold text-slate-700 dark:text-slate-200">{title}</span>
+          <span className="text-[11px] text-slate-400">Jan – Dec Totals</span>
+        </div>
+        <div className="grid grid-cols-12 gap-2 items-end h-36 pt-4">
+          {data.map(d => {
+            const pct = Math.max(2, Math.round((Math.abs(d.value) / maxVal) * 100));
+            const isNeg = d.value < -0.004;
+            return (
+              <div key={d.label} className="flex flex-col items-center gap-1 h-full justify-end group">
+                <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity truncate max-w-full">
+                  {Math.abs(d.value) >= 1000
+                    ? `${(d.value / 1000).toFixed(1)}k`
+                    : d.value.toFixed(0)}
+                </span>
+                <div className="w-full flex items-end justify-center h-24">
+                  <div
+                    title={`${d.label}: ${fmtPeso(d.value)}`}
+                    style={{ height: `${d.value === 0 ? 3 : pct}%` }}
+                    className={cn(
+                      'w-full max-w-[28px] rounded-t-md transition-all',
+                      d.value === 0
+                        ? 'bg-slate-200 dark:bg-slate-700'
+                        : isNeg
+                        ? 'bg-rose-500/80 hover:bg-rose-600'
+                        : 'bg-blue-600/85 hover:bg-blue-700'
+                    )}
+                  />
+                </div>
+                <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                  {d.label}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="px-6 py-4 bg-slate-50/70 dark:bg-slate-800/30 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-bold text-slate-700 dark:text-slate-200">{title}</span>
+        {hasPrior && (
+          <div className="flex items-center gap-3 text-[10px] font-semibold text-slate-500">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-blue-600 inline-block" /> Current
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-sm bg-slate-300 dark:bg-slate-600 inline-block" /> Prior
+            </span>
+          </div>
+        )}
+      </div>
+      <div className="space-y-2">
+        {data.map(d => {
+          const curPct = Math.max(1, Math.round((Math.abs(d.value) / maxVal) * 100));
+          const priorPct =
+            d.priorValue !== undefined
+              ? Math.max(1, Math.round((Math.abs(d.priorValue) / maxVal) * 100))
+              : 0;
+          return (
+            <div key={d.label} className="grid grid-cols-12 items-center gap-2 text-xs">
+              <div className="col-span-4 sm:col-span-3 truncate font-semibold text-slate-700 dark:text-slate-300" title={d.label}>
+                {d.label}
+              </div>
+              <div className="col-span-5 sm:col-span-7 space-y-1">
+                <div className="w-full h-3 rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    style={{ width: `${d.value === 0 ? 0 : curPct}%` }}
+                    className={cn(
+                      'h-full rounded-full transition-all',
+                      d.value < 0 ? 'bg-rose-500' : 'bg-blue-600'
+                    )}
+                  />
+                </div>
+                {hasPrior && d.priorValue !== undefined && (
+                  <div className="w-full h-2 rounded-full bg-slate-200/50 dark:bg-slate-800/70 overflow-hidden">
+                    <div
+                      style={{ width: `${d.priorValue === 0 ? 0 : priorPct}%` }}
+                      className="h-full rounded-full bg-slate-400 dark:bg-slate-500 transition-all"
+                    />
+                  </div>
+                )}
+              </div>
+              <div className="col-span-3 sm:col-span-2 text-right font-mono tabular-nums text-[11px] font-bold text-slate-800 dark:text-slate-200">
+                {fmtPeso(d.value)}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function ReportCenter() {
   const { currentClient } = useAccounting();
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
   const clientId = currentClient ? String(currentClient.id) : 'none';
   const clientIndustry = currentClient?.industry || 'retail';
 
@@ -114,15 +251,20 @@ export function ReportCenter() {
   // Active report being viewed
   const [activeReport, setActiveReport] = useState<ReportDefinition | null>(null);
   const [viewerSearch, setViewerSearch] = useState('');
+  const [showChart, setShowChart] = useState(true);
   const [drilldownTarget, setDrilldownTarget] = useState<DrilldownTarget | null>(null);
 
   // Custom report builder draft
   const [draft, setDraft] = useState<ReportDefinition>(() => makeBlankCustomReport('sales'));
   const [saveNotice, setSaveNotice] = useState<string | null>(null);
 
-  // Load saved custom reports + favorites (Supabase if available, localStorage fallback)
+  // Phase 2: Budget vs. Actual state
+  const [budgetYear, setBudgetYear] = useState<number>(() => getCurrentYear());
+  const [budgetsByAccount, setBudgetsByAccount] = useState<Record<string, number>>({});
+
+  // Load saved custom reports + favorites
   useEffect(() => {
-    if (!currentClient) return;
+    if (!currentClient || !isAdmin) return;
     let cancelled = false;
 
     try {
@@ -132,7 +274,7 @@ export function ReportCenter() {
 
       const favRaw = localStorage.getItem(favStorageKey(clientId));
       if (favRaw) setFavoriteIds(JSON.parse(favRaw));
-      else setFavoriteIds(['fin-gl-account-summary', 'sales-by-customer', 'pur-by-supplier']);
+      else setFavoriteIds(['mat-sales-customer-12m', 'cmp-expenses-account-yoy', 'fin-gl-account-summary']);
     } catch {
       setCustomReports([]);
     }
@@ -160,7 +302,7 @@ export function ReportCenter() {
           try {
             localStorage.setItem(customStorageKey(clientId), JSON.stringify(mapped));
           } catch {
-            // ignore storage quota errors
+            // ignore
           }
         });
     }
@@ -168,14 +310,39 @@ export function ReportCenter() {
     return () => {
       cancelled = true;
     };
-  }, [clientId, currentClient, user?.id]);
+  }, [clientId, currentClient, isAdmin, user?.id]);
+
+  // Load budgets for active client & year
+  useEffect(() => {
+    if (!currentClient || !isAdmin) return;
+    try {
+      const raw = localStorage.getItem(budgetStorageKey(clientId, budgetYear));
+      setBudgetsByAccount(raw ? JSON.parse(raw) : {});
+    } catch {
+      setBudgetsByAccount({});
+    }
+  }, [budgetYear, clientId, currentClient, isAdmin]);
+
+  const updateAccountBudget = (accountId: string, rawVal: string) => {
+    const cleaned = parseFloat(rawVal.replace(/,/g, ''));
+    const num = Number.isFinite(cleaned) && cleaned >= 0 ? cleaned : 0;
+    setBudgetsByAccount(prev => {
+      const next = { ...prev, [accountId]: num };
+      try {
+        localStorage.setItem(budgetStorageKey(clientId, budgetYear), JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const persistCustomLocal = (list: ReportDefinition[]) => {
     setCustomReports(list);
     try {
       localStorage.setItem(customStorageKey(clientId), JSON.stringify(list));
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
   };
 
@@ -198,15 +365,32 @@ export function ReportCenter() {
     [customReports]
   );
 
+  const matrixCount = useMemo(
+    () => allReports.filter(r => r.viewMode === 'pivot_monthly').length,
+    [allReports]
+  );
+  const comparativeCount = useMemo(
+    () => allReports.filter(r => r.comparePrior).length,
+    [allReports]
+  );
+
   const filteredLibrary = useMemo(() => {
     const q = libraryQuery.trim().toLowerCase();
     return allReports.filter(rep => {
       if (categoryTab === 'favorites' && !favoriteIds.includes(rep.id)) return false;
+      if (categoryTab === 'matrix' && rep.viewMode !== 'pivot_monthly') return false;
+      if (categoryTab === 'comparative' && !rep.comparePrior) return false;
       if (categoryTab === 'recommended') {
         if (!rep.industries.includes(clientIndustry as any) && !rep.industries.includes('all')) {
           return false;
         }
-      } else if (categoryTab !== 'all' && categoryTab !== 'favorites' && rep.category !== categoryTab) {
+      } else if (
+        categoryTab !== 'all' &&
+        categoryTab !== 'favorites' &&
+        categoryTab !== 'matrix' &&
+        categoryTab !== 'comparative' &&
+        rep.category !== categoryTab
+      ) {
         return false;
       }
 
@@ -217,7 +401,6 @@ export function ReportCenter() {
     });
   }, [allReports, categoryTab, clientIndustry, favoriteIds, libraryQuery]);
 
-  // Live row counts per data source (helpful inside the Custom Report Builder)
   const sourceCounts = useMemo(() => {
     const counts: Record<string, number> = {};
     if (!currentClient) return counts;
@@ -227,21 +410,32 @@ export function ReportCenter() {
     return counts;
   }, [currentClient]);
 
-  // Execute active report
   const execution = useMemo(() => {
     if (!activeReport) return null;
     return executeReport(currentClient, activeReport, viewerSearch);
   }, [activeReport, currentClient, viewerSearch]);
 
-  // Live preview count for Custom Builder
   const builderPreview = useMemo(() => {
     if (view !== 'builder') return null;
     return executeReport(currentClient, draft, '');
   }, [currentClient, draft, view]);
 
+  const budgetRows = useMemo(
+    () => (view === 'budget' ? computeBudgetVsActual(currentClient, budgetYear, budgetsByAccount) : []),
+    [budgetYear, budgetsByAccount, currentClient, view]
+  );
+
+  // Strict developer-only guard (Phase 1 & Phase 2 hidden from non-dev users)
+  if (!isAdmin) return null;
+
   const handleOpenReport = (rep: ReportDefinition) => {
-    setActiveReport({ ...rep, filters: (rep.filters || []).map(f => ({ ...f })) });
+    setActiveReport({
+      ...rep,
+      pivotYear: rep.pivotYear || getCurrentYear(),
+      filters: (rep.filters || []).map(f => ({ ...f })),
+    });
     setViewerSearch('');
+    setShowChart(true);
     setView('viewer');
   };
 
@@ -252,6 +446,7 @@ export function ReportCenter() {
       name: rep.isBuiltIn ? `${rep.name} (Custom)` : rep.name,
       category: 'custom',
       isBuiltIn: false,
+      pivotYear: rep.pivotYear || getCurrentYear(),
       filters: (rep.filters || []).map(f => ({ ...f })),
       columns: [...rep.columns],
     };
@@ -391,8 +586,31 @@ export function ReportCenter() {
     generateCSV(`${slug || 'custom-report'}.csv`, rows);
   };
 
+  const handleExportBudgetCsv = () => {
+    if (!currentClient) return;
+    const legalName = getClientLegalDisplayName(currentClient);
+    const rows: any[][] = [
+      [legalName],
+      [`Budget vs. Actual (${budgetYear})`],
+      [],
+      ['Account Code', 'Account Title', 'Type', 'Annual Budget', 'YTD Actual', 'Variance', '% of Budget', 'Status'],
+      ...budgetRows.map(r => [
+        r.accountId,
+        r.accountTitle,
+        r.accountType,
+        Number(r.annualBudget.toFixed(2)),
+        Number(r.actualYtd.toFixed(2)),
+        Number(r.variance.toFixed(2)),
+        r.pctUsed !== null ? `${r.pctUsed.toFixed(1)}%` : '',
+        r.status,
+      ]),
+    ];
+    generateCSV(`budget-vs-actual-${budgetYear}.csv`, rows);
+  };
+
   // Builder helpers
   const builderSource = REPORT_SOURCES[draft.sourceId];
+  const builderMetricFields = builderSource.fields.filter(f => f.type === 'currency' || f.type === 'number');
 
   const handleBuilderSourceChange = (nextSourceId: ReportSourceId) => {
     const src = REPORT_SOURCES[nextSourceId];
@@ -402,6 +620,8 @@ export function ReportCenter() {
       columns: [...src.defaultColumns],
       filters: [],
       groupBy: '',
+      viewMode: src.dateField ? prev.viewMode || 'table' : 'table',
+      pivotMetric: src.defaultMetric,
       datePreset: src.dateField ? 'this_year' : 'all_time',
       sortBy: src.dateField || src.defaultColumns[0],
       sortDir: 'desc',
@@ -411,7 +631,7 @@ export function ReportCenter() {
   const toggleDraftColumn = (fieldKey: string) => {
     setDraft(prev => {
       const exists = prev.columns.includes(fieldKey);
-      if (exists && prev.columns.length === 1) return prev; // Keep at least 1 column
+      if (exists && prev.columns.length === 1) return prev;
       return {
         ...prev,
         columns: exists
@@ -455,6 +675,8 @@ export function ReportCenter() {
   }
 
   const legalName = getClientLegalDisplayName(currentClient);
+  const currentYr = getCurrentYear();
+  const yearChoices = [currentYr + 1, currentYr, currentYr - 1, currentYr - 2, currentYr - 3];
 
   return (
     <div className="space-y-5 pb-12">
@@ -466,11 +688,17 @@ export function ReportCenter() {
               <BarChart3 className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
-                Report Center &amp; Custom Builder
-              </h1>
+              <div className="flex items-center gap-2">
+                <h1 className="text-xl font-black text-slate-900 dark:text-white tracking-tight">
+                  Report Center &amp; Custom Builder
+                </h1>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">
+                  <Shield className="w-3 h-3" />
+                  Dev Only
+                </span>
+              </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                {legalName} · {BUILT_IN_REPORT_PRESETS.length} built-in Philippine &amp; industry reports + Advanced Custom Reporting
+                {legalName} · {BUILT_IN_REPORT_PRESETS.length} built-in presets, 12-month pivot matrices, YoY comparisons &amp; Budget vs. Actual
               </p>
             </div>
           </div>
@@ -487,7 +715,20 @@ export function ReportCenter() {
             )}
           >
             <Layers className="w-3.5 h-3.5" />
-            Report Library ({allReports.length})
+            Library ({allReports.length})
+          </button>
+
+          <button
+            onClick={() => setView('budget')}
+            className={cn(
+              'inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold border transition-all',
+              view === 'budget'
+                ? 'bg-emerald-600 text-white border-emerald-600'
+                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800'
+            )}
+          >
+            <Target className="w-3.5 h-3.5" />
+            Budget vs. Actual
           </button>
 
           <button
@@ -510,7 +751,6 @@ export function ReportCenter() {
       {/* ================================================================= */}
       {view === 'library' && (
         <div className="space-y-4">
-          {/* Search + Category Pills */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-sm">
             <div className="relative">
               <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -518,7 +758,7 @@ export function ReportCenter() {
                 type="text"
                 value={libraryQuery}
                 onChange={e => setLibraryQuery(e.target.value)}
-                placeholder="Search reports by name, tax form (2550Q, 2307, EWT, EIS), supplier, customer, inventory..."
+                placeholder="Search reports by name, 12-month matrix, YoY, tax form (2550Q, 2307, EWT, EIS), supplier, customer..."
                 className="w-full pl-10 pr-9 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               {libraryQuery && (
@@ -536,6 +776,8 @@ export function ReportCenter() {
               {(
                 [
                   { id: 'all', label: `All (${allReports.length})` },
+                  { id: 'matrix', label: `12-Month Matrices (${matrixCount})` },
+                  { id: 'comparative', label: `YoY Comparisons (${comparativeCount})` },
                   { id: 'favorites', label: `Favorites (${favoriteIds.length})` },
                   { id: 'recommended', label: `For ${INDUSTRY_LABELS[clientIndustry] || 'Your Industry'}` },
                   { id: 'custom', label: `My Custom (${customReports.length})` },
@@ -563,7 +805,6 @@ export function ReportCenter() {
             </div>
           </div>
 
-          {/* Report Cards Grid */}
           {filteredLibrary.length === 0 ? (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-10 text-center space-y-3">
               <p className="text-sm font-semibold text-slate-700 dark:text-slate-300">
@@ -593,7 +834,19 @@ export function ReportCenter() {
                           <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
                             {src?.shortLabel || rep.sourceId}
                           </span>
-                          {rep.groupBy && (
+                          {rep.viewMode === 'pivot_monthly' && (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md text-[10px] font-bold bg-purple-50 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300">
+                              <Table2 className="w-2.5 h-2.5" />
+                              12-Mo Matrix
+                            </span>
+                          )}
+                          {rep.comparePrior && (
+                            <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300">
+                              <GitCompare className="w-2.5 h-2.5" />
+                              YoY Variance
+                            </span>
+                          )}
+                          {rep.groupBy && rep.viewMode !== 'pivot_monthly' && !rep.comparePrior && (
                             <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300">
                               Grouped
                             </span>
@@ -619,10 +872,7 @@ export function ReportCenter() {
                         </button>
                       </div>
 
-                      <button
-                        onClick={() => handleOpenReport(rep)}
-                        className="text-left block w-full"
-                      >
+                      <button onClick={() => handleOpenReport(rep)} className="text-left block w-full">
                         <h3 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
                           {rep.name}
                         </h3>
@@ -670,11 +920,10 @@ export function ReportCenter() {
       )}
 
       {/* ================================================================= */}
-      {/* VIEW 2: REPORT VIEWER                                             */}
+      {/* VIEW 2: REPORT VIEWER (WITH MATRIX, COMPARISON & CHARTS)          */}
       {/* ================================================================= */}
       {view === 'viewer' && activeReport && execution && (
         <div className="space-y-4">
-          {/* Action Toolbar */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-sm print:hidden">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
@@ -686,12 +935,26 @@ export function ReportCenter() {
               </button>
 
               <div className="flex flex-wrap items-center gap-2">
+                {execution.chartData.length > 0 && (
+                  <button
+                    onClick={() => setShowChart(s => !s)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors',
+                      showChart
+                        ? 'bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                    )}
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" />
+                    {showChart ? 'Hide Chart' : 'Show Chart'}
+                  </button>
+                )}
                 <button
                   onClick={() => handleCustomizeReport(activeReport)}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  Customize Columns &amp; Filters
+                  Customize
                 </button>
                 <button
                   onClick={handleExportCsv}
@@ -710,57 +973,159 @@ export function ReportCenter() {
               </div>
             </div>
 
-            {/* Live Period & Search Controls */}
+            {/* Live Phase 2 Controls: Table vs 12-Month Matrix, Compare vs Prior, Period, Group By */}
             <div className="flex flex-wrap items-center gap-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
               {REPORT_SOURCES[activeReport.sourceId]?.dateField && (
-                <>
-                  <select
-                    value={activeReport.datePreset}
-                    onChange={e =>
+                <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-100 dark:bg-slate-800">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveReport(prev => (prev ? { ...prev, viewMode: 'table' } : prev))
+                    }
+                    className={cn(
+                      'px-2.5 py-1 rounded-md text-xs font-bold transition-all',
+                      activeReport.viewMode !== 'pivot_monthly'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    )}
+                  >
+                    Table
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
                       setActiveReport(prev =>
-                        prev ? { ...prev, datePreset: e.target.value as DatePreset } : prev
+                        prev
+                          ? {
+                              ...prev,
+                              viewMode: 'pivot_monthly',
+                              comparePrior: false,
+                              pivotYear: prev.pivotYear || currentYr,
+                            }
+                          : prev
                       )
                     }
-                    className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                    className={cn(
+                      'inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-bold transition-all',
+                      activeReport.viewMode === 'pivot_monthly'
+                        ? 'bg-purple-600 text-white shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                    )}
                   >
-                    {DATE_PRESET_OPTIONS.map(opt => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
+                    <Table2 className="w-3 h-3" />
+                    12-Mo Matrix
+                  </button>
+                </div>
+              )}
+
+              {activeReport.viewMode === 'pivot_monthly' ? (
+                <>
+                  <select
+                    value={activeReport.pivotYear || currentYr}
+                    onChange={e =>
+                      setActiveReport(prev =>
+                        prev ? { ...prev, pivotYear: Number(e.target.value) } : prev
+                      )
+                    }
+                    className="px-2.5 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                  >
+                    {yearChoices.map(y => (
+                      <option key={y} value={y}>
+                        Year {y}
                       </option>
                     ))}
                   </select>
+                  <select
+                    value={activeReport.pivotMetric || REPORT_SOURCES[activeReport.sourceId].defaultMetric || ''}
+                    onChange={e =>
+                      setActiveReport(prev => (prev ? { ...prev, pivotMetric: e.target.value } : prev))
+                    }
+                    className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                  >
+                    {REPORT_SOURCES[activeReport.sourceId].fields
+                      .filter(f => f.type === 'currency' || f.type === 'number')
+                      .map(f => (
+                        <option key={f.key} value={f.key}>
+                          Metric: {f.label}
+                        </option>
+                      ))}
+                  </select>
+                </>
+              ) : (
+                <>
+                  {(REPORT_SOURCES[activeReport.sourceId]?.dateField || activeReport.sourceId === 'gl_accounts') && (
+                    <>
+                      <select
+                        value={activeReport.datePreset}
+                        onChange={e =>
+                          setActiveReport(prev =>
+                            prev ? { ...prev, datePreset: e.target.value as DatePreset } : prev
+                          )
+                        }
+                        className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                      >
+                        {DATE_PRESET_OPTIONS.map(opt => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
 
-                  {activeReport.datePreset === 'custom' && (
-                    <div className="flex items-center gap-1.5 text-xs">
-                      <input
-                        type="date"
-                        value={activeReport.customStartDate || ''}
-                        onChange={e =>
-                          setActiveReport(prev =>
-                            prev ? { ...prev, customStartDate: e.target.value } : prev
-                          )
-                        }
-                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
-                      />
-                      <span className="text-slate-400">to</span>
-                      <input
-                        type="date"
-                        value={activeReport.customEndDate || ''}
-                        onChange={e =>
-                          setActiveReport(prev =>
-                            prev ? { ...prev, customEndDate: e.target.value } : prev
-                          )
-                        }
-                        className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
-                      />
-                    </div>
+                      {activeReport.datePreset === 'custom' && (
+                        <div className="flex items-center gap-1.5 text-xs">
+                          <input
+                            type="date"
+                            value={activeReport.customStartDate || ''}
+                            onChange={e =>
+                              setActiveReport(prev =>
+                                prev ? { ...prev, customStartDate: e.target.value } : prev
+                              )
+                            }
+                            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                          />
+                          <span className="text-slate-400">to</span>
+                          <input
+                            type="date"
+                            value={activeReport.customEndDate || ''}
+                            onChange={e =>
+                              setActiveReport(prev =>
+                                prev ? { ...prev, customEndDate: e.target.value } : prev
+                              )
+                            }
+                            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+                          />
+                        </div>
+                      )}
+
+                      {activeReport.datePreset !== 'all_time' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setActiveReport(prev =>
+                              prev ? { ...prev, comparePrior: !prev.comparePrior } : prev
+                            )
+                          }
+                          className={cn(
+                            'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold border transition-colors',
+                            activeReport.comparePrior
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                          )}
+                        >
+                          <GitCompare className="w-3.5 h-3.5" />
+                          Compare vs. Prior
+                        </button>
+                      )}
+                    </>
                   )}
                 </>
               )}
 
               {/* Quick Group-By Switcher */}
               <div className="flex items-center gap-1.5">
-                <span className="text-[11px] font-semibold text-slate-500">Group by:</span>
+                <span className="text-[11px] font-semibold text-slate-500">
+                  {activeReport.viewMode === 'pivot_monthly' ? 'Rows:' : 'Group by:'}
+                </span>
                 <select
                   value={activeReport.groupBy || ''}
                   onChange={e =>
@@ -770,9 +1135,11 @@ export function ReportCenter() {
                   }
                   className="px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
                 >
-                  <option value="">None (Detail Rows)</option>
+                  {activeReport.viewMode !== 'pivot_monthly' && (
+                    <option value="">None (Detail Rows)</option>
+                  )}
                   {REPORT_SOURCES[activeReport.sourceId].fields
-                    .filter(f => f.groupable)
+                    .filter(f => f.groupable && (activeReport.viewMode !== 'pivot_monthly' || (f.key !== 'month' && f.key !== 'date')))
                     .map(f => (
                       <option key={f.key} value={f.key}>
                         {f.label}
@@ -781,7 +1148,7 @@ export function ReportCenter() {
                 </select>
               </div>
 
-              <div className="relative flex-1 min-w-[200px]">
+              <div className="relative flex-1 min-w-[180px]">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -794,9 +1161,61 @@ export function ReportCenter() {
             </div>
           </div>
 
+          {/* Phase 2: Period-over-Period KPI Summary Cards */}
+          {execution.comparison && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Current ({execution.dateRangeLabel})
+                </div>
+                <div className="text-xl font-black font-mono tabular-nums text-slate-900 dark:text-white mt-1">
+                  {fmtPeso(execution.comparison.currentTotal)}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  Metric: {execution.comparison.metricLabel}
+                </div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Prior ({execution.comparison.priorPeriodLabel})
+                </div>
+                <div className="text-xl font-black font-mono tabular-nums text-slate-700 dark:text-slate-200 mt-1">
+                  {fmtPeso(execution.comparison.priorTotal)}
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">Baseline period</div>
+              </div>
+
+              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Variance
+                </div>
+                <div
+                  className={cn(
+                    'text-xl font-black font-mono tabular-nums mt-1 flex items-center gap-1.5',
+                    execution.comparison.varianceAmount >= 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-rose-600 dark:text-rose-400'
+                  )}
+                >
+                  {execution.comparison.varianceAmount >= 0 ? (
+                    <TrendingUp className="w-5 h-5" />
+                  ) : (
+                    <TrendingDown className="w-5 h-5" />
+                  )}
+                  {fmtPeso(execution.comparison.varianceAmount)}
+                </div>
+                <div className="text-[11px] font-semibold text-slate-500 mt-0.5">
+                  {execution.comparison.variancePct !== null
+                    ? `${execution.comparison.variancePct >= 0 ? '+' : ''}${execution.comparison.variancePct.toFixed(1)}% vs. prior`
+                    : 'No prior-period baseline'}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Printable Report Sheet */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-            {/* Report Header */}
             <div className="px-6 py-5 border-b border-slate-200 dark:border-slate-800 text-center space-y-1">
               <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                 {legalName}
@@ -816,7 +1235,16 @@ export function ReportCenter() {
               </div>
             </div>
 
-            {/* Table */}
+            {/* Phase 2 Visual Chart */}
+            {showChart && execution.chartData.length > 0 && (
+              <ReportVisualChart
+                data={execution.chartData}
+                title={execution.chartTitle}
+                isMonthly={execution.isMatrix}
+                hasPrior={Boolean(execution.comparison)}
+              />
+            )}
+
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
@@ -826,7 +1254,7 @@ export function ReportCenter() {
                         key={col.key}
                         onClick={() => handleSortClick(col.key)}
                         className={cn(
-                          'px-3.5 py-2.5 font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap cursor-pointer select-none hover:text-blue-600 dark:hover:text-blue-400',
+                          'px-3 py-2.5 font-bold text-slate-600 dark:text-slate-300 whitespace-nowrap cursor-pointer select-none hover:text-blue-600 dark:hover:text-blue-400',
                           col.align === 'right' ? 'text-right' : 'text-left'
                         )}
                       >
@@ -846,11 +1274,8 @@ export function ReportCenter() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {execution.rows.length === 0 ? (
                     <tr>
-                      <td
-                        colSpan={execution.columns.length}
-                        className="px-6 py-10 text-center text-slate-400"
-                      >
-                        No matching records found for {execution.dateRangeLabel}. Try switching the date range to <strong>All Dates</strong> or adjusting filters.
+                      <td colSpan={execution.columns.length} className="px-6 py-10 text-center text-slate-400">
+                        No matching records found for {execution.dateRangeLabel}. Try switching the date range or year.
                       </td>
                     </tr>
                   ) : (
@@ -863,15 +1288,26 @@ export function ReportCenter() {
                           const canDrill =
                             Boolean(row._drilldownAccountId) &&
                             (col.key === 'accountId' || col.key === 'accountTitle' || col.key === 'endingBalance');
-                          const formatted = formatReportCell(row[col.key], col.type);
+                          const rawVal = row[col.key];
+                          const formatted = formatReportCell(rawVal, col.type);
+                          const isVarCol = col.key === '_varAmt' || col.key === '_varPct';
+                          const varNum = typeof rawVal === 'number' ? rawVal : 0;
                           return (
                             <td
                               key={col.key}
                               className={cn(
-                                'px-3.5 py-2 whitespace-nowrap',
+                                'px-3 py-2 whitespace-nowrap',
                                 col.align === 'right'
                                   ? 'text-right font-mono tabular-nums text-slate-900 dark:text-slate-100'
-                                  : 'text-left text-slate-700 dark:text-slate-300'
+                                  : 'text-left text-slate-700 dark:text-slate-300',
+                                col.key === '_matrixTotal' && 'font-bold bg-slate-50/70 dark:bg-slate-800/40',
+                                isVarCol &&
+                                  rawVal !== null &&
+                                  (varNum > 0.004
+                                    ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                    : varNum < -0.004
+                                    ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                    : 'text-slate-400')
                               )}
                             >
                               {canDrill ? (
@@ -881,7 +1317,7 @@ export function ReportCenter() {
                                     setDrilldownTarget({
                                       accountId: String(row._drilldownAccountId),
                                       accountName: String(row._drilldownAccountName || row._drilldownAccountId),
-                                      year: getCurrentYear(),
+                                      year: activeReport.pivotYear || currentYr,
                                       mode: 'ytd',
                                     })
                                   }
@@ -907,7 +1343,7 @@ export function ReportCenter() {
                         <td
                           key={col.key}
                           className={cn(
-                            'px-3.5 py-2.5 whitespace-nowrap',
+                            'px-3 py-2.5 whitespace-nowrap',
                             col.align === 'right'
                               ? 'text-right font-mono tabular-nums text-slate-900 dark:text-white'
                               : 'text-left text-slate-900 dark:text-white'
@@ -930,7 +1366,165 @@ export function ReportCenter() {
       )}
 
       {/* ================================================================= */}
-      {/* VIEW 3: CUSTOM REPORT BUILDER ("ADVANCED REPORTING")              */}
+      {/* VIEW 3: PHASE 2 BUDGET VS. ACTUAL TRACKER                         */}
+      {/* ================================================================= */}
+      {view === 'budget' && (
+        <div className="space-y-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm print:hidden">
+            <div className="flex items-center gap-3">
+              <Target className="w-4 h-4 text-emerald-600" />
+              <div>
+                <h2 className="text-sm font-black text-slate-900 dark:text-white">
+                  Annual Budget vs. Actual ({budgetYear})
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Enter an annual budget per Revenue or Expense account — variance and % used update live.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <select
+                value={budgetYear}
+                onChange={e => setBudgetYear(Number(e.target.value))}
+                className="px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200"
+              >
+                {yearChoices.map(y => (
+                  <option key={y} value={y}>
+                    Year {y}
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={handleExportBudgetCsv}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
+              >
+                <FileDown className="w-3.5 h-3.5" />
+                Export CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700">
+                    <th className="px-4 py-2.5 text-left font-bold text-slate-600 dark:text-slate-300">Account</th>
+                    <th className="px-4 py-2.5 text-left font-bold text-slate-600 dark:text-slate-300">Category</th>
+                    <th className="px-4 py-2.5 text-right font-bold text-slate-600 dark:text-slate-300">Annual Budget (₱)</th>
+                    <th className="px-4 py-2.5 text-right font-bold text-slate-600 dark:text-slate-300">YTD Actual</th>
+                    <th className="px-4 py-2.5 text-right font-bold text-slate-600 dark:text-slate-300">Variance</th>
+                    <th className="px-4 py-2.5 text-left font-bold text-slate-600 dark:text-slate-300 w-36">Progress</th>
+                    <th className="px-4 py-2.5 text-left font-bold text-slate-600 dark:text-slate-300">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {budgetRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="px-6 py-10 text-center text-slate-400">
+                        No active Revenue or Expense General Ledger accounts found for {budgetYear}.
+                      </td>
+                    </tr>
+                  ) : (
+                    budgetRows.map(row => {
+                      const barPct = row.pctUsed !== null ? Math.min(100, Math.max(0, row.pctUsed)) : 0;
+                      const badgeTone =
+                        row.status === 'Over Budget' || row.status === 'Behind'
+                          ? 'bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300'
+                          : row.status === 'Near Limit'
+                          ? 'bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300'
+                          : row.status === 'No Budget'
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                          : 'bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300';
+                      return (
+                        <tr key={row.accountId} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDrilldownTarget({
+                                  accountId: row.accountId,
+                                  accountName: row.accountTitle,
+                                  year: budgetYear,
+                                  mode: 'ytd',
+                                })
+                              }
+                              className="text-left text-blue-600 dark:text-blue-400 hover:underline font-semibold"
+                            >
+                              <span className="font-mono mr-1.5 text-slate-400">{row.accountId}</span>
+                              {row.accountTitle}
+                            </button>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-500 whitespace-nowrap">{row.accountType}</td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <input
+                              type="number"
+                              min="0"
+                              step="100"
+                              value={budgetsByAccount[row.accountId] ?? ''}
+                              onChange={e => updateAccountBudget(row.accountId, e.target.value)}
+                              placeholder="0.00"
+                              className="w-28 text-right font-mono tabular-nums px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                            />
+                          </td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            {fmtPeso(row.actualYtd)}
+                          </td>
+                          <td
+                            className={cn(
+                              'px-4 py-2.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap',
+                              row.annualBudget <= 0
+                                ? 'text-slate-400'
+                                : row.variance >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            )}
+                          >
+                            {row.annualBudget > 0 ? fmtPeso(row.variance) : '—'}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {row.pctUsed !== null ? (
+                              <div className="space-y-1">
+                                <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                                  <div
+                                    style={{ width: `${barPct}%` }}
+                                    className={cn(
+                                      'h-full rounded-full',
+                                      !row.isRevenue && row.pctUsed > 100
+                                        ? 'bg-rose-500'
+                                        : !row.isRevenue && row.pctUsed >= 85
+                                        ? 'bg-amber-500'
+                                        : 'bg-emerald-500'
+                                    )}
+                                  />
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-500">
+                                  {row.pctUsed.toFixed(1)}%
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 whitespace-nowrap">
+                            <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold', badgeTone)}>
+                              {row.status}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* VIEW 4: CUSTOM REPORT BUILDER ("ADVANCED REPORTING")              */}
       {/* ================================================================= */}
       {view === 'builder' && (
         <div className="space-y-4">
@@ -988,7 +1582,7 @@ export function ReportCenter() {
                   type="text"
                   value={draft.name}
                   onChange={e => setDraft(prev => ({ ...prev, name: e.target.value }))}
-                  placeholder="e.g., Monthly Sales by Customer (VAT)"
+                  placeholder="e.g., 12-Month Expenses by Supplier"
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 />
               </div>
@@ -1025,88 +1619,158 @@ export function ReportCenter() {
               </div>
             </div>
 
-            {/* Step 2: Fields / Columns Picker */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Fields / Columns ({draft.columns.length} selected)
-                </label>
-                <div className="flex items-center gap-2 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft(prev => ({
-                        ...prev,
-                        columns: builderSource.fields.map(f => f.key),
-                      }))
-                    }
-                    className="font-semibold text-blue-600 hover:underline"
-                  >
-                    Select All
-                  </button>
-                  <span className="text-slate-300">|</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraft(prev => ({
-                        ...prev,
-                        columns: [...builderSource.defaultColumns],
-                      }))
-                    }
-                    className="font-semibold text-slate-500 hover:underline"
-                  >
-                    Reset Defaults
-                  </button>
-                </div>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {builderSource.fields.map(field => {
-                  const selected = draft.columns.includes(field.key);
-                  return (
-                    <button
-                      key={field.key}
-                      type="button"
-                      onClick={() => toggleDraftColumn(field.key)}
-                      className={cn(
-                        'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all',
-                        selected
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
-                          : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400'
-                      )}
-                    >
-                      {selected && <Check className="w-3 h-3" />}
-                      {field.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Step 3: Period, Grouping & Sorting */}
+            {/* Step 2: Phase 2 Display Mode & Comparison */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Default Date Range
+                  Layout Mode
                 </label>
                 <select
-                  value={draft.datePreset}
+                  value={draft.viewMode || 'table'}
                   disabled={!builderSource.dateField}
                   onChange={e =>
-                    setDraft(prev => ({ ...prev, datePreset: e.target.value as DatePreset }))
+                    setDraft(prev => ({
+                      ...prev,
+                      viewMode: e.target.value as ReportViewMode,
+                      comparePrior: e.target.value === 'pivot_monthly' ? false : prev.comparePrior,
+                    }))
                   }
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                  className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-50"
                 >
-                  {DATE_PRESET_OPTIONS.map(opt => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
+                  <option value="table">Standard / Grouped Table</option>
+                  <option value="pivot_monthly">12-Month Pivot Matrix (Jan–Dec)</option>
                 </select>
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  Group By &amp; Summarize
+                  Primary Metric (for Matrix / Variance / Chart)
+                </label>
+                <select
+                  value={draft.pivotMetric || builderSource.defaultMetric || ''}
+                  onChange={e => setDraft(prev => ({ ...prev, pivotMetric: e.target.value }))}
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                >
+                  {builderMetricFields.map(f => (
+                    <option key={f.key} value={f.key}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-end">
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer w-full">
+                  <input
+                    type="checkbox"
+                    disabled={draft.viewMode === 'pivot_monthly' || (!builderSource.dateField && draft.sourceId !== 'gl_accounts')}
+                    checked={Boolean(draft.comparePrior)}
+                    onChange={e => setDraft(prev => ({ ...prev, comparePrior: e.target.checked }))}
+                    className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  Compare vs. Prior Period (YoY / MoM)
+                </label>
+              </div>
+            </div>
+
+            {/* Step 3: Fields / Columns Picker */}
+            {draft.viewMode !== 'pivot_monthly' && (
+              <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
+                    Fields / Columns ({draft.columns.length} selected)
+                  </label>
+                  <div className="flex items-center gap-2 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft(prev => ({
+                          ...prev,
+                          columns: builderSource.fields.map(f => f.key),
+                        }))
+                      }
+                      className="font-semibold text-blue-600 hover:underline"
+                    >
+                      Select All
+                    </button>
+                    <span className="text-slate-300">|</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft(prev => ({
+                          ...prev,
+                          columns: [...builderSource.defaultColumns],
+                        }))
+                      }
+                      className="font-semibold text-slate-500 hover:underline"
+                    >
+                      Reset Defaults
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {builderSource.fields.map(field => {
+                    const selected = draft.columns.includes(field.key);
+                    return (
+                      <button
+                        key={field.key}
+                        type="button"
+                        onClick={() => toggleDraftColumn(field.key)}
+                        className={cn(
+                          'inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-all',
+                          selected
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-sm'
+                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-blue-400'
+                        )}
+                      >
+                        {selected && <Check className="w-3 h-3" />}
+                        {field.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Step 4: Period, Grouping & Sorting */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {draft.viewMode === 'pivot_monthly' ? 'Matrix Year' : 'Default Date Range'}
+                </label>
+                {draft.viewMode === 'pivot_monthly' ? (
+                  <select
+                    value={draft.pivotYear || currentYr}
+                    onChange={e => setDraft(prev => ({ ...prev, pivotYear: Number(e.target.value) }))}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    {yearChoices.map(y => (
+                      <option key={y} value={y}>
+                        Year {y}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <select
+                    value={draft.datePreset}
+                    disabled={!builderSource.dateField && draft.sourceId !== 'gl_accounts'}
+                    onChange={e =>
+                      setDraft(prev => ({ ...prev, datePreset: e.target.value as DatePreset }))
+                    }
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                  >
+                    {DATE_PRESET_OPTIONS.map(opt => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  {draft.viewMode === 'pivot_monthly' ? 'Matrix Row Dimension' : 'Group By & Summarize'}
                 </label>
                 <select
                   value={draft.groupBy || ''}
@@ -1115,12 +1779,14 @@ export function ReportCenter() {
                   }
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                 >
-                  <option value="">None (Show Individual Rows)</option>
+                  {draft.viewMode !== 'pivot_monthly' && (
+                    <option value="">None (Show Individual Rows)</option>
+                  )}
                   {builderSource.fields
-                    .filter(f => f.groupable)
+                    .filter(f => f.groupable && (draft.viewMode !== 'pivot_monthly' || (f.key !== 'month' && f.key !== 'date')))
                     .map(f => (
                       <option key={f.key} value={f.key}>
-                        Group by {f.label}
+                        {f.label}
                       </option>
                     ))}
                 </select>
@@ -1156,7 +1822,7 @@ export function ReportCenter() {
               </div>
             </div>
 
-            {/* Step 4: Dynamic Filters */}
+            {/* Step 5: Dynamic Filters */}
             <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
@@ -1231,13 +1897,16 @@ export function ReportCenter() {
               )}
             </div>
 
-            {/* Live Preview Strip */}
             {builderPreview && (
               <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900">
                 <div className="text-xs text-blue-900 dark:text-blue-200">
                   <strong>Live Preview:</strong> {builderPreview.rows.length.toLocaleString()}{' '}
-                  {builderPreview.isGrouped ? 'grouped rows' : 'matching rows'} ({builderPreview.dateRangeLabel}) across{' '}
-                  {builderPreview.columns.length} columns.
+                  {builderPreview.isMatrix
+                    ? 'matrix rows'
+                    : builderPreview.isGrouped
+                    ? 'grouped rows'
+                    : 'matching rows'}{' '}
+                  ({builderPreview.dateRangeLabel}) across {builderPreview.columns.length} columns.
                 </div>
                 <button
                   type="button"

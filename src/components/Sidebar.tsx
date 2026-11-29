@@ -26,7 +26,7 @@ interface SidebarProps {
 }
 
 /** Pages hidden from everyone except the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_PAGES = new Set<string>();
+const ADMIN_ONLY_PAGES = new Set<string>(['reports']);
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   useFeatureVisibility();
@@ -836,7 +836,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   transition={{ duration: 0.2 }}
                   className="overflow-hidden flex flex-col gap-1 mt-1 pl-4 pb-1 shrink-0"
                 >
-                  {reportItems.filter((i) => (isAdmin || featureAllows(i.id)) && canUsePage(i.id)).map((subItem) => {
+                  {reportItems.filter((i) => (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)).map((subItem) => {
                     const SubIcon = subItem.icon;
                     return (
                       <button
