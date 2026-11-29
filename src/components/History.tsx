@@ -644,7 +644,7 @@ export function History() {
             .from('purchases')
             .select(PURCHASE_SELECT_COLS)
             .eq('client_id', currentClientId)
-            .or(`supplier_name.ilike.${like},invoice_no.ilike.${like}`)
+            .or(`supplier_name.ilike.${like},invoice_no.ilike.${like},account_title.ilike.${like}`)
             .order('date', { ascending: true })
             .limit(2000),
           supabase
@@ -818,10 +818,17 @@ export function History() {
   const purchases = effectivePurchases;
   const sales = effectiveSales;
 
-  const filteredPurchases = purchases.filter(p => 
-    p.supplierName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    (p.invoiceNo && p.invoiceNo.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const filteredPurchases = purchases.filter(p => {
+    const q = searchTerm.toLowerCase();
+    if (!q) return true;
+    const split = getAccountSplit(p);
+    return (
+      (p.supplierName && p.supplierName.toLowerCase().includes(q)) ||
+      (p.invoiceNo && p.invoiceNo.toLowerCase().includes(q)) ||
+      (p.accountTitle && p.accountTitle.toLowerCase().includes(q)) ||
+      Boolean(split && split.some(s => s.accountTitle.toLowerCase().includes(q)))
+    );
+  });
 
   const filteredSales = sales.filter(s => 
     s.buyerName.toLowerCase().includes(searchTerm.toLowerCase()) || 
@@ -1179,7 +1186,7 @@ export function History() {
                   <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
                   <input 
                     type="text" 
-                    placeholder="Search all months & years..."
+                    placeholder={activeTab === 'expenses' ? "Search supplier, invoice #, or account title..." : "Search all months & years..."}
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
                     className="w-full pl-9 pr-9 py-2 border border-slate-200 dark:border-slate-700 rounded-xl text-sm bg-white dark:bg-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 transition-all"
