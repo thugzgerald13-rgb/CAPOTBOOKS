@@ -279,7 +279,7 @@ export function ProfitAndLoss() {
             <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">
               <FileDown className="h-3.5 w-3.5" />CSV
             </button>
-            <button type="button" onClick={() => printReportPage('Profit and Loss')} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90">
+            <button type="button" onClick={() => printReportPage('Profit and Loss', { orientation: showVariance || showVerticalPct ? 'landscape' : 'portrait', subtitle: range.label })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90">
               <Printer className="h-3.5 w-3.5" />Print
             </button>
           </div>

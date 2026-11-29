@@ -33,6 +33,7 @@ import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { getClientLegalDisplayName } from '../lib/accountingBalances';
 import { cn, generateCSV } from '../lib/utils';
+import { printReportPage } from '../lib/reportPrint';
 import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
 import {
   REPORT_SOURCES,
@@ -855,7 +856,7 @@ export function ReportCenter() {
   return (
     <div className="space-y-5 pb-12">
       {/* Top Header Bar */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 print:hidden">
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 no-print print:hidden">
         <div>
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
@@ -1124,7 +1125,7 @@ export function ReportCenter() {
       {/* ================================================================= */}
       {view === 'viewer' && activeReport && execution && (
         <div className="space-y-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-sm print:hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-sm no-print print:hidden">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 onClick={() => setView('library')}
@@ -1164,7 +1165,7 @@ export function ReportCenter() {
                   Export CSV
                 </button>
                 <button
-                  onClick={() => window.print()}
+                  onClick={() => printReportPage(activeReport.name, { orientation: execution.columns.length >= 6 ? 'landscape' : 'portrait', subtitle: execution.dateRangeLabel })}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -1523,6 +1524,7 @@ export function ReportCenter() {
                                   }
                                   className="text-blue-600 dark:text-blue-400 hover:underline font-semibold"
                                   title="Click to inspect General Ledger transactions"
+                                  data-print-text="true"
                                 >
                                   {formatted}
                                 </button>
@@ -1570,7 +1572,7 @@ export function ReportCenter() {
       {/* ================================================================= */}
       {view === 'budget' && (
         <div className="space-y-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm print:hidden">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm no-print print:hidden">
             <div className="flex items-center gap-3">
               <Target className="w-4 h-4 text-emerald-600" />
               <div>
@@ -1601,6 +1603,13 @@ export function ReportCenter() {
               >
                 <FileDown className="w-3.5 h-3.5" />
                 Export CSV
+              </button>
+              <button
+                onClick={() => printReportPage(`Budget vs. Actual (${budgetYear})`, { orientation: 'landscape' })}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Print / PDF
               </button>
             </div>
           </div>
@@ -1651,6 +1660,7 @@ export function ReportCenter() {
                                 })
                               }
                               className="text-left text-blue-600 dark:text-blue-400 hover:underline font-semibold"
+                              data-print-text="true"
                             >
                               <span className="font-mono mr-1.5 text-slate-400">{row.accountId}</span>
                               {row.accountTitle}

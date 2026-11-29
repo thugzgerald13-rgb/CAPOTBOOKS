@@ -325,7 +325,7 @@ export function BalanceSheet() {
             <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700">
               <FileDown className="h-3.5 w-3.5" />CSV
             </button>
-            <button type="button" onClick={() => printReportPage('Balance Sheet')} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90">
+            <button type="button" onClick={() => printReportPage('Balance Sheet', { orientation: showVariance || showPctAssets ? 'landscape' : 'portrait', subtitle: formatAsOfLabel(effectiveAsOf) })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:opacity-90">
               <Printer className="h-3.5 w-3.5" />Print
             </button>
           </div>
@@ -433,13 +433,13 @@ export function BalanceSheet() {
                 <div className="text-xs font-medium mt-1">{effectiveYear - 1} column differs by {formatAccountAmount(diffPrior)}</div>
               )}
             </div>
-            <div className="flex justify-end">
+            <div className="no-print flex justify-end">
               <button type="button" onClick={handleExportBundle} disabled={!canExport} className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed" title={canExport ? 'Export AFS Bundle' : 'Export Data permission not granted'}>
                 <FileDown className="w-4 h-4" /> Export AFS Bundle (.xlsx)
               </button>
             </div>
-            <div className="mt-4">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Notes to Financial Statements (stub)</div>
+            <div className={`mt-4 ${notes.trim() ? "" : "no-print"}`}>
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Notes to Financial Statements</div>
               <textarea
                 disabled={!canEdit}
                 title={canEdit ? undefined : 'Edit Transactions permission not granted'}

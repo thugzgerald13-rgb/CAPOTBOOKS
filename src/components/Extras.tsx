@@ -2205,7 +2205,7 @@ export function Extras() {
                             <button type="button" onClick={handleExportTbCsv} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">
                               Export CSV
                             </button>
-                            <button type="button" onClick={() => printReportPage('Trial Balance')} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:opacity-90">
+                            <button type="button" onClick={() => printReportPage('Trial Balance', { orientation: tbMode === 'working6' ? 'landscape' : 'portrait', subtitle: periodSubtitle })} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:opacity-90">
                               Print
                             </button>
                           </div>
