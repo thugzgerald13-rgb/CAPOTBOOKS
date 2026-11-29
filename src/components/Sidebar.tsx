@@ -14,7 +14,7 @@ import { supabase } from '../lib/supabase';
 import { 
   Users, Building2, BookText, BookOpen, 
   LineChart, Scale, Receipt, ShoppingCart, 
-  TrendingUp, FileText, FileDown, Library, FolderClock, History,
+  TrendingUp, BarChart3, FileText, FileDown, Library, FolderClock, History,
   ChevronDown, ChevronLeft, ChevronRight, Settings, Key, Banknote, Wallet, CreditCard, ShieldAlert, RefreshCw, LogOut, Shield, FolderUp,
   Boxes, CheckCircle2, FileSignature, Home, Landmark, ArrowLeftRight, Wrench, UserCircle, Search, X, Clock3,
   ScanBarcode,
