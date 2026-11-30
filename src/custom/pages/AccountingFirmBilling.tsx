@@ -155,6 +155,38 @@ export default function AccountingFirmBilling() {
   const [selectedAdvancePurchaseIds, setSelectedAdvancePurchaseIds] = useState<string[]>([]);
   // The E-Invoice tab is intentionally hidden; EIS actions remain available where permitted.
   const [activeTab, setActiveTab] = useState<'billing' | 'soa'>('billing');
+
+  // Consume 1-click handoff from Firm Receivables & Advances Aging (Bill Advances / SOA)
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem('capot_billing_handoff');
+      if (!raw) return;
+      sessionStorage.removeItem('capot_billing_handoff');
+      const payload = JSON.parse(raw) as {
+        action?: 'bill-advances' | 'soa';
+        customerName?: string;
+        customerTin?: string;
+        customerAddress?: string;
+        purchaseIds?: string[];
+      };
+      if (payload.action === 'soa' && canSoaTab) {
+        setActiveTab('soa');
+      } else if (payload.action === 'bill-advances') {
+        setActiveTab('billing');
+        if (payload.customerName) setCustomerName(payload.customerName);
+        if (payload.customerTin) setCustomerTin(payload.customerTin);
+        if (payload.customerAddress) setCustomerAddress(payload.customerAddress);
+        if (payload.customerName) setAdvancesSearch(payload.customerName);
+        if (Array.isArray(payload.purchaseIds) && payload.purchaseIds.length > 0) {
+          setSelectedAdvancePurchaseIds(payload.purchaseIds.map(String));
+        }
+        setShowAdvancesModal(true);
+      }
+    } catch {
+      // ignore malformed handoff payload
+    }
+  }, [canSoaTab]);
+
   const [templateId, setTemplateId] = useState<string>('builtin-standard-blue');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingTpl, setEditingTpl] = useState<InvoiceTemplate | null>(null);

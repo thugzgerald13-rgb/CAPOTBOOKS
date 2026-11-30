@@ -122,6 +122,17 @@ registerComponentVariant('page.compliance-tracker', {
   load: () => import('./pages/AccountingFirmComplianceMatrix'),
 });
 
+// Accounting Firm Receivables & Advances Aging — splits Professional Fees A/R
+// vs. Client Advances (Billed + Unbilled) per client with aging buckets and
+// 1-click jump buttons to Bill Advances or generate an SOA.
+// Assigned from Developer System Config -> UI Variants -> slot `page.aging-reports`.
+registerComponentVariant('page.aging-reports', {
+  id: 'accounting-firm-aging',
+  label: 'Accounting Firm — Receivables & Advances Aging',
+  description: 'Splits Professional Fees A/R vs. Client Advances (Unbilled + Billed) per client with aging buckets and direct jumps to Bill Advances or SOA.',
+  load: () => import('./pages/AccountingFirmAging'),
+});
+
 
 
 
