@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN } from '../lib/utils';
-import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye } from 'lucide-react';
+import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye, X } from 'lucide-react';
 import { getTransmissionByInvoice } from '../lib/eisStore';
 import { EmptyState } from './ui/EmptyState';
 import { DEFAULT_CRJ_COLUMNS } from './CashReceiptsJournal';
@@ -148,6 +148,10 @@ export function Billing() {
   const [statusFilter, setStatusFilter] = useState<'All' | 'Outstanding' | 'Overdue' | 'Paid' | 'Recurring'>('All');
   const [payingId, setPayingId] = useState<string | null>(null);
   const [payPaymentType, setPayPaymentType] = useState('Cash');
+  const [payAmountInput, setPayAmountInput] = useState<string>('');
+  const [showAdvancesModal, setShowAdvancesModal] = useState<boolean>(false);
+  const [advancesSearch, setAdvancesSearch] = useState<string>('');
+  const [selectedAdvancePurchaseIds, setSelectedAdvancePurchaseIds] = useState<string[]>([]);
   // The E-Invoice tab is intentionally hidden; EIS actions remain available where permitted.
   const [activeTab, setActiveTab] = useState<'billing' | 'soa'>('billing');
   const [templateId, setTemplateId] = useState<string>('builtin-standard-blue');
@@ -198,6 +202,69 @@ export function Billing() {
   const defaultAdvanceAccount = advanceAccountOptions.find(account => String(account.id) === String(currentClient?.defaultAdvanceAccountId || ''));
   const defaultAdvanceAccountId = defaultAdvanceAccount ? String(defaultAdvanceAccount.id) : '';
   const defaultAdvanceAccountTitle = defaultAdvanceAccount?.name || '';
+
+  // Accounting-firm helper: find disbursements in Purchases/CDJ posted to any
+  // Advance / Receivable account (or SSS/HDMF/PhilHealth/BIR advance) that have
+  // not yet been pulled into an existing Billing Invoice.
+  const unbilledAdvances = useMemo(() => {
+    const billedPurchaseIds = new Set<string>();
+    invoices.forEach(inv => {
+      (inv.lineItems || []).forEach(li => {
+        if (li.sourcePurchaseId) billedPurchaseIds.add(String(li.sourcePurchaseId));
+      });
+    });
+    const currentDraftIds = new Set(
+      lineItems.map(li => li.sourcePurchaseId).filter((x): x is string => Boolean(x))
+    );
+    const advTitles = new Set(
+      advanceAccountOptions.map(a => String(a.name || '').trim().toLowerCase()).filter(Boolean)
+    );
+    return (currentClient?.purchases || [])
+      .filter((p: any) => {
+        const pid = String(p.id);
+        if (billedPurchaseIds.has(pid) || currentDraftIds.has(pid)) return false;
+        const acctLower = String(p.accountTitle || '').trim().toLowerCase();
+        const detailsLower = `${p.supplierName || ''} ${p.transactionDetails || ''} ${p.invoiceNo || ''}`.toLowerCase();
+        const isAdvAccount = advTitles.has(acctLower) || /advance|reimburs|receivable|due from client/i.test(acctLower);
+        const isStatutoryKeyword = /(sss|hdmf|pag-?ibig|philhealth|phic|bir|efps|2550|1601|1701|1702|0619)/i.test(detailsLower);
+        return isAdvAccount || (isStatutoryKeyword && /advance|receivable|payable|tax|statutory/i.test(acctLower));
+      })
+      .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')));
+  }, [advanceAccountOptions, currentClient?.purchases, invoices, lineItems]);
+
+  const handleImportSelectedAdvances = () => {
+    if (selectedAdvancePurchaseIds.length === 0) return;
+    const chosen = unbilledAdvances.filter((p: any) => selectedAdvancePurchaseIds.includes(String(p.id)));
+    const newLines: BillingInvoiceLineItem[] = chosen.map((p: any) => {
+      const matchedOpt = advanceAccountOptions.find(
+        a => String(a.name || '').trim().toLowerCase() === String(p.accountTitle || '').trim().toLowerCase()
+      );
+      const refPart = p.invoiceNo ? ` (${p.invoiceNo})` : '';
+      const detailPart = p.transactionDetails ? ` — ${p.transactionDetails}` : '';
+      const desc = `Reimbursement: ${p.supplierName || p.accountTitle || 'Client Advance'}${refPart}${detailPart}`;
+      const amt = Number(p.amount || 0);
+      return {
+        id: crypto.randomUUID(),
+        description: desc,
+        natureBilling: 'Advances',
+        advanceAccountId: matchedOpt ? String(matchedOpt.id) : defaultAdvanceAccountId,
+        advanceAccountTitle: matchedOpt ? matchedOpt.name : defaultAdvanceAccountTitle,
+        postingAccountTitle: '',
+        qty: 1,
+        unitPrice: amt,
+        amount: amt,
+        sourcePurchaseId: String(p.id),
+      };
+    });
+    setLineItems(prev => {
+      const nonEmpty = prev.filter(r => r.description.trim() || Number(r.amount || 0) > 0);
+      return [...nonEmpty, ...newLines];
+    });
+    setSelectedAdvancePurchaseIds([]);
+    setShowAdvancesModal(false);
+    showToast(`Added ${newLines.length} unbilled advance${newLines.length === 1 ? '' : 's'} to bill.`);
+  };
+
   const defaultIncomeAccount = useMemo(() => postableAccounts
     .find(account => /revenue|income|sales/i.test(String(account.type || '')) && account.normalSide !== 'debit'), [postableAccounts]);
   const defaultIncomeAccountTitle = defaultIncomeAccount?.name || '';
@@ -213,8 +280,8 @@ export function Billing() {
       ...item,
       description: item.description.trim(),
       natureBilling: item.natureBilling === 'Advances' ? 'Advances' : 'Income',
-      advanceAccountId: item.natureBilling === 'Advances' ? (defaultAdvanceAccountId || String(item.advanceAccountId || '').trim()) : '',
-      advanceAccountTitle: item.natureBilling === 'Advances' ? (defaultAdvanceAccountTitle || String(item.advanceAccountTitle || '').trim()) : '',
+      advanceAccountId: item.natureBilling === 'Advances' ? (String(item.advanceAccountId || '').trim() || defaultAdvanceAccountId) : '',
+      advanceAccountTitle: item.natureBilling === 'Advances' ? (String(item.advanceAccountTitle || '').trim() || defaultAdvanceAccountTitle) : '',
       postingAccountTitle: String(item.postingAccountTitle || (item.natureBilling === 'Advances' ? '' : defaultIncomeAccountTitle)).trim(),
       qty: Math.max(0, Number(item.qty) || 0),
       unitPrice: Math.max(0, Number(item.unitPrice) || 0),
@@ -249,7 +316,9 @@ export function Billing() {
     (currentClient?.crjEntries || []).map((e: any) => String(e.id || ''))
   );
   const getStatus = (inv: BillingInvoice): 'Outstanding' | 'Overdue' | 'Paid' => {
-    if (inv.status === 'Paid' || paidCrjIds.has(`billing-payment-${inv.id}`)) return 'Paid';
+    const paidAmt = Number(inv.amountPaid || 0);
+    if (inv.status === 'Paid' || paidAmt >= inv.amount - 0.01 || paidCrjIds.has(`billing-payment-${inv.id}`)) return 'Paid';
+    if (inv.status === 'Partial' || paidAmt > 0.004) return 'Partial';
     return inv.dueDate < today ? 'Overdue' : 'Outstanding';
   };
 
@@ -326,7 +395,7 @@ export function Billing() {
     const validLines = enteredLines.filter(item => item.description && Number(item.amount) > 0 && (
       item.natureBilling === 'Income'
         ? Boolean(item.postingAccountTitle || defaultIncomeAccountTitle)
-        : Boolean(defaultAdvanceAccountId && defaultAdvanceAccountTitle)
+        : Boolean((item.advanceAccountId && item.advanceAccountTitle) || (defaultAdvanceAccountId && defaultAdvanceAccountTitle))
     ));
     if (!validLines.length || validLines.length !== enteredLines.length) {
       showToast('Complete each bill line with a description, choose Income or Advances, set the company default Advance Account in Step 2, and enter an amount greater than zero.');
@@ -658,41 +727,61 @@ export function Billing() {
     }
   };
 
-  const buildCashReceiptEntry = (inv: BillingInvoice, paymentType: string): JournalEntry => {
+  const buildCashReceiptEntry = (inv: BillingInvoice, paymentType: string, amountCollected: number, entryIdSuffix = ''): JournalEntry => {
     const columns = currentClient.crjColumns?.length ? currentClient.crjColumns : DEFAULT_CRJ_COLUMNS;
     const colIds = new Set(columns.map(c => c.id));
     const values: Record<string, string> = {};
     if (colIds.has('date')) values['date'] = today;
     if (colIds.has('reference')) values['reference'] = inv.invoiceNo;
     if (colIds.has('payor')) values['payor'] = inv.customerName;
-    if (colIds.has('description')) values['description'] = `Billing payment received - ${paymentType}`;
+    const isPartial = amountCollected < inv.amount - 0.01;
+    if (colIds.has('description')) values['description'] = `${isPartial ? 'Partial billing payment' : 'Billing payment'} received - ${paymentType}`;
     if (colIds.has('post_ref')) values['post_ref'] = inv.customerTin;
-    if (colIds.has('cash')) values['cash'] = inv.amount.toFixed(2);
-    // The invoice already credited its Income / Advances account in the Sales
-    // Journal. A later collection only debits cash and credits receivables.
-    if (colIds.has('ar')) values['ar'] = inv.amount.toFixed(2);
-    return { id: `billing-payment-${inv.id}`, values };
+    if (colIds.has('cash')) values['cash'] = amountCollected.toFixed(2);
+    if (colIds.has('ar')) values['ar'] = amountCollected.toFixed(2);
+    return { id: entryIdSuffix ? `billing-payment-${inv.id}-${entryIdSuffix}` : `billing-payment-${inv.id}`, values };
   };
 
   const handleConfirmPaid = async (inv: BillingInvoice) => {
     if (!canBillingAction('post')) { showToast('Your profile does not have permission to post invoice payments.'); return; }
     const payment = billingPaymentOptions.find((option) => option.value === payPaymentType);
     if (!payment || !canBillingDropdown('payment_type', payment.permission) || payPaymentType === 'On Account') { showToast('Select a valid payment method to settle this receivable.'); return; }
+
+    const prevPaid = Number(inv.amountPaid || 0);
+    const remaining = Math.max(0, roundMoney(inv.amount - prevPaid));
+    const parsedInput = parseFloat(String(payAmountInput || '').replace(/,/g, ''));
+    const payAmt = Number.isFinite(parsedInput) && parsedInput > 0 ? roundMoney(Math.min(parsedInput, remaining)) : remaining;
+    if (payAmt <= 0.004) { showToast('Enter a payment amount greater than zero.'); return; }
+
+    const newAmountPaid = roundMoney(prevPaid + payAmt);
+    const isNowFullyPaid = newAmountPaid >= inv.amount - 0.01;
+    const paymentRecId = String(Date.now());
+    const nextPayments = [
+      ...(inv.payments || []),
+      { id: paymentRecId, date: today, amount: payAmt, paymentType: payPaymentType },
+    ];
     const updatedInvoice: BillingInvoice = {
       ...inv,
-      status: 'Paid',
+      status: isNowFullyPaid ? 'Paid' : 'Partial',
+      amountPaid: isNowFullyPaid ? inv.amount : newAmountPaid,
+      payments: nextPayments,
       datePaid: today,
-      paymentType: payPaymentType
+      paymentType: payPaymentType,
     };
+    const isSingleFull = prevPaid === 0 && isNowFullyPaid;
     try {
-      // Run sequentially so saveJournalEntry does not overwrite state with a stale pre-Paid invoice closure.
       await saveBillingInvoice(updatedInvoice.id, updatedInvoice);
-      await saveJournalEntry('CRJ', buildCashReceiptEntry(inv, payPaymentType));
-      showToast('Invoice payment recorded: Cash/Bank debited and Accounts Receivable credited.');
+      await saveJournalEntry('CRJ', buildCashReceiptEntry(inv, payPaymentType, payAmt, isSingleFull ? '' : paymentRecId));
+      showToast(
+        isNowFullyPaid
+          ? 'Full payment recorded: Cash/Bank debited and Accounts Receivable credited.'
+          : `Partial payment of ${money(payAmt)} recorded (${money(roundMoney(inv.amount - newAmountPaid))} remaining).`
+      );
       setPayingId(null);
+      setPayAmountInput('');
     } catch (error) {
       console.error('Failed to record billing payment:', error);
-      showToast('Failed to record invoice payment. The invoice has not been confirmed as paid.');
+      showToast('Failed to record invoice payment.');
     }
   };
 
@@ -726,8 +815,9 @@ export function Billing() {
     toast.info(`Payment reminder drafted for ${inv.invoiceNo}`);
   };
 
-  const statusBadge = (status: 'Outstanding' | 'Overdue' | 'Paid') => {
+  const statusBadge = (status: 'Outstanding' | 'Partial' | 'Overdue' | 'Paid') => {
     if (status === 'Paid') return 'text-emerald-700 bg-emerald-50 border-emerald-200 dark:text-emerald-300 dark:bg-emerald-950/30 dark:border-emerald-900';
+    if (status === 'Partial') return 'text-blue-700 bg-blue-50 border-blue-200 dark:text-blue-300 dark:bg-blue-950/30 dark:border-blue-900';
     if (status === 'Overdue') return 'text-rose-700 bg-rose-50 border-rose-200 dark:text-rose-300 dark:bg-rose-950/30 dark:border-rose-900';
     return 'text-amber-700 bg-amber-50 border-amber-200 dark:text-amber-300 dark:bg-amber-950/30 dark:border-amber-900';
   };
@@ -828,6 +918,9 @@ export function Billing() {
             <div className="flex items-start justify-between gap-3 flex-wrap mb-3">
               <div><h3 className="text-sm font-black text-slate-800 dark:text-white">Services & items billed</h3><p className="text-[11px] text-slate-500 mt-1">Enter each description, choose Income or Advances, and type the amount directly. The company default Advance Account is linked once below and reused for every Advances line.</p></div>
               <button type="button" onClick={() => setLineItems(items => [...items, { id: crypto.randomUUID(), description: '', natureBilling: 'Income', advanceAccountId: '', advanceAccountTitle: '', postingAccountTitle: defaultIncomeAccountTitle, qty: 1, unitPrice: 0, amount: 0 }])} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 px-3 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300"><Plus className="w-3.5 h-3.5" /> Add service line</button>
+              <button type="button" onClick={() => { setSelectedAdvancePurchaseIds([]); setAdvancesSearch(''); setShowAdvancesModal(true); }} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 px-3 py-2 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40">
+                <FileDown className="w-3.5 h-3.5" /> Pull Unbilled Advances ({unbilledAdvances.length})
+              </button>
             </div>
             <div className="mb-3 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/20 p-3">
               <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(260px,1fr)] gap-3 items-end">
@@ -862,7 +955,22 @@ export function Billing() {
                       <option value="Income">Income</option>
                       <option value="Advances">Advances</option>
                     </select>
-                    {item.natureBilling === 'Advances' && <p className="text-[9px] text-slate-500">Uses company default: <strong>{defaultAdvanceAccountTitle || 'Not linked yet'}</strong></p>}
+                    {item.natureBilling === 'Advances' && (
+                      <select
+                        aria-label={`Advance account ${index + 1}`}
+                        value={item.advanceAccountId || defaultAdvanceAccountId}
+                        onChange={e => {
+                          const opt = advanceAccountOptions.find(a => String(a.id) === e.target.value);
+                          setLineItems(items => items.map((row, i) => i === index ? { ...row, advanceAccountId: opt ? String(opt.id) : '', advanceAccountTitle: opt ? opt.name : '' } : row));
+                        }}
+                        className="mt-1 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
+                      >
+                        <option value="">{defaultAdvanceAccountTitle ? `Default: ${defaultAdvanceAccountTitle}` : 'Select Advance Account...'}</option>
+                        {advanceAccountOptions.map(opt => (
+                          <option key={opt.id} value={String(opt.id)}>{opt.id} — {opt.name}</option>
+                        ))}
+                      </select>
+                    )}
                   </td>
                   <td className="p-2"><input aria-label={`Amount ${index + 1}`} type="number" min="0" step="0.01" value={item.amount ?? 0} onChange={e => setLineItems(items => items.map((row, i) => i === index ? { ...row, amount: Math.max(0, Number(e.target.value) || 0) } : row))} placeholder="0.00" className="form-input text-right" /></td>
                   <td className="p-2"><button type="button" disabled={lineItems.length === 1} onClick={() => setLineItems(items => items.filter((_, i) => i !== index))} className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-30" title="Remove line"><Trash2 className="w-4 h-4" /></button></td>
@@ -938,6 +1046,7 @@ export function Billing() {
         <select value={statusFilter} onChange={e => setStatusFilter(e.target.value as any)} className="text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-1.5 rounded-lg outline-none">
           <option value="All">All</option>
           <option value="Outstanding">Outstanding</option>
+          <option value="Partial">Partially Paid</option>
           <option value="Overdue">Overdue</option>
           <option value="Paid">Paid</option>
           <option value="Recurring">Recurring Bills</option>
@@ -978,6 +1087,7 @@ export function Billing() {
                 <div className="text-right shrink-0">
                   <div className="text-base font-black text-slate-800 dark:text-slate-200">₱{inv.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
                   {getStatus(inv) === 'Paid' && <div className="text-[10px] text-emerald-600">Paid {inv.datePaid || today}{inv.paymentType ? ` via ${inv.paymentType}` : ''}</div>}
+                  {getStatus(inv) === 'Partial' && <div className="text-[10px] text-blue-600 dark:text-blue-400 font-semibold">Paid {money(Number(inv.amountPaid || 0))} · Bal {money(Math.max(0, inv.amount - Number(inv.amountPaid || 0)))}</div>}
                 </div>
               </div>
 
@@ -997,12 +1107,22 @@ export function Billing() {
                             <option key={o.value} value={o.value}>{o.label}</option>
                           ))}
                       </select>
+                      <input
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={payAmountInput}
+                        onChange={e => setPayAmountInput(e.target.value)}
+                        placeholder={Math.max(0, inv.amount - Number(inv.amountPaid || 0)).toFixed(2)}
+                        aria-label="Payment amount"
+                        className="w-28 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-right text-slate-800 dark:text-slate-100"
+                      />
                       <button
                         type="button"
                         onClick={() => { void handleConfirmPaid(inv); }}
                         className="text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg px-3 py-1.5 transition"
                       >
-                        Confirm Paid
+                        Record Payment
                       </button>
                       <button
                         type="button"
@@ -1018,7 +1138,7 @@ export function Billing() {
                       onClick={() => {
                         const firstValid = billingPaymentOptions.find(o => o.value !== 'On Account' && canBillingDropdown('payment_type', o.permission));
                         if (firstValid && payPaymentType === 'On Account') setPayPaymentType(firstValid.value);
-                        setPayingId(inv.id);
+                        setPayingId(inv.id); setPayAmountInput(Math.max(0, inv.amount - Number(inv.amountPaid || 0)).toFixed(2));
                       }}
                       className="text-xs text-emerald-700 dark:text-emerald-400 font-bold border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 transition flex items-center gap-1.5"
                     >
@@ -1087,6 +1207,85 @@ export function Billing() {
         onSave={(tpl) => { if (!canBillingAction('edit')) { showToast('Your profile does not have permission to edit billing templates.'); return; } import('../lib/invoiceTemplates').then(m => { m.saveTemplate(currentClientId!, tpl); setTemplateId(tpl.id); showToast('Template saved'); }); }}
         onDelete={(id) => { if (!canBillingAction('delete')) { showToast('Your profile does not have permission to delete billing templates.'); return; } import('../lib/invoiceTemplates').then(m => { m.deleteTemplate(currentClientId!, id); setTemplateId('builtin-standard-blue'); }); }} />
           </div>
+
+      {showAdvancesModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">Pull Unbilled Client Advances</h3>
+                <p className="text-xs text-slate-500">Select SSS, HDMF, PhilHealth, BIR tax, or client receivable disbursements from Purchases / Cash Disbursements.</p>
+              </div>
+              <button type="button" onClick={() => setShowAdvancesModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800">
+              <input
+                type="text"
+                value={advancesSearch}
+                onChange={e => setAdvancesSearch(e.target.value)}
+                placeholder="Search by payee, PRN / ref #, account, or details..."
+                className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+              />
+            </div>
+            <div className="overflow-y-auto flex-1 divide-y divide-slate-100 dark:divide-slate-800">
+              {unbilledAdvances
+                .filter((p: any) => {
+                  const q = advancesSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return `${p.date || ''} ${p.invoiceNo || ''} ${p.supplierName || ''} ${p.accountTitle || ''} ${p.transactionDetails || ''}`.toLowerCase().includes(q);
+                })
+                .map((p: any) => {
+                  const pid = String(p.id);
+                  const checked = selectedAdvancePurchaseIds.includes(pid);
+                  return (
+                    <label key={pid} className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer text-xs">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => setSelectedAdvancePurchaseIds(prev => checked ? prev.filter(x => x !== pid) : [...prev, pid])}
+                          className="mt-0.5 rounded border-slate-300 text-indigo-600"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-900 dark:text-white truncate">
+                            {p.supplierName || p.accountTitle || 'Client Advance'} {p.invoiceNo ? `· ${p.invoiceNo}` : ''}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {p.date} · {p.accountTitle}{p.transactionDetails ? ` · ${p.transactionDetails}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white shrink-0">
+                        {money(Number(p.amount || 0))}
+                      </div>
+                    </label>
+                  );
+                })}
+              {unbilledAdvances.length === 0 && (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No unbilled client advances found in Purchases / Cash Disbursements. Record client SSS, HDMF, PhilHealth, or BIR disbursements under an Advances / Receivable account to pull them here automatically.
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <span className="text-xs text-slate-500">{selectedAdvancePurchaseIds.length} selected</span>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setShowAdvancesModal(false)} className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:bg-slate-100">Cancel</button>
+                <button
+                  type="button"
+                  disabled={selectedAdvancePurchaseIds.length === 0}
+                  onClick={handleImportSelectedAdvances}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold"
+                >
+                  Add Selected to Bill
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

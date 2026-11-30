@@ -128,6 +128,8 @@ export interface BillingInvoiceLineItem {
   unitPrice: number;
   /** Editable line amount; when present this takes precedence over qty × unit price. */
   amount?: number;
+  /** Optional link to the Cash Disbursement / Purchase ID when pulled as an Unbilled Client Advance. */
+  sourcePurchaseId?: string;
 }
 
 export interface BillingInvoice {
@@ -146,7 +148,11 @@ export interface BillingInvoice {
   customerEmail?: string;
   lineItems?: BillingInvoiceLineItem[];
   discountPercent?: number;
-  status: 'Outstanding' | 'Paid';
+  status: 'Outstanding' | 'Partial' | 'Paid';
+  /** Cumulative amount collected so far (supports partial reimbursements / retainers). */
+  amountPaid?: number;
+  /** Itemized partial/full payment history for this bill. */
+  payments?: Array<{ id: string; date: string; amount: number; paymentType: string; reference?: string }>;
   paymentType?: string;
   datePaid?: string;
   isRecurring: boolean;
