@@ -188,7 +188,7 @@ function AppLayout() {
           {!activePage && (
             hasPermission('module.dashboard') && hasPermission('action.dashboard.view') ? (
               hasClients ? (
-                <Dashboard />
+                <Swappable slot="page.dashboard" Universal={Dashboard} />
               ) : (
                 <div className="mt-8 card-surface">
                   <EmptyState

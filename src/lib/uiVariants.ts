@@ -45,6 +45,8 @@ const quickAdd = (target: string, label: string): SlotDef =>
   ({ id: `action.header.quick-add.${target}`, label: `Quick-add (+ New): ${label}`, group: 'Buttons', kind: 'action' });
 
 export const SWAPPABLE_SLOTS: readonly SlotDef[] = [
+  // Overview
+  page('dashboard', 'Dashboard', 'Overview'),
   // Transactions
   page('sales', 'Income / Sales', 'Transactions'),
   page('billing', 'Billing & Invoices', 'Transactions'),

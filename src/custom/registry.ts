@@ -65,6 +65,18 @@ registerComponentVariant('page.billing', {
   load: () => import('./pages/AccountingFirmBilling'),
 });
 
+// Accounting Firm Dashboard — adds multi-client Practice Hub (Client Roster,
+// Unbilled Client Advances, Open & Partial Receivables, Retainers Due, and PH
+// BIR/SSS/HDMF/PhilHealth Deadlines) on top of the universal entity Dashboard.
+// Assigned from Developer System Config -> UI Variants -> slot `page.dashboard`.
+registerComponentVariant('page.dashboard', {
+  id: 'accounting-firm-dashboard',
+  label: 'Accounting Firm — Multi-Client Practice Hub',
+  description: 'Dashboard variant for accounting firms: client roster quick-switch, unbilled client advances KPI, retainers due, and PH filing deadlines.',
+  load: () => import('./pages/AccountingFirmDashboard'),
+});
+
+
 
 
 // registerComponentVariant('page.sales', {
