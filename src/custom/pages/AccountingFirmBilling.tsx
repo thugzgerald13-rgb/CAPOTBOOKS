@@ -149,6 +149,7 @@ export default function AccountingFirmBilling() {
   const [payingId, setPayingId] = useState<string | null>(null);
   const [payPaymentType, setPayPaymentType] = useState('Cash');
   const [payAmountInput, setPayAmountInput] = useState<string>('');
+  const [payReceiptNo, setPayReceiptNo] = useState<string>('');
   const [showAdvancesModal, setShowAdvancesModal] = useState<boolean>(false);
   const [advancesSearch, setAdvancesSearch] = useState<string>('');
   const [selectedAdvancePurchaseIds, setSelectedAdvancePurchaseIds] = useState<string[]>([]);
@@ -727,15 +728,16 @@ export default function AccountingFirmBilling() {
     }
   };
 
-  const buildCashReceiptEntry = (inv: BillingInvoice, paymentType: string, amountCollected: number, entryIdSuffix = ''): JournalEntry => {
+  const buildCashReceiptEntry = (inv: BillingInvoice, paymentType: string, amountCollected: number, entryIdSuffix = '', receiptNo = ''): JournalEntry => {
     const columns = currentClient.crjColumns?.length ? currentClient.crjColumns : DEFAULT_CRJ_COLUMNS;
     const colIds = new Set(columns.map(c => c.id));
     const values: Record<string, string> = {};
+    const cleanRef = receiptNo.trim();
     if (colIds.has('date')) values['date'] = today;
-    if (colIds.has('reference')) values['reference'] = inv.invoiceNo;
+    if (colIds.has('reference')) values['reference'] = cleanRef ? `${cleanRef} (${inv.invoiceNo})` : inv.invoiceNo;
     if (colIds.has('payor')) values['payor'] = inv.customerName;
     const isPartial = amountCollected < inv.amount - 0.01;
-    if (colIds.has('description')) values['description'] = `${isPartial ? 'Partial billing payment' : 'Billing payment'} received - ${paymentType}`;
+    if (colIds.has('description')) values['description'] = `${isPartial ? 'Partial billing payment' : 'Billing payment'} received - ${paymentType}${cleanRef ? ` · Receipt ${cleanRef}` : ''}`;
     if (colIds.has('post_ref')) values['post_ref'] = inv.customerTin;
     if (colIds.has('cash')) values['cash'] = amountCollected.toFixed(2);
     if (colIds.has('ar')) values['ar'] = amountCollected.toFixed(2);
@@ -758,7 +760,7 @@ export default function AccountingFirmBilling() {
     const paymentRecId = String(Date.now());
     const nextPayments = [
       ...(inv.payments || []),
-      { id: paymentRecId, date: today, amount: payAmt, paymentType: payPaymentType },
+      { id: paymentRecId, date: today, amount: payAmt, paymentType: payPaymentType, ...(payReceiptNo.trim() ? { reference: payReceiptNo.trim() } : {}) },
     ];
     const updatedInvoice: BillingInvoice = {
       ...inv,
@@ -771,7 +773,7 @@ export default function AccountingFirmBilling() {
     const isSingleFull = prevPaid === 0 && isNowFullyPaid;
     try {
       await saveBillingInvoice(updatedInvoice.id, updatedInvoice);
-      await saveJournalEntry('CRJ', buildCashReceiptEntry(inv, payPaymentType, payAmt, isSingleFull ? '' : paymentRecId));
+      await saveJournalEntry('CRJ', buildCashReceiptEntry(inv, payPaymentType, payAmt, isSingleFull ? '' : paymentRecId, payReceiptNo));
       showToast(
         isNowFullyPaid
           ? 'Full payment recorded: Cash/Bank debited and Accounts Receivable credited.'
@@ -779,6 +781,7 @@ export default function AccountingFirmBilling() {
       );
       setPayingId(null);
       setPayAmountInput('');
+      setPayReceiptNo('');
     } catch (error) {
       console.error('Failed to record billing payment:', error);
       showToast('Failed to record invoice payment.');
@@ -1082,6 +1085,15 @@ export default function AccountingFirmBilling() {
                     <div className="text-[10px] text-slate-500 mt-1">
                       Issued {inv.date} · Due {inv.dueDate} · TIN {inv.customerTin}{inv.isRecurring && inv.nextBillingDate ? ` · Next bill ${inv.nextBillingDate}` : ''}
                     </div>
+                    {inv.payments && inv.payments.length > 0 && (
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        {inv.payments.map(pmt => (
+                          <span key={pmt.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900 text-[10px] font-medium text-emerald-800 dark:text-emerald-300">
+                            {pmt.date} · {money(pmt.amount)} · {pmt.paymentType}{pmt.reference ? ` · ${pmt.reference}` : ''}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="text-right shrink-0">
@@ -1117,6 +1129,14 @@ export default function AccountingFirmBilling() {
                         aria-label="Payment amount"
                         className="w-28 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-right text-slate-800 dark:text-slate-100"
                       />
+                      <input
+                        type="text"
+                        value={payReceiptNo}
+                        onChange={e => setPayReceiptNo(e.target.value)}
+                        placeholder="CR / AR # (optional)"
+                        aria-label="Collection or Acknowledgement Receipt number"
+                        className="w-36 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-mono text-slate-800 dark:text-slate-100"
+                      />
                       <button
                         type="button"
                         onClick={() => { void handleConfirmPaid(inv); }}
@@ -1138,7 +1158,7 @@ export default function AccountingFirmBilling() {
                       onClick={() => {
                         const firstValid = billingPaymentOptions.find(o => o.value !== 'On Account' && canBillingDropdown('payment_type', o.permission));
                         if (firstValid && payPaymentType === 'On Account') setPayPaymentType(firstValid.value);
-                        setPayingId(inv.id); setPayAmountInput(Math.max(0, inv.amount - Number(inv.amountPaid || 0)).toFixed(2));
+                        setPayingId(inv.id); setPayAmountInput(Math.max(0, inv.amount - Number(inv.amountPaid || 0)).toFixed(2)); setPayReceiptNo('');
                       }}
                       className="text-xs text-emerald-700 dark:text-emerald-400 font-bold border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 transition flex items-center gap-1.5"
                     >
