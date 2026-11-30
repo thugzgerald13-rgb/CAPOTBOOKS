@@ -817,6 +817,11 @@ export function History() {
 
   const purchases = effectivePurchases;
   const sales = effectiveSales;
+  // Exclude client Advance reimbursement lines (SSS, HDMF, PhilHealth, BIR) from BIR SLS.
+  const slsSales = sales.filter(s => {
+    const vt = String(s.vatType || '').toLowerCase();
+    return !vt.includes('advance') && !(Number(s.outputTax || 0) === 0 && /advance|reimburs|receivable|due from client/i.test(String(s.incomeType || '')));
+  });
 
   const filteredPurchases = purchases.filter(p => {
     const q = searchTerm.toLowerCase();
@@ -973,7 +978,7 @@ export function History() {
 
   const handleExportSLS = () => {
     if (!canSalesJournalAction('export')) { showToast('You do not have permission to export the Sales Journal.'); return; }
-    if (!sales.length || !currentClient) return;
+    if (!slsSales.length || !currentClient) return;
 
     const workbook = XLSX.utils.book_new();
     
@@ -1933,7 +1938,7 @@ export function History() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  {sales.length > 0 && canSalesJournalAction('export') && (
+                  {slsSales.length > 0 && canSalesJournalAction('export') && (
                     <button 
                       onClick={handleExportSLS}
                       className="px-3 py-1.5 text-xs font-bold bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors flex items-center gap-2"
@@ -1944,7 +1949,7 @@ export function History() {
                 </div>
               </div>
 
-              {sales.length === 0 ? (
+              {slsSales.length === 0 ? (
                 <div className="p-12 text-center text-slate-500 dark:text-slate-400">
                   <HistoryIcon className="w-12 h-12 mx-auto mb-4 opacity-10" />
                   <p className="font-bold">No Records in {targetFormatted}</p>
@@ -1969,7 +1974,7 @@ export function History() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {sales.map((s) => {
+                      {slsSales.map((s) => {
                         const { outputTax, netOfVat } = getSaleVatBreakdown(s);
                         const grossTotal = s.outputTax !== undefined ? s.amount : s.amount + outputTax;
                         const isExempt = s.vatType === 'VAT Exempt';

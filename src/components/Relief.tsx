@@ -500,17 +500,26 @@ export function Relief() {
     });
     const map = new Map<string, any>();
     for (const s of inMonth) {
-      const key = `${(s.buyerTin || '').trim()}|${(s.buyerName || '').trim()}`;
       const vt = String(s.vatType || '').toLowerCase();
+      // Exclude Billing Advances / client reimbursement rows (SSS, HDMF, PhilHealth, BIR taxes)
+      // from BIR RELIEF Summary List of Sales — they are receivable offsets, not sales.
+      if (
+        vt.includes('advance') ||
+        (Number(s.outputTax || 0) === 0 && /advance|reimburs|receivable|due from client/i.test(String(s.incomeType || '')))
+      ) {
+        continue;
+      }
+      const key = `${(s.buyerTin || '').trim()}|${(s.buyerName || '').trim()}`;
       const cur = map.get(key) || {
         tin: (s.buyerTin || '').trim(), regName: s.buyerName || '', lastName: '', firstName: '', middleName: '',
         addr1: s.buyerAddress || '', addr2: '', exempt: 0, zeroRated: 0, taxable: 0, outputTax: 0, count: 0,
       };
       const amt = Number(s.amount || 0);
-      // Non-VAT / exempt sales -> exempt; zero-rated -> zero-rated.
+      const netAmt = Number(s.netOfVat || 0);
+      // Non-VAT / exempt sales -> exempt; zero-rated -> zero-rated; VATable -> net of VAT.
       if (vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat')) cur.exempt += amt;
       else if (vt.includes('zero')) cur.zeroRated += amt;
-      else cur.taxable += amt;
+      else cur.taxable += netAmt > 0 ? netAmt : amt;
       cur.outputTax += Number(s.outputTax || 0);
       cur.count += 1;
       map.set(key, cur);

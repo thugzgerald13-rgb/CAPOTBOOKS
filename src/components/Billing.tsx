@@ -293,7 +293,7 @@ export function Billing() {
         buyerTin: invoice.customerTin,
         buyerName: invoice.customerName,
         buyerAddress: invoice.customerAddress,
-        vatType: invoice.vatType,
+        vatType: nature === 'Advances' ? 'Advances' : invoice.vatType,
         amount: lineGross,
         netOfVat: lineNet,
         outputTax: lineOutputVat,
