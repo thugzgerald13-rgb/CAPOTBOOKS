@@ -97,6 +97,18 @@ registerActionVariant('action.header.quick-add.sales', {
   override: { hidden: true },
 });
 
+// Accounting Firm Purchases — wraps universal Purchases with a dedicated
+// Client Advances entry mode (Client dropdown, Agency tag for BIR/SSS/HDMF/
+// PhilHealth/SEC-LGU, and auto-mapped Advances COA account) so Accounting Firm
+// Billing pulls unbilled advances cleanly with zero typos.
+// Assigned from Developer System Config -> UI Variants -> slot `page.purchases`.
+registerComponentVariant('page.purchases', {
+  id: 'accounting-firm-purchases',
+  label: 'Accounting Firm — Client Advances & Purchases',
+  description: 'Adds a Client Advance disbursement mode (Client dropdown, BIR/SSS/HDMF/PhilHealth/SEC-LGU tags, auto-mapped Advances account) alongside standard Purchases.',
+  load: () => import('./pages/AccountingFirmPurchases'),
+});
+
 
 
 
