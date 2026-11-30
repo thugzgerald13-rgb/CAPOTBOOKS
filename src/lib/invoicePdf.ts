@@ -301,7 +301,57 @@ function drawFooter(doc: jsPDF, tpl: InvoiceTemplate, profile: BusinessProfile |
     tpl.termsAndConditions.split('\n').forEach(line => { doc.text(line, margin, y, { maxWidth: pageW - margin * 2 }); y += 10; });
     y += 4;
   }
-  if (tpl.footerNote) { doc.setFontSize(8); doc.setTextColor(148, 163, 184); doc.text(tpl.footerNote, margin, y); }
+  // Optional Payment QR image (GCash / Maya / QRPh) & Authorized Signatory
+  if (tpl.paymentQrDataUrl || tpl.signatureDataUrl || tpl.signatoryName) {
+    const blockY = y + 4;
+    if (tpl.paymentQrDataUrl) {
+      try {
+        doc.addImage(tpl.paymentQrDataUrl, 'PNG', margin, blockY, 64, 64);
+      } catch { /* ignore unsupported image format */ }
+    }
+    if (tpl.signatureDataUrl || tpl.signatoryName) {
+      const sigX = pageW - margin - 150;
+      if (tpl.signatureDataUrl) {
+        try {
+          doc.addImage(tpl.signatureDataUrl, 'PNG', sigX + 25, blockY, 100, 32);
+        } catch { /* ignore */ }
+      }
+      doc.setDrawColor(100, 116, 139);
+      doc.line(sigX, blockY + 38, pageW - margin, blockY + 38);
+      doc.setFont(tpl.fontFamily || 'helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.setTextColor(30, 41, 59);
+      doc.text(tpl.signatoryName || 'Authorized Signatory', sigX + 75, blockY + 50, { align: 'center' });
+      if (tpl.signatoryTitle) {
+        doc.setFont(tpl.fontFamily || 'helvetica', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(tpl.signatoryTitle, sigX + 75, blockY + 61, { align: 'center' });
+      }
+    }
+    y = blockY + 74;
+  }
+
+  // Optional BIR EOPT Supplementary Stamp
+  if (tpl.showNotValidInputTaxStamp) {
+    doc.setDrawColor(220, 38, 38);
+    doc.setLineWidth(1.2);
+    doc.rect(margin, y, pageW - margin * 2, 20);
+    doc.setFont(tpl.fontFamily || 'helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(185, 28, 28);
+    doc.text('THIS DOCUMENT IS NOT VALID FOR CLAIM OF INPUT TAX', pageW / 2, y + 13, { align: 'center' });
+    y += 28;
+  }
+
+  if (tpl.birFooterNote) {
+    doc.setFont(tpl.fontFamily || 'helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(tpl.birFooterNote, margin, y);
+    y += 12;
+  }
+  if (tpl.footerNote) { doc.setFont(tpl.fontFamily || 'helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(148, 163, 184); doc.text(tpl.footerNote, margin, y); }
 }
 
 /** Template-aware billing invoice PDF with service lines, discount and VAT breakdown. */
@@ -401,22 +451,112 @@ const htmlEscape = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, c
 
 /** Opens a real browser print dialog for the service invoice. */
 export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProfile | undefined, tpl: InvoiceTemplate) {
-  const win = window.open('', '_blank', 'width=1000,height=800');
-  if (!win) throw new Error('The print window was blocked. Allow pop-ups and try again.');
-  const company = tpl.companyNameOverride || profileField(profile, 'tradeName') || profileField(profile, 'registeredName') || profileField(profile, 'name') || 'CAPOT Books';
+  const win = window.open('', '_blank', 'width=920,height=720');
+  if (!win) throw new Error('Pop-up blocked — allow pop-ups to print this invoice.');
+  const company = tpl.companyNameOverride || profileField(profile, 'tradeName') || profileField(profile, 'registeredName') || profileField(profile, 'name') || 'CAPOTBOOKS Business';
   const address = sellerAddress(profile);
   const contact = sellerContact(profile);
-  const lines = Array.isArray(inv.lineItems) && inv.lineItems.length ? inv.lineItems : [{ description: inv.description || 'Services rendered', qty: 1, unitPrice: Number(inv.amount) || 0 }];
-  const subtotal = lines.reduce((sum, line: any) => sum + (line.amount == null ? (Number(line.qty) || 0) * (Number(line.unitPrice) || 0) : Number(line.amount) || 0), 0);
-  const discount = Math.max(0, subtotal - Number(inv.amount || 0));
-  // Keep Nature Billing and linked posting accounts out of customer-facing printouts.
-  const lineRows = lines.map((line: any) => { const amount = line.amount == null ? (Number(line.qty) || 0) * (Number(line.unitPrice) || 0) : Number(line.amount) || 0; return `<tr><td>${htmlEscape(line.description || '—')}</td><td class="num">${money(amount)}</td></tr>`; }).join('');
-  const totalRows = `<tr><td>Subtotal (VAT-inclusive)</td><td class="num">${money(subtotal)}</td></tr>${discount > 0 ? `<tr><td>Discount (${Number(inv.discountPercent || 0)}%)</td><td class="num">-${money(discount)}</td></tr>` : ''}${inv.vatType === 'VATable' ? `<tr><td>Net of VAT</td><td class="num">${money(inv.netOfVat)}</td></tr><tr><td>Output VAT (12%)</td><td class="num">${money(inv.outputTax)}</td></tr>` : ''}<tr class="grand"><td>TOTAL DUE</td><td class="num">${money(inv.amount)}</td></tr>`;
-  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Bill ${htmlEscape(inv.invoiceNo)}</title><style>body{font:12px Arial,sans-serif;color:#1f2937;margin:28px}header{border-bottom:3px double #334155;padding-bottom:14px;margin-bottom:18px;display:flex;justify-content:space-between;gap:20px}.company{font-size:18px;font-weight:bold}.doc{text-align:right}.doc h1{font-size:20px;margin:0 0 8px}.meta{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}table{width:100%;border-collapse:collapse;margin-top:20px}th,td{padding:8px;border-bottom:1px solid #d1d5db;text-align:left}th{background:#f1f5f9;text-transform:uppercase;font-size:10px}.num{text-align:right;white-space:nowrap}.totals{width:55%;margin-left:auto}.totals td{border:0}.grand{font-weight:bold;border-top:2px solid #334155}.terms{margin-top:24px;color:#64748b;font-size:10px}@media print{body{margin:12mm}}</style></head><body><header><div><div class="company">${htmlEscape(company)}</div><div>${htmlEscape(address)}</div><div>${htmlEscape(contact)}</div><div>${tpl.showSellerTin !== false ? `TIN: ${htmlEscape(profileField(profile, 'tin'))}` : ''}</div></div><div class="doc"><h1>BILL NO.: ${htmlEscape(inv.invoiceNo)}</h1><div>Date: ${htmlEscape(inv.date)} · Due: ${htmlEscape(inv.dueDate)}</div></div></header><section class="meta"><div><strong>Bill To</strong><br>${htmlEscape(inv.customerName)}<br>${tpl.showBuyerTin ? `TIN: ${htmlEscape(inv.customerTin)}<br>` : ''}${tpl.showBuyerAddress ? `${htmlEscape(inv.customerAddress)}<br>` : ''}${htmlEscape(inv.customerEmail || '')}</div><div><strong>VAT Type</strong><br>${htmlEscape(inv.vatType)}</div></section><table><thead><tr><th>Description</th><th class="num">Amount</th></tr></thead><tbody>${lineRows}</tbody></table><table class="totals"><tbody>${totalRows}</tbody></table>${tpl.termsAndConditions ? `<div class="terms"><strong>TERMS &amp; CONDITIONS</strong><br>${htmlEscape(tpl.termsAndConditions).replace(/\n/g, '<br>')}</div>` : ''}${tpl.footerNote ? `<div class="terms">${htmlEscape(tpl.footerNote)}</div>` : ''}<script>window.onload=function(){window.focus();window.print();};</script></body></html>`);
+  const layout = tpl.layoutStyle || 'modern';
+  const fontCss = tpl.fontFamily === 'times' ? 'Georgia, "Times New Roman", serif' : tpl.fontFamily === 'courier' ? '"Courier New", monospace' : 'Arial, Helvetica, sans-serif';
+  const items = inv.lineItems?.length ? inv.lineItems : [{ id: '1', description: inv.description || 'Services rendered', qty: 1, unitPrice: inv.amount, amount: inv.amount, natureBilling: 'Income' as const }];
+  const fmtAmt = (n: number) => `&#8369;${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+  let lineRows = '';
+  if (layout === 'accounting-firm') {
+    const feeItems = items.filter(i => i.natureBilling !== 'Advances');
+    const advItems = items.filter(i => i.natureBilling === 'Advances');
+    if (feeItems.length) {
+      lineRows += `<tr class="subhdr"><td colspan="2">Professional Fees (Income)</td></tr>`;
+      lineRows += feeItems.map(i => `<tr><td>${htmlEscape(i.description)}</td><td class="num">${fmtAmt(Number(i.amount ?? (i.qty * i.unitPrice)))}</td></tr>`).join('');
+    }
+    if (advItems.length) {
+      lineRows += `<tr class="subhdr"><td colspan="2">Client Advances / Reimbursements (Non-VAT)</td></tr>`;
+      lineRows += advItems.map(i => `<tr><td>${htmlEscape(i.description)}</td><td class="num">${fmtAmt(Number(i.amount ?? (i.qty * i.unitPrice)))}</td></tr>`).join('');
+    }
+  } else {
+    lineRows = items.map(i => `<tr><td>${htmlEscape(i.description)}</td><td class="num">${fmtAmt(Number(i.amount ?? (i.qty * i.unitPrice)))}</td></tr>`).join('');
+  }
+
+  const totalRows = [
+    ...(tpl.showVatBreakdown && inv.vatType === 'VATable' ? [
+      `<tr><td>Net of VAT</td><td class="num">${fmtAmt(inv.netOfVat)}</td></tr>`,
+      `<tr><td>12% Output VAT</td><td class="num">${fmtAmt(inv.outputTax)}</td></tr>`,
+    ] : []),
+    `<tr class="grand"><td>TOTAL AMOUNT DUE</td><td class="num">${fmtAmt(inv.amount)}</td></tr>`,
+  ].join('');
+
+  const headerStyle = layout === 'modern'
+    ? `background:${tpl.primaryColor};color:#fff;padding:18px 20px;border-radius:8px;`
+    : layout === 'classic'
+    ? `border-bottom:4px double ${tpl.primaryColor};padding-bottom:14px;`
+    : `border-top:4px solid ${tpl.primaryColor};border-bottom:1px solid #e2e8f0;padding:14px 0;`;
+
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${htmlEscape(tpl.documentTitle || 'INVOICE')} ${htmlEscape(inv.invoiceNo)}</title><style>
+    body{font:12px ${fontCss};color:#1f2937;margin:28px;background:#fff}
+    header{${headerStyle}margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
+    .brand{display:flex;align-items:center;gap:12px}
+    .brand img{max-height:48px;max-width:90px;object-fit:contain;${layout === 'modern' ? 'background:#fff;padding:3px;border-radius:4px;' : ''}}
+    .company{font-size:17px;font-weight:bold}
+    .doc{text-align:right}
+    .doc h1{font-size:18px;margin:0 0 6px;${layout !== 'modern' ? `color:${tpl.primaryColor};` : ''}}
+    .meta{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+    table{width:100%;border-collapse:collapse;margin-top:16px}
+    th,td{padding:8px;border-bottom:1px solid #d1d5db;text-align:left}
+    th{background:${tpl.secondaryColor};text-transform:uppercase;font-size:10px}
+    .subhdr td{background:#f8fafc;font-weight:bold;text-transform:uppercase;font-size:10px;color:#475569}
+    .num{text-align:right;white-space:nowrap;font-family:monospace}
+    .totals{width:55%;margin-left:auto;background:${tpl.secondaryColor};border-radius:6px}
+    .totals td{border:0;padding:6px 10px}
+    .grand{font-weight:bold;border-top:2px solid ${tpl.primaryColor}!important;font-size:13px}
+    .bottom{display:flex;justify-content:space-between;align-items:flex-end;gap:20px;margin-top:24px}
+    .paybox{display:flex;align-items:center;gap:12px;max-width:60%}
+    .paybox img{width:76px;height:76px;object-fit:contain;border:1px solid #cbd5e1;padding:3px;border-radius:4px}
+    .sig{text-align:center;min-width:170px}
+    .sig img{max-height:42px;object-fit:contain;display:block;margin:0 auto 4px}
+    .sig-line{border-top:1px solid #475569;padding-top:4px;font-weight:bold;font-size:11px}
+    .eopt-stamp{margin-top:18px;border:2px solid #dc2626;color:#b91c1c;text-align:center;font-weight:900;font-size:11px;letter-spacing:0.8px;padding:6px;border-radius:4px}
+    .terms{margin-top:16px;color:#64748b;font-size:10px}
+    @media print{@page{margin:0}body{margin:12mm}}
+  </style></head><body>
+    <header>
+      <div class="brand">
+        ${tpl.showLogo && tpl.logoDataUrl ? `<img src="${tpl.logoDataUrl}" alt="Logo">` : ''}
+        <div>
+          <div class="company">${htmlEscape(company)}</div>
+          ${tpl.tagline ? `<div style="font-size:11px;opacity:.85">${htmlEscape(tpl.tagline)}</div>` : ''}
+          ${tpl.showSellerAddress !== false && address ? `<div style="font-size:10px;opacity:.85">${htmlEscape(address)}</div>` : ''}
+          ${contact ? `<div style="font-size:10px;opacity:.85">${htmlEscape(contact)}</div>` : ''}
+          ${tpl.showSellerTin !== false ? `<div style="font-size:10px;opacity:.85">TIN: ${htmlEscape(profileField(profile, 'tin'))}</div>` : ''}
+        </div>
+      </div>
+      <div class="doc">
+        <h1>${htmlEscape(tpl.documentTitle || 'INVOICE')}</h1>
+        <div><strong>No.:</strong> ${htmlEscape(inv.invoiceNo)}</div>
+        <div>Date: ${htmlEscape(inv.date)} · Due: ${htmlEscape(inv.dueDate)}</div>
+      </div>
+    </header>
+    <section class="meta">
+      <div><strong>Bill To</strong><br>${htmlEscape(inv.customerName)}<br>${tpl.showBuyerTin ? `TIN: ${htmlEscape(inv.customerTin)}<br>` : ''}${tpl.showBuyerAddress ? `${htmlEscape(inv.customerAddress)}<br>` : ''}${htmlEscape(inv.customerEmail || '')}</div>
+      <div style="text-align:right"><strong>VAT Classification</strong><br>${htmlEscape(inv.vatType)}</div>
+    </section>
+    <table><thead><tr><th>Description</th><th class="num">Amount</th></tr></thead><tbody>${lineRows}</tbody></table>
+    <table class="totals"><tbody>${totalRows}</tbody></table>
+    <div class="bottom">
+      <div class="paybox">
+        ${tpl.paymentQrDataUrl ? `<img src="${tpl.paymentQrDataUrl}" alt="Payment QR">` : ''}
+        ${tpl.showPaymentInstructions && tpl.paymentInstructions ? `<div style="font-size:10px;color:#475569"><strong>Payment Instructions</strong><br>${htmlEscape(tpl.paymentInstructions).replace(/\n/g, '<br>')}</div>` : ''}
+      </div>
+      ${tpl.signatoryName || tpl.signatureDataUrl ? `<div class="sig">${tpl.signatureDataUrl ? `<img src="${tpl.signatureDataUrl}" alt="Signature">` : ''}<div class="sig-line">${htmlEscape(tpl.signatoryName || 'Authorized Signatory')}</div>${tpl.signatoryTitle ? `<div style="font-size:10px;color:#64748b">${htmlEscape(tpl.signatoryTitle)}</div>` : ''}</div>` : ''}
+    </div>
+    ${tpl.showNotValidInputTaxStamp ? `<div class="eopt-stamp">THIS DOCUMENT IS NOT VALID FOR CLAIM OF INPUT TAX</div>` : ''}
+    ${tpl.termsAndConditions ? `<div class="terms"><strong>TERMS &amp; CONDITIONS</strong><br>${htmlEscape(tpl.termsAndConditions).replace(/\n/g, '<br>')}</div>` : ''}
+    ${tpl.birFooterNote ? `<div class="terms" style="font-weight:bold;color:#334155">${htmlEscape(tpl.birFooterNote)}</div>` : ''}
+    ${tpl.footerNote ? `<div class="terms">${htmlEscape(tpl.footerNote)}</div>` : ''}
+    <script>window.onload=function(){window.focus();window.print();};</script>
+  </body></html>`);
   win.document.close();
 }
 
-/** Structured e-invoice PDF (line items, VAT breakdown, withholding, QR placeholder). */
 export function downloadEInvoicePdf(inv: EInvoice, profile: BusinessProfile | undefined, tpl: InvoiceTemplate) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();

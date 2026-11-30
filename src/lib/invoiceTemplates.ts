@@ -12,6 +12,28 @@ const now = () => new Date().toISOString();
 // visually distinct and selectable from the template dropdown.
 // ---------------------------------------------------------------------------
 export const BUILTIN_TEMPLATES: InvoiceTemplate[] = [
+  {
+    id: 'builtin-accounting-firm-gpp', name: 'Accounting Firm — Fees & Advances', docType: 'billing', builtin: true,
+    layoutStyle: 'accounting-firm',
+    primaryColor: '#1e3a8a', secondaryColor: '#eff6ff', fontFamily: 'helvetica',
+    showLogo: true, documentTitle: 'BILLING / SERVICE INVOICE',
+    termsAndConditions: 'Professional fees are subject to 12% VAT. Client advances (SSS, HDMF, PhilHealth, BIR) are reimbursable at cost with supporting receipts attached.',
+    footerNote: 'Thank you for trusting our practice.',
+    showSellerTin: true, showSellerAddress: true, showBuyerTin: true, showBuyerAddress: true,
+    showVatBreakdown: true, showPaymentInstructions: true,
+    createdAt: now(), updatedAt: now(),
+  },
+  {
+    id: 'builtin-accounting-firm-soa-eopt', name: 'Accounting Firm — SOA (EOPT Stamp)', docType: 'soa', builtin: true,
+    layoutStyle: 'accounting-firm',
+    primaryColor: '#0f172a', secondaryColor: '#f1f5f9', fontFamily: 'helvetica',
+    showLogo: true, documentTitle: 'STATEMENT OF ACCOUNT',
+    termsAndConditions: 'Please settle outstanding professional fees and client advance reimbursements within 7 days.',
+    footerNote: 'Supplementary statement of account.',
+    showSellerTin: true, showSellerAddress: true, showBuyerTin: true, showBuyerAddress: true,
+    showVatBreakdown: false, showPaymentInstructions: true, showNotValidInputTaxStamp: true,
+    createdAt: now(), updatedAt: now(),
+  },
   // ---------------- BILLING INVOICE (10) ----------------
   {
     id: 'builtin-standard-blue', name: 'Standard Blue', docType: 'billing', builtin: true,

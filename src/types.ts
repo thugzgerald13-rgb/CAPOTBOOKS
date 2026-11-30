@@ -881,6 +881,18 @@ export interface InvoiceTemplate {
   showWithholding?: boolean;
   showPaymentInstructions?: boolean;
   showQrPlaceholder?: boolean;  // reserved for BIR e-invoice QR (delivery method)
+  /** Structural PDF/Print layout style. */
+  layoutStyle?: 'modern' | 'classic' | 'minimal' | 'accounting-firm';
+  /** Optional Authorized Signatory name, title, and uploaded signature image. */
+  signatoryName?: string;
+  signatoryTitle?: string;
+  signatureDataUrl?: string;
+  /** Optional scannable Payment QR image (GCash / Maya / QRPh / Bank). */
+  paymentQrDataUrl?: string;
+  /** Prints bold "THIS DOCUMENT IS NOT VALID FOR CLAIM OF INPUT TAX" (BIR RR 7-2024 supplementary stamp). */
+  showNotValidInputTaxStamp?: boolean;
+  /** Optional BIR ATP / PTU / Serial range footer line for registered invoices. */
+  birFooterNote?: string;
   createdAt: string;
   updatedAt: string;
 }

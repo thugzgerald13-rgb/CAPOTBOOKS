@@ -1,7 +1,10 @@
-// TemplateEditor.tsx — modal to create / edit a custom invoice template.
-import { useEffect, useState } from 'react';
+// TemplateEditor.tsx — QBO/Zoho-grade split-screen modal to create & customize
+// Billing, E-Invoice, and SOA templates with LIVE real-time visual preview,
+// 4 structural layouts, E-Signature, Payment QR (GCash/Maya/QRPh), and BIR EOPT
+// supplementary stamp support.
+import React, { useEffect, useState } from 'react';
 import { Modal, Field, Input, Select, Textarea, Button } from './ui';
-import { Trash2, Upload } from 'lucide-react';
+import { Trash2, Upload, Eye, QrCode, PenTool } from 'lucide-react';
 import type { InvoiceTemplate, TemplateDocType } from '../types';
 import { blankTemplate } from '../lib/invoiceTemplates';
 
@@ -15,7 +18,13 @@ interface Props {
   onDelete?: (id: string) => void;
 }
 
-export function TemplateEditor({ open, onClose, clientId, docType, editing, onSave, onDelete }: Props) {
+const FONT_CSS: Record<string, string> = {
+  helvetica: 'Arial, Helvetica, sans-serif',
+  times: 'Georgia, "Times New Roman", serif',
+  courier: '"Courier New", monospace',
+};
+
+export function TemplateEditor({ open, onClose, docType, editing, onSave, onDelete }: Props) {
   const [tpl, setTpl] = useState<InvoiceTemplate>(() => editing || blankTemplate(docType, 'My Template'));
 
   useEffect(() => {
@@ -25,90 +34,369 @@ export function TemplateEditor({ open, onClose, clientId, docType, editing, onSa
   if (!open) return null;
   const set = (patch: Partial<InvoiceTemplate>) => setTpl(t => ({ ...t, ...patch }));
   const isBuiltin = !!tpl.builtin;
+  const layout = tpl.layoutStyle || 'modern';
 
-  const handleLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const readImageFile = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    onLoaded: (dataUrl: string) => void
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => set({ logoDataUrl: String(reader.result), showLogo: true });
+    reader.onload = () => onLoaded(String(reader.result));
     reader.readAsDataURL(file);
   };
 
+  const fontStack = FONT_CSS[tpl.fontFamily || 'helvetica'] || FONT_CSS.helvetica;
+  const isAccountingFirmLayout = layout === 'accounting-firm';
+
   return (
-    <Modal open={open} onClose={onClose} title={isBuiltin ? `Duplicate & customize: ${tpl.name}` : (editing ? 'Edit Template' : 'New Template')} size="lg">
-      <div className="space-y-4 max-h-[70vh] overflow-y-auto pr-1">
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Template name">
-            <Input value={tpl.name} onChange={e => set({ name: e.target.value })} disabled={isBuiltin} />
-          </Field>
-          <Field label="Document type">
-            <Select value={tpl.docType} onChange={e => set({ docType: e.target.value as TemplateDocType })} disabled={isBuiltin}>
-              <option value="billing">Billing Invoice</option>
-              <option value="e-invoice">E-Invoice (BIR EIS)</option>
-              <option value="soa">Statement of Account</option>
-            </Select>
-          </Field>
-        </div>
-        <Field label="Document title (printed on header, e.g. INVOICE / ELECTRONIC INVOICE / STATEMENT OF ACCOUNT)">
-          <Input value={tpl.documentTitle} onChange={e => set({ documentTitle: e.target.value.toUpperCase() })} />
-        </Field>
-        <div className="grid grid-cols-3 gap-3">
-          <Field label="Primary color (header)">
-            <Input type="color" value={tpl.primaryColor} onChange={e => set({ primaryColor: e.target.value })} className="h-10 p-1" />
-          </Field>
-          <Field label="Secondary color (totals band)">
-            <Input type="color" value={tpl.secondaryColor} onChange={e => set({ secondaryColor: e.target.value })} className="h-10 p-1" />
-          </Field>
-          <Field label="Font">
-            <Select value={tpl.fontFamily} onChange={e => set({ fontFamily: e.target.value as any })}>
-              <option value="helvetica">Helvetica (sans)</option>
-              <option value="times">Times (serif)</option>
-              <option value="courier">Courier (mono)</option>
-            </Select>
-          </Field>
-        </div>
-        <Field label="Logo (optional — JPG/PNG, stored locally)">
-          <div className="flex items-center gap-3">
-            <label className="cursor-pointer text-xs font-bold border border-slate-300 dark:border-slate-600 rounded-lg px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2">
-              <Upload className="w-4 h-4" /> Upload logo
-              <input type="file" accept="image/*" className="hidden" onChange={handleLogo} />
-            </label>
-            {tpl.logoDataUrl && (
-              <>
-                <img src={tpl.logoDataUrl} alt="logo" className="h-10 object-contain rounded border border-slate-200" />
-                <button onClick={() => set({ logoDataUrl: undefined, showLogo: false })} className="text-rose-500 text-xs font-bold flex items-center gap-1"><Trash2 className="w-3.5 h-3.5" /> Remove</button>
-              </>
-            )}
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={isBuiltin ? `Duplicate & customize: ${tpl.name}` : (editing ? 'Edit Template' : 'New Template')}
+      size="xl"
+    >
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 max-h-[74vh] overflow-y-auto pr-1">
+        {/* ============================================================= */}
+        {/* LEFT COLUMN: EDITOR CONTROLS (7 cols)                         */}
+        {/* ============================================================= */}
+        <div className="lg:col-span-7 space-y-4">
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Template name">
+              <Input value={tpl.name} onChange={e => set({ name: e.target.value })} disabled={isBuiltin} />
+            </Field>
+            <Field label="Document type">
+              <Select value={tpl.docType} onChange={e => set({ docType: e.target.value as TemplateDocType })} disabled={isBuiltin}>
+                <option value="billing">Billing / Service Invoice</option>
+                <option value="e-invoice">E-Invoice (BIR EIS)</option>
+                <option value="soa">Statement of Account (SOA)</option>
+              </Select>
+            </Field>
           </div>
-        </Field>
-        <Field label="Company name override (leave blank to use Business Profile)">
-          <Input value={tpl.companyNameOverride || ''} onChange={e => set({ companyNameOverride: e.target.value })} placeholder="Defaults to your trade name" />
-        </Field>
-        <Field label="Tagline (under company name)">
-          <Input value={tpl.tagline || ''} onChange={e => set({ tagline: e.target.value })} />
-        </Field>
-        <Field label="Terms & conditions (printed at bottom)">
-          <Textarea rows={2} value={tpl.termsAndConditions} onChange={e => set({ termsAndConditions: e.target.value })} />
-        </Field>
-        <Field label="Payment instructions (overrides Business Profile GCash/Maya/bank)">
-          <Textarea rows={2} value={tpl.paymentInstructions || ''} onChange={e => set({ paymentInstructions: e.target.value })} placeholder="Leave blank to use Business Profile" />
-        </Field>
-        <Field label="Footer note">
-          <Input value={tpl.footerNote || ''} onChange={e => set({ footerNote: e.target.value })} />
-        </Field>
-        <div className="grid grid-cols-3 gap-2 text-xs">
-          {([
-            ['showSellerTin', 'Seller TIN'], ['showSellerAddress', 'Seller address'], ['showBuyerTin', 'Buyer TIN'],
-            ['showBuyerAddress', 'Buyer address'], ['showVatBreakdown', 'VAT breakdown'], ['showWithholding', 'Withholding tax'],
-            ['showPaymentInstructions', 'Payment instructions'], ['showQrPlaceholder', 'QR placeholder (e-invoice)'], ['showLogo', 'Show logo'],
-          ] as const).map(([key, label]) => (
-            <label key={key} className="flex items-center gap-2 cursor-pointer p-2 rounded border border-slate-200 dark:border-slate-700">
-              <input type="checkbox" checked={!!(tpl as any)[key]} onChange={e => set({ [key]: e.target.checked } as any)} className="w-4 h-4" />
-              <span className="font-semibold text-slate-600 dark:text-slate-300">{label}</span>
-            </label>
-          ))}
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Structural Layout">
+              <Select
+                value={layout}
+                onChange={e => set({ layoutStyle: e.target.value as InvoiceTemplate['layoutStyle'] })}
+              >
+                <option value="modern">Modern Band (Full Color Header)</option>
+                <option value="classic">Classic Boxed (Double-Rule Header)</option>
+                <option value="minimal">Minimalist Executive (Clean Top Accent)</option>
+                <option value="accounting-firm">Accounting Firm (Grouped Fees + Advances)</option>
+              </Select>
+            </Field>
+            <Field label="Document title (printed on header)">
+              <Input value={tpl.documentTitle} onChange={e => set({ documentTitle: e.target.value.toUpperCase() })} />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <Field label="Primary color">
+              <Input type="color" value={tpl.primaryColor} onChange={e => set({ primaryColor: e.target.value })} className="h-10 p-1" />
+            </Field>
+            <Field label="Secondary color">
+              <Input type="color" value={tpl.secondaryColor} onChange={e => set({ secondaryColor: e.target.value })} className="h-10 p-1" />
+            </Field>
+            <Field label="Font">
+              <Select value={tpl.fontFamily} onChange={e => set({ fontFamily: e.target.value as any })}>
+                <option value="helvetica">Helvetica (sans)</option>
+                <option value="times">Times (serif)</option>
+                <option value="courier">Courier (mono)</option>
+              </Select>
+            </Field>
+          </div>
+
+          {/* Media Uploads: Logo, Payment QR, E-Signature */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Field label="Company Logo">
+              <div className="flex items-center gap-2">
+                <label className="cursor-pointer text-[11px] font-bold border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5" /> Logo
+                  <input type="file" accept="image/*" className="hidden" onChange={e => readImageFile(e, url => set({ logoDataUrl: url, showLogo: true }))} />
+                </label>
+                {tpl.logoDataUrl && (
+                  <button type="button" onClick={() => set({ logoDataUrl: undefined, showLogo: false })} className="text-rose-500 p-1" title="Remove logo">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </Field>
+
+            <Field label="Payment QR (GCash/Maya)">
+              <div className="flex items-center gap-2">
+                <label className="cursor-pointer text-[11px] font-bold border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5">
+                  <QrCode className="w-3.5 h-3.5" /> Upload QR
+                  <input type="file" accept="image/*" className="hidden" onChange={e => readImageFile(e, url => set({ paymentQrDataUrl: url }))} />
+                </label>
+                {tpl.paymentQrDataUrl && (
+                  <button type="button" onClick={() => set({ paymentQrDataUrl: undefined })} className="text-rose-500 p-1" title="Remove payment QR">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </Field>
+
+            <Field label="E-Signature Image">
+              <div className="flex items-center gap-2">
+                <label className="cursor-pointer text-[11px] font-bold border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5">
+                  <PenTool className="w-3.5 h-3.5" /> Signature
+                  <input type="file" accept="image/*" className="hidden" onChange={e => readImageFile(e, url => set({ signatureDataUrl: url }))} />
+                </label>
+                {tpl.signatureDataUrl && (
+                  <button type="button" onClick={() => set({ signatureDataUrl: undefined })} className="text-rose-500 p-1" title="Remove signature">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Authorized Signatory Name">
+              <Input value={tpl.signatoryName || ''} onChange={e => set({ signatoryName: e.target.value })} placeholder="e.g., Juan Dela Cruz, CPA" />
+            </Field>
+            <Field label="Signatory Title / Role">
+              <Input value={tpl.signatoryTitle || ''} onChange={e => set({ signatoryTitle: e.target.value })} placeholder="e.g., Managing Partner" />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Company name override">
+              <Input value={tpl.companyNameOverride || ''} onChange={e => set({ companyNameOverride: e.target.value })} placeholder="Defaults to Business Profile" />
+            </Field>
+            <Field label="Tagline (under company name)">
+              <Input value={tpl.tagline || ''} onChange={e => set({ tagline: e.target.value })} placeholder="e.g., Certified Public Accountants" />
+            </Field>
+          </div>
+
+          <Field label="Payment instructions (GCash / Maya / Bank details)">
+            <Textarea rows={2} value={tpl.paymentInstructions || ''} onChange={e => set({ paymentInstructions: e.target.value })} placeholder="Leave blank to use Business Profile" />
+          </Field>
+
+          <Field label="Terms & conditions">
+            <Textarea rows={2} value={tpl.termsAndConditions} onChange={e => set({ termsAndConditions: e.target.value })} />
+          </Field>
+
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="BIR ATP / PTU / Serial Footer (optional)">
+              <Input value={tpl.birFooterNote || ''} onChange={e => set({ birFooterNote: e.target.value })} placeholder="e.g., ATP No. 000-0000 · Series 0001–1000" />
+            </Field>
+            <Field label="General Footer Note">
+              <Input value={tpl.footerNote || ''} onChange={e => set({ footerNote: e.target.value })} />
+            </Field>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+            {([
+              ['showSellerTin', 'Seller TIN'],
+              ['showSellerAddress', 'Seller address'],
+              ['showBuyerTin', 'Buyer TIN'],
+              ['showBuyerAddress', 'Buyer address'],
+              ['showVatBreakdown', 'VAT breakdown'],
+              ['showPaymentInstructions', 'Payment details'],
+              ['showLogo', 'Show logo'],
+              ['showQrPlaceholder', 'BIR EIS QR box'],
+              ['showNotValidInputTaxStamp', 'EOPT "Not Valid for Input Tax" Stamp'],
+            ] as const).map(([key, label]) => (
+              <label key={key} className="flex items-center gap-2 cursor-pointer p-2 rounded border border-slate-200 dark:border-slate-700">
+                <input
+                  type="checkbox"
+                  checked={!!(tpl as any)[key]}
+                  onChange={e => set({ [key]: e.target.checked } as any)}
+                  className="w-3.5 h-3.5 shrink-0"
+                />
+                <span className="font-semibold text-[11px] text-slate-600 dark:text-slate-300 leading-tight">{label}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+
+        {/* ============================================================= */}
+        {/* RIGHT COLUMN: LIVE REAL-TIME VISUAL PREVIEW (5 cols)          */}
+        {/* ============================================================= */}
+        <div className="lg:col-span-5 flex flex-col">
+          <div className="flex items-center justify-between mb-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-slate-500">
+              <Eye className="w-3.5 h-3.5 text-blue-500" /> Live Preview
+            </span>
+            <span className="text-[10px] font-semibold text-slate-400 uppercase">{layout} layout</span>
+          </div>
+
+          <div
+            style={{ fontFamily: fontStack }}
+            className="bg-white text-slate-900 rounded-xl border border-slate-300 shadow-md overflow-hidden text-[10px] leading-snug flex-1 flex flex-col justify-between"
+          >
+            <div>
+              {/* Preview Header adapts to layoutStyle */}
+              {layout === 'modern' && (
+                <div style={{ backgroundColor: tpl.primaryColor }} className="p-4 text-white flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    {tpl.showLogo && tpl.logoDataUrl && (
+                      <img src={tpl.logoDataUrl} alt="Logo" className="h-8 w-8 object-contain bg-white rounded p-0.5" />
+                    )}
+                    <div>
+                      <div className="font-bold text-xs">{tpl.companyNameOverride || 'YOUR ACCOUNTING FIRM'}</div>
+                      {tpl.tagline && <div className="text-[9px] opacity-85">{tpl.tagline}</div>}
+                      {tpl.showSellerTin !== false && <div className="text-[8px] opacity-80">TIN: 123-456-789-000 (VAT)</div>}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="font-black text-xs tracking-wide">{tpl.documentTitle || 'INVOICE'}</div>
+                    <div className="text-[9px] opacity-85">#SI-0001</div>
+                  </div>
+                </div>
+              )}
+
+              {layout === 'classic' && (
+                <div style={{ borderBottomColor: tpl.primaryColor }} className="p-4 border-b-4 border-double flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {tpl.showLogo && tpl.logoDataUrl && <img src={tpl.logoDataUrl} alt="Logo" className="h-8 object-contain" />}
+                    <div>
+                      <div style={{ color: tpl.primaryColor }} className="font-black text-xs uppercase">{tpl.companyNameOverride || 'YOUR ACCOUNTING FIRM'}</div>
+                      {tpl.tagline && <div className="text-[9px] text-slate-500">{tpl.tagline}</div>}
+                      {tpl.showSellerTin !== false && <div className="text-[8px] text-slate-500">TIN: 123-456-789-000</div>}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div style={{ color: tpl.primaryColor }} className="font-black text-xs">{tpl.documentTitle || 'INVOICE'}</div>
+                    <div className="text-[9px] text-slate-500">#SI-0001</div>
+                  </div>
+                </div>
+              )}
+
+              {(layout === 'minimal' || layout === 'accounting-firm') && (
+                <div style={{ borderTopColor: tpl.primaryColor }} className="p-4 border-t-4 flex items-start justify-between gap-2 border-b border-slate-200">
+                  <div className="flex items-center gap-2">
+                    {tpl.showLogo && tpl.logoDataUrl && <img src={tpl.logoDataUrl} alt="Logo" className="h-8 object-contain" />}
+                    <div>
+                      <div className="font-black text-xs text-slate-900">{tpl.companyNameOverride || 'YOUR ACCOUNTING FIRM'}</div>
+                      {tpl.tagline && <div className="text-[9px] text-slate-500">{tpl.tagline}</div>}
+                      {tpl.showSellerTin !== false && <div className="text-[8px] text-slate-500">TIN: 123-456-789-000</div>}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div style={{ color: tpl.primaryColor }} className="font-black text-xs tracking-wider">{tpl.documentTitle || 'BILLING INVOICE'}</div>
+                    <div className="text-[9px] text-slate-500">#SI-0001 · Due Dec 15</div>
+                  </div>
+                </div>
+              )}
+
+              {/* Body */}
+              <div className="p-4 space-y-3">
+                <div className="flex justify-between gap-2 text-[9px]">
+                  <div>
+                    <div className="font-bold uppercase text-slate-400">Bill To</div>
+                    <div className="font-bold text-slate-800">Sample Client Corp.</div>
+                    {tpl.showBuyerTin && <div className="text-slate-500">TIN: 234-567-890-000</div>}
+                    {tpl.showBuyerAddress && <div className="text-slate-500">Makati City, Metro Manila</div>}
+                  </div>
+                  <div className="text-right text-slate-500">
+                    <div>Date: 2026-11-29</div>
+                    <div>Terms: Net 15</div>
+                  </div>
+                </div>
+
+                {/* Sample Line Items */}
+                <table className="w-full border-collapse text-[9px]">
+                  <thead>
+                    <tr style={{ backgroundColor: tpl.secondaryColor }} className="border-y border-slate-200 font-bold text-slate-700">
+                      <th className="py-1 px-1.5 text-left">Description</th>
+                      <th className="py-1 px-1.5 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {isAccountingFirmLayout ? (
+                      <>
+                        <tr className="bg-slate-50 font-bold text-[8px] uppercase text-slate-500">
+                          <td colSpan={2} className="py-1 px-1.5">Professional Fees (VATable)</td>
+                        </tr>
+                        <tr className="border-b border-slate-100">
+                          <td className="py-1 px-1.5">Monthly Retainer &amp; Tax Compliance</td>
+                          <td className="py-1 px-1.5 text-right font-mono">11,200.00</td>
+                        </tr>
+                        <tr className="bg-slate-50 font-bold text-[8px] uppercase text-slate-500">
+                          <td colSpan={2} className="py-1 px-1.5">Client Advances / Reimbursements (Non-VAT)</td>
+                        </tr>
+                        <tr className="border-b border-slate-100">
+                          <td className="py-1 px-1.5">SSS / HDMF / PhilHealth &amp; BIR Remittance</td>
+                          <td className="py-1 px-1.5 text-right font-mono">15,000.00</td>
+                        </tr>
+                      </>
+                    ) : (
+                      <>
+                        <tr className="border-b border-slate-100">
+                          <td className="py-1.5 px-1.5">Professional Services / Retainer</td>
+                          <td className="py-1.5 px-1.5 text-right font-mono">11,200.00</td>
+                        </tr>
+                        <tr className="border-b border-slate-100">
+                          <td className="py-1.5 px-1.5">Reimbursable Client Advances</td>
+                          <td className="py-1.5 px-1.5 text-right font-mono">15,000.00</td>
+                        </tr>
+                      </>
+                    )}
+                  </tbody>
+                </table>
+
+                {/* Totals */}
+                <div style={{ backgroundColor: tpl.secondaryColor }} className="ml-auto w-3/5 rounded-lg p-2 space-y-0.5 text-[9px]">
+                  {tpl.showVatBreakdown && (
+                    <>
+                      <div className="flex justify-between text-slate-600"><span>Net of VAT (Fees)</span><span className="font-mono">10,000.00</span></div>
+                      <div className="flex justify-between text-slate-600"><span>12% Output VAT</span><span className="font-mono">1,200.00</span></div>
+                      <div className="flex justify-between text-slate-600"><span>Client Advances</span><span className="font-mono">15,000.00</span></div>
+                    </>
+                  )}
+                  <div style={{ color: tpl.primaryColor }} className="flex justify-between font-black text-[10px] border-t border-slate-300 pt-1">
+                    <span>TOTAL DUE</span>
+                    <span className="font-mono">₱26,200.00</span>
+                  </div>
+                </div>
+
+                {/* Payment Instructions + QR + Signatory */}
+                <div className="flex items-end justify-between gap-2 pt-2 border-t border-slate-100">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {tpl.paymentQrDataUrl && (
+                      <img src={tpl.paymentQrDataUrl} alt="Payment QR" className="w-11 h-11 object-contain border border-slate-200 rounded p-0.5 shrink-0" />
+                    )}
+                    {tpl.showPaymentInstructions && (
+                      <div className="text-[8px] text-slate-500 whitespace-pre-line truncate">
+                        {tpl.paymentInstructions || 'GCash / Bank Transfer details from Business Profile'}
+                      </div>
+                    )}
+                  </div>
+                  {(tpl.signatoryName || tpl.signatureDataUrl) && (
+                    <div className="text-center shrink-0">
+                      {tpl.signatureDataUrl && (
+                        <img src={tpl.signatureDataUrl} alt="Signature" className="h-7 mx-auto object-contain mb-0.5" />
+                      )}
+                      <div className="border-t border-slate-400 pt-0.5 font-bold text-[8.5px] text-slate-800 px-2">
+                        {tpl.signatoryName || 'Authorized Signatory'}
+                      </div>
+                      {tpl.signatoryTitle && <div className="text-[7.5px] text-slate-500">{tpl.signatoryTitle}</div>}
+                    </div>
+                  )}
+                </div>
+
+                {/* EOPT Supplementary Stamp */}
+                {tpl.showNotValidInputTaxStamp && (
+                  <div className="text-center border-2 border-rose-600 text-rose-700 font-black text-[8.5px] uppercase tracking-wider py-1 px-2 rounded">
+                    THIS DOCUMENT IS NOT VALID FOR CLAIM OF INPUT TAX
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Preview Footer */}
+            <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 text-[8px] text-slate-400 space-y-0.5">
+              {tpl.birFooterNote && <div className="font-semibold text-slate-500">{tpl.birFooterNote}</div>}
+              {tpl.footerNote && <div>{tpl.footerNote}</div>}
+            </div>
+          </div>
         </div>
       </div>
+
       <div className="flex justify-between items-center mt-5 pt-4 border-t border-slate-200 dark:border-slate-700">
         <div>
           {editing && !isBuiltin && onDelete && (
