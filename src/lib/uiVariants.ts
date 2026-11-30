@@ -294,6 +294,7 @@ export const ACCOUNTING_FIRM_SUITE_PRESET: Readonly<Record<string, string>> = {
   'page.clients': 'accounting-firm-clients',
   'page.books': 'accounting-firm-close-workspace',
   'page.files': 'accounting-firm-pbc-hub',
+  'page.team': 'accounting-firm-team-workload',
   'action.header.quick-add.sales': 'accounting-firm-hide-quick-add-sales',
 };
 

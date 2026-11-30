@@ -130,6 +130,13 @@ registerComponentVariant('page.files', {
   load: () => import('./pages/AccountingFirmPbcHub'),
 });
 
+registerComponentVariant('page.team', {
+  id: 'accounting-firm-team-workload',
+  label: 'Accounting Firm — Staff Workload & Client Assignments',
+  description: 'Team variant: CPA firm staff capacity roster, retainer portfolio load, and inline Preparer/Reviewer assignment.',
+  load: () => import('./pages/AccountingFirmTeamWorkload'),
+});
+
 // registerComponentVariant('page.sales', {
 //   id: 'acme-sales',                       // stored in the database — never rename once assigned
 //   label: 'Acme — Sales (with approval column)',

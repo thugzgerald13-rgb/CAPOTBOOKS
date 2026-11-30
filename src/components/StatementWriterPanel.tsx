@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileSpreadsheet,
   Plus,
@@ -29,6 +29,7 @@ import {
   evaluateStatementTemplate,
   loadSavedStatementTemplates,
   saveStatementTemplates,
+  syncStatementTemplatesFromCloud,
   type StatementRowDef,
   type StatementTemplate,
 } from '../lib/statementWriter';
@@ -55,6 +56,30 @@ export function StatementWriterPanel({ client, onDrilldown }: StatementWriterPan
   }));
   const [editMode, setEditMode] = useState(false);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
+
+  // Sync memorized custom templates from Supabase across devices on mount
+  useEffect(() => {
+    let cancelled = false;
+    void syncStatementTemplatesFromCloud().then(cloudTemplates => {
+      if (cancelled || !cloudTemplates) return;
+      setSavedTemplates(cloudTemplates);
+      setActiveTemplate(prev => {
+        const updated = cloudTemplates.find(t => t.id === prev.id);
+        if (!updated) return prev;
+        return {
+          ...updated,
+          rows: updated.rows.map(r => ({
+            ...r,
+            accountIds: r.accountIds ? [...r.accountIds] : undefined,
+            formulaTerms: r.formulaTerms ? r.formulaTerms.map(t => ({ ...t })) : undefined,
+          })),
+        };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Period & display controls
   const [year, setYear] = useState<number>(currentYr);

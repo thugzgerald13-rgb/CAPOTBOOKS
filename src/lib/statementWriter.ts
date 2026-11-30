@@ -10,6 +10,7 @@ import {
   getCoaAccounts,
   type RangeAccountBalance,
 } from './accountingBalances';
+import { supabase, isSupabaseConfigured } from './supabase';
 
 export type StatementType = 'income_statement' | 'balance_sheet';
 export type StatementRowKind = 'section_header' | 'account_group' | 'subtotal' | 'ratio';
@@ -97,6 +98,74 @@ export function saveStatementTemplates(templates: StatementTemplate[]): void {
     localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(templates));
   } catch {
     // ignore storage quota errors
+  }
+
+  if (!isSupabaseConfigured) return;
+  void (async () => {
+    try {
+      const { data: authData } = await supabase.auth.getUser();
+      const userId = authData?.user?.id;
+      if (!userId) return;
+      await supabase
+        .from('firm_statement_templates')
+        .upsert(
+          {
+            user_id: userId,
+            templates_json: templates,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'user_id' }
+        );
+    } catch {
+      // silent fallback when table is not migrated or user is offline
+    }
+  })();
+}
+
+/**
+ * Fetches memorized PFRS / custom statement templates from `public.firm_statement_templates`
+ * for the signed-in user (or first accessible row under RLS), syncs `localStorage`,
+ * and returns the cloud template list (`null` if unavailable).
+ */
+export async function syncStatementTemplatesFromCloud(): Promise<StatementTemplate[] | null> {
+  if (!isSupabaseConfigured) return null;
+  try {
+    const { data: authData } = await supabase.auth.getUser();
+    const userId = authData?.user?.id;
+
+    let row: any = null;
+    if (userId) {
+      const { data, error } = await supabase
+        .from('firm_statement_templates')
+        .select('user_id, templates_json, updated_at')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (error) return null;
+      row = data;
+    }
+
+    if (!row) {
+      const { data, error } = await supabase
+        .from('firm_statement_templates')
+        .select('user_id, templates_json, updated_at')
+        .order('updated_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error) return null;
+      row = data;
+    }
+
+    if (!row || !Array.isArray(row.templates_json)) return null;
+
+    const list = row.templates_json as StatementTemplate[];
+    try {
+      localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(list));
+    } catch {
+      // ignore storage quota errors
+    }
+    return list;
+  } catch {
+    return null;
   }
 }
 

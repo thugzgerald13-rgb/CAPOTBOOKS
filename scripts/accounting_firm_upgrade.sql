@@ -179,3 +179,99 @@ create policy "pbc_requests_access"
   with check (public.can_access_firm_client_data(client_id));
 
 commit;
+
+-- ============================================================================
+-- PHASE 2 ADDITIONS: Cloud Bank Reconciliation & Shared PFRS Statement Templates
+-- ============================================================================
+
+begin;
+
+-- 6. Cloud-Synced Bank Reconciliation Cleared Items & Auto-Match Rules
+create table if not exists public.bank_reconciliation_states (
+  client_id text not null references public.clients(id) on delete cascade,
+  account_id text not null,
+  cleared_ids jsonb not null default '{}'::jsonb,
+  rules_json jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now(),
+  primary key (client_id, account_id)
+);
+
+alter table public.bank_reconciliation_states enable row level security;
+
+drop policy if exists "bank_reconciliation_states_access" on public.bank_reconciliation_states;
+create policy "bank_reconciliation_states_access"
+  on public.bank_reconciliation_states
+  for all
+  to authenticated
+  using (public.can_access_firm_client_data(client_id))
+  with check (public.can_access_firm_client_data(client_id));
+
+-- 7. Cloud-Synced Bank Reconciliation Completed Snapshots / History
+create table if not exists public.bank_reconciliation_history (
+  id text primary key,
+  client_id text not null references public.clients(id) on delete cascade,
+  account_id text not null,
+  account_name text not null default '',
+  statement_end_date text not null,
+  statement_ending_balance numeric(18, 2) not null default 0,
+  cleared_book_balance numeric(18, 2) not null default 0,
+  cleared_count integer not null default 0,
+  uncleared_count integer not null default 0,
+  difference numeric(18, 2) not null default 0,
+  reconciled_at text not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_bank_reconciliation_history_client
+  on public.bank_reconciliation_history (client_id, statement_end_date desc);
+
+alter table public.bank_reconciliation_history enable row level security;
+
+drop policy if exists "bank_reconciliation_history_access" on public.bank_reconciliation_history;
+create policy "bank_reconciliation_history_access"
+  on public.bank_reconciliation_history
+  for all
+  to authenticated
+  using (public.can_access_firm_client_data(client_id))
+  with check (public.can_access_firm_client_data(client_id));
+
+-- 8. Cloud-Synced Memorized PFRS Statement Writer Templates (per Firm / Account Owner)
+create table if not exists public.firm_statement_templates (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  templates_json jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.firm_statement_templates enable row level security;
+
+drop policy if exists "firm_statement_templates_own" on public.firm_statement_templates;
+create policy "firm_statement_templates_own"
+  on public.firm_statement_templates
+  for all
+  to authenticated
+  using (
+    user_id = auth.uid()
+    or (
+      to_regclass('public.account_team_links') is not null
+      and exists (
+        select 1 from public.account_team_links l
+        where l.owner_user_id = firm_statement_templates.user_id
+          and l.member_user_id = auth.uid()
+          and l.status = 'active'
+      )
+    )
+  )
+  with check (
+    user_id = auth.uid()
+    or (
+      to_regclass('public.account_team_links') is not null
+      and exists (
+        select 1 from public.account_team_links l
+        where l.owner_user_id = firm_statement_templates.user_id
+          and l.member_user_id = auth.uid()
+          and l.status = 'active'
+      )
+    )
+  );
+
+commit;

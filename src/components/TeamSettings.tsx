@@ -489,6 +489,84 @@ function AccessEditor({
 
 type InviteType = 'staff' | 'email';
 type Secret = { email: string; password: string | null; existingUser: boolean; invitationPending?: boolean; managedStaff?: boolean };
+type ProfileOption = { id: string; name: string; isFirmBooks?: boolean };
+
+interface PendingInviteClientGrant {
+  email: string;
+  selectedClientIds: string[];
+  allKnownClientIds: string[];
+  basePermissions: Record<string, boolean>;
+  uiPermissions: Record<string, boolean>;
+  createdAt: string;
+}
+
+const PENDING_INVITE_CLIENTS_LS_KEY = 'capot.team.pendingInviteClientGrants.v1';
+
+function readPendingInviteClientGrants(): Record<string, PendingInviteClientGrant> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PENDING_INVITE_CLIENTS_LS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, PendingInviteClientGrant>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePendingInviteClientGrants(map: Record<string, PendingInviteClientGrant>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PENDING_INVITE_CLIENTS_LS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function savePendingInviteClientGrant(grant: PendingInviteClientGrant): void {
+  const key = grant.email.trim().toLowerCase();
+  if (!key) return;
+  const all = readPendingInviteClientGrants();
+  all[key] = { ...grant, email: key };
+  writePendingInviteClientGrants(all);
+}
+
+function removePendingInviteClientGrant(email: string): void {
+  const key = email.trim().toLowerCase();
+  if (!key) return;
+  const all = readPendingInviteClientGrants();
+  if (!(key in all)) return;
+  delete all[key];
+  writePendingInviteClientGrants(all);
+}
+
+async function applyPendingInviteGrantToMember(
+  userId: string,
+  email: string,
+  currentProfileIds: string[]
+): Promise<boolean> {
+  const key = email.trim().toLowerCase();
+  const all = readPendingInviteClientGrants();
+  const grant = all[key];
+  if (!grant) return false;
+
+  const selectedSet = new Set(grant.selectedClientIds);
+  const allIds = Array.from(new Set([...grant.allKnownClientIds, ...currentProfileIds]));
+
+  for (const cid of grant.selectedClientIds) {
+    await setSubuserClientPermissions(userId, cid, grant.basePermissions);
+    await setSubuserClientUiPermissions(userId, cid, grant.uiPermissions);
+  }
+  for (const cid of allIds) {
+    if (!selectedSet.has(cid)) {
+      await setSubuserClientPermissions(userId, cid, {});
+      await setSubuserClientUiPermissions(userId, cid, {});
+    }
+  }
+
+  removePendingInviteClientGrant(key);
+  return true;
+}
 
 function AddMemberModal({
   isBusinessOwner,
@@ -499,7 +577,7 @@ function AddMemberModal({
   refreshTeamMembers,
 }: {
   isBusinessOwner: boolean;
-  profiles: { id: string; name: string }[];
+  profiles: ProfileOption[];
   onClose: () => void;
   onCreated: (secret: Secret) => void;
   onNotEnabled: () => void;
@@ -516,7 +594,7 @@ function AddMemberModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  const steps: string[] = type === 'staff' ? ['Type', 'Details', 'Clients', 'Access'] : ['Type', 'Details', 'Access'];
+  const steps: string[] = ['Type', 'Details', 'Clients', 'Access'];
   const stepName = steps[step];
   const allowed = type === 'staff' ? STAFF_ALLOWED : INVITE_ALLOWED;
 
@@ -525,6 +603,11 @@ function AddMemberModal({
     setError('');
     // Sensible starting point — the owner can change anything afterwards.
     setAccess(presetAccess('entry', next === 'staff' ? STAFF_ALLOWED : INVITE_ALLOWED));
+    if (next === 'email') {
+      // Default to all clients selected for convenience; owner can uncheck any
+      // client (or Firm Books) they should not access.
+      setClientIds(profiles.map((c) => c.id));
+    }
     setStep(1);
   };
 
@@ -539,8 +622,10 @@ function AddMemberModal({
         return 'Enter a valid email address.';
       }
     }
-    if (stepName === 'Clients' && clientIds.length === 0) {
-      return 'Select at least one Client Profile this staff login may open.';
+    if (stepName === 'Clients' && profiles.length > 0 && clientIds.length === 0) {
+      return type === 'staff'
+        ? 'Select at least one Client Profile this staff login may open.'
+        : 'Select at least one Client Profile this team member may access.';
     }
     if (stepName === 'Access' && selectedBase(access, allowed).length === 0) {
       return 'Turn on at least one function, or pick a template.';
@@ -562,11 +647,11 @@ function AddMemberModal({
     setBusy(true);
     try {
       const baseSelected = selectedBase(access, allowed);
+      const basePermissions = Object.fromEntries(baseSelected.map((p) => [p, true]));
+      const uiPermissions = Object.fromEntries(AVAILABLE_GRANULAR_PERMISSION_KEYS.map((key) => [key, Boolean(access[key])]));
       if (type === 'staff') {
         const login = staffLogin.trim().toLowerCase();
         const result = await inviteSubuser(login, displayName, 'staff', { loginName: login, password: staffPassword });
-        const basePermissions = Object.fromEntries(baseSelected.map((p) => [p, true]));
-        const uiPermissions = Object.fromEntries(AVAILABLE_GRANULAR_PERMISSION_KEYS.map((key) => [key, Boolean(access[key])]));
         await refreshTeamMembers();
         const after = await listMySubusers().catch(() => []);
         const created = after.find((m) => m.memberKind === 'managed' && m.email === login);
@@ -582,10 +667,38 @@ function AddMemberModal({
         // Business-owner invitations create a professional client relationship
         // server-side, which requires at least bookkeeper level.
         const effectiveRole: MemberRole = isBusinessOwner && role === 'viewer' ? 'bookkeeper' : role;
+        const allSelected = profiles.length === 0 || profiles.every((p) => clientIds.includes(p.id));
+        const normalizedEmail = email.trim().toLowerCase();
         const result = await inviteSubuser(email, displayName, effectiveRole, {
-          permissions: Object.fromEntries(baseSelected.map((p) => [p, true])),
+          permissions: isBusinessOwner || allSelected ? basePermissions : {},
         });
+        if (!isBusinessOwner && profiles.length > 0) {
+          savePendingInviteClientGrant({
+            email: normalizedEmail,
+            selectedClientIds: clientIds,
+            allKnownClientIds: profiles.map((p) => p.id),
+            basePermissions,
+            uiPermissions,
+            createdAt: new Date().toISOString(),
+          });
+        }
         await refreshTeamMembers();
+        if (!isBusinessOwner && profiles.length > 0) {
+          const after = await listMySubusers().catch(() => []);
+          const activeMatch = after.find(
+            (m) =>
+              m.status === 'active' &&
+              m.inviteMode !== 'owner_to_accountant' &&
+              m.email.trim().toLowerCase() === normalizedEmail
+          );
+          if (activeMatch) {
+            await applyPendingInviteGrantToMember(
+              activeMatch.userId,
+              normalizedEmail,
+              profiles.map((p) => p.id)
+            ).catch(() => false);
+          }
+        }
         onCreated({ email: result.email, password: result.temporaryPassword, existingUser: result.existingUser, invitationPending: result.invitationPending, managedStaff: false });
       }
     } catch (err) {
@@ -606,6 +719,7 @@ function AddMemberModal({
       const role = deriveRoleFromPermissions(selectedBase(access, allowed));
       return isBusinessOwner && role === 'viewer' ? 'bookkeeper' : role;
     })();
+  const hasFirmAndExternal = profiles.some((p) => p.isFirmBooks) && profiles.some((p) => !p.isFirmBooks);
 
   return (
     <Modal
@@ -680,7 +794,7 @@ function AddMemberModal({
               onClick={() => chooseType('staff')}
               className="text-left rounded-2xl border border-slate-200 dark:border-slate-700 p-5 hover:border-cyan-400 dark:hover:border-cyan-600 hover:bg-cyan-50/50 dark:hover:bg-cyan-900/10 transition-all"
             >
-              <span className="flex items-center justify-center w-10 h-10 rounded-xl bg-violet-100 text-violet-600 dark:bg-violet-900/30 dark:text-violet-300 mb-3">
+              <span className="flex items-center justify-center w-10 h-10 rounded-xl bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-300 mb-3">
                 <KeyRound className="w-5 h-5" />
               </span>
               <p className="font-bold text-slate-800 dark:text-slate-100">Staff login</p>
@@ -746,16 +860,29 @@ function AddMemberModal({
 
         {stepName === 'Clients' && (
           <div>
-            <div className="flex items-center justify-between gap-3 mb-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-1">
               <p className="text-sm font-bold text-slate-800 dark:text-slate-100">Which Client Profiles can they open? *</p>
-              <div className="flex gap-3 text-xs">
+              <div className="flex flex-wrap gap-3 text-xs">
                 <button type="button" className="font-semibold text-cyan-600 hover:underline" onClick={() => setClientIds(profiles.map((c) => c.id))}>Select all</button>
+                {hasFirmAndExternal && (
+                  <button
+                    type="button"
+                    className="font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
+                    onClick={() => setClientIds(profiles.filter((c) => !c.isFirmBooks).map((c) => c.id))}
+                  >
+                    External clients only
+                  </button>
+                )}
                 <button type="button" className="font-semibold text-slate-500 hover:underline" onClick={() => setClientIds([])}>Clear</button>
               </div>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">Access is limited to the profiles ticked here. You can change this any time.</p>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">
+              {type === 'staff'
+                ? 'Access is limited to the profiles ticked here. You can change this any time.'
+                : 'All profiles are selected by default — uncheck any client or Firm Books they should not access. You can fine-tune per client any time.'}
+            </p>
             {profiles.length === 0 ? (
-              <p className="text-sm text-amber-600 dark:text-amber-400">No Client Profiles found. Create a profile before adding staff.</p>
+              <p className="text-sm text-amber-600 dark:text-amber-400">No Client Profiles found. Create a profile before adding team members.</p>
             ) : (
               <div className="grid sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto">
                 {profiles.map((client) => {
@@ -766,15 +893,22 @@ function AddMemberModal({
                         type="checkbox"
                         checked={on}
                         onChange={(e) => setClientIds((prev) => (e.target.checked ? [...prev, client.id] : prev.filter((id) => id !== client.id)))}
-                        className="h-4 w-4 accent-cyan-600"
+                        className="h-4 w-4 accent-cyan-600 shrink-0"
                       />
-                      <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate">{client.name}</span>
+                      <span className="min-w-0 flex-1 flex items-center gap-2">
+                        <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate">{client.name}</span>
+                        {client.isFirmBooks && (
+                          <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                            FIRM BOOKS
+                          </span>
+                        )}
+                      </span>
                     </label>
                   );
                 })}
               </div>
             )}
-            <p className="text-xs text-slate-500 mt-2">{clientIds.length} of {profiles.length} selected</p>
+            <p className="text-xs text-slate-500 mt-2 font-mono tabular-nums">{clientIds.length} of {profiles.length} selected</p>
           </div>
         )}
 
@@ -785,7 +919,7 @@ function AddMemberModal({
               <span>
                 {type === 'staff'
                   ? 'Nothing is restricted automatically — you decide exactly what this staff login can use. The same access is applied to every client you selected.'
-                  : 'Choose what this person may do in your account. You can fine-tune it per client after they join.'}
+                  : `Choose what this person may do across the ${clientIds.length} selected profile${clientIds.length === 1 ? '' : 's'}. You can fine-tune it per client after they join.`}
               </span>
             </div>
             <AccessEditor
@@ -813,7 +947,7 @@ function ManageAccessModal({
   onClose,
 }: {
   member: TeamMember;
-  clientList: { id: string; name: string }[];
+  clientList: ProfileOption[];
   onClose: () => void;
 }) {
   const [clientId, setClientId] = useState<string>(clientList[0]?.id || '');
@@ -833,6 +967,12 @@ function ManageAccessModal({
       setLoading(true);
       setError('');
       try {
+        await applyPendingInviteGrantToMember(
+          member.userId,
+          member.email,
+          clientList.map((c) => c.id)
+        ).catch(() => false);
+
         const [rows, uiRows] = await Promise.all([
           listSubuserClientPermissions(member.userId),
           listSubuserClientUiPermissions(member.userId).catch(() => []),
@@ -907,8 +1047,13 @@ function ManageAccessModal({
     }
   };
 
-  const visibleClients = clientList.filter((c) => c.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const visibleClients = clientList.filter((c) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return c.name.toLowerCase().includes(q) || (c.isFirmBooks && 'firm books workspace'.includes(q));
+  });
   const hasAccess = (id: string) => selectedBase(grants[id] || {}, allowed).length > 0;
+  const selectedClient = clientList.find((c) => c.id === clientId);
 
   return (
     <Modal
@@ -966,9 +1111,9 @@ function ManageAccessModal({
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">Create a client profile first, then give this person access to it.</p>
         </div>
       ) : (
-        <div className="grid md:grid-cols-[250px_1fr]">
+        <div className="grid md:grid-cols-[260px_1fr]">
           <div className="md:border-r border-b md:border-b-0 border-slate-200 dark:border-slate-700 p-3 md:max-h-[60vh] md:overflow-y-auto">
-            <p className="px-2 pt-1 pb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Clients</p>
+            <p className="px-2 pt-1 pb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Clients &amp; Workspace</p>
             {clientList.length > 6 && (
               <div className="relative mb-2">
                 <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -985,12 +1130,18 @@ function ManageAccessModal({
                     onClick={() => { setClientId(client.id); setSaved(''); }}
                     className={`shrink-0 md:w-full text-left px-3 py-2.5 rounded-xl md:mb-1 transition-colors ${selected ? 'bg-cyan-50 dark:bg-cyan-900/30 text-cyan-700 dark:text-cyan-300' : 'hover:bg-slate-50 dark:hover:bg-slate-700/50 text-slate-700 dark:text-slate-200'}`}
                   >
-                    <span className="flex items-center gap-2">
+                    <span className="flex items-center gap-1.5">
                       <span className="font-bold text-sm truncate flex-1">{client.name}</span>
+                      {client.isFirmBooks && (
+                        <span className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                          FIRM BOOKS
+                        </span>
+                      )}
                       {dirty.has(client.id) && <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" title="Unsaved changes" />}
                     </span>
                     <span className={`block text-[11px] mt-0.5 ${hasAccess(client.id) ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
                       {hasAccess(client.id) ? 'Has access' : 'No access'}
+                      {client.isFirmBooks ? ' · (Firm Workspace)' : ''}
                     </span>
                   </button>
                 );
@@ -1002,8 +1153,17 @@ function ManageAccessModal({
           <div className="p-6 space-y-4 md:max-h-[60vh] md:overflow-y-auto">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Selected client</p>
-                <h4 className="text-lg font-bold text-slate-800 dark:text-slate-100">{clientList.find((c) => c.id === clientId)?.name}</h4>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  {selectedClient?.isFirmBooks ? 'Practice Workspace (Firm Books)' : 'Selected client'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-lg font-bold text-slate-800 dark:text-slate-100">{selectedClient?.name}</h4>
+                  {selectedClient?.isFirmBooks && (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                      FIRM BOOKS
+                    </span>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
@@ -1056,12 +1216,13 @@ function MemberRow({
   const invited = member.status === 'invited';
   const canManageAccess = member.status === 'active' && !ownerRelationship;
   const canToggle = !invited && !ownerRelationship;
+  const pendingGrant = invited ? readPendingInviteClientGrants()[member.email.trim().toLowerCase()] : undefined;
 
   const kindBadge = ownerRelationship
     ? { text: 'Own account · client relationship', cls: 'bg-teal-50 text-teal-700 dark:bg-teal-900/20 dark:text-teal-300' }
     : member.memberKind === 'independent'
       ? { text: 'Own CAPOT account', cls: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-300' }
-      : { text: 'Staff login', cls: 'bg-violet-50 text-violet-700 dark:bg-violet-900/20 dark:text-violet-300' };
+      : { text: 'Staff login', cls: 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-300' };
 
   const statusCls =
     member.status === 'active'
@@ -1085,6 +1246,11 @@ function MemberRow({
               {member.status === 'active' ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
               {invited ? 'Awaiting acceptance' : member.status}
             </span>
+            {pendingGrant && (
+              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300 font-mono tabular-nums">
+                {pendingGrant.selectedClientIds.length} client{pendingGrant.selectedClientIds.length === 1 ? '' : 's'} scoped
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -1163,13 +1329,41 @@ function MemberRow({
 export function TeamSettings() {
   const { user, userRole, subusersEnabled, isSubuser, membership, teamMembers, refreshTeamMembers } = useAuth();
   const { clients, ownerClientId } = useAccounting();
-  const allProfiles = useMemo(
-    () => (Object.values(clients) as Array<{ id: string; name: string }>).map((c) => ({ id: c.id, name: c.name })).sort((a, b) => a.name.localeCompare(b.name)),
-    [clients]
+  const allProfiles = useMemo<ProfileOption[]>(
+    () =>
+      (Object.values(clients) as Array<{ id: string; name: string }>)
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          isFirmBooks: Boolean(ownerClientId && c.id === ownerClientId),
+        }))
+        .sort((a, b) => {
+          if (Boolean(a.isFirmBooks) !== Boolean(b.isFirmBooks)) {
+            return a.isFirmBooks ? -1 : 1;
+          }
+          return a.name.localeCompare(b.name);
+        }),
+    [clients, ownerClientId]
   );
-  const clientList = useMemo(() => allProfiles.filter((c) => c.id !== ownerClientId), [allProfiles, ownerClientId]);
+  // Include Firm Books (ownerClientId) alongside external client profiles so
+  // ManageAccessModal and AddMemberModal remain 100% consistent and owners can
+  // inspect or revoke access to the firm's own practice books at any time.
+  const clientList = allProfiles;
   const isBusinessOwner = userRole === 'owner';
   const canInvite = isBusinessOwner || userRole === 'accountant' || userRole === 'bookkeeper';
+
+  useEffect(() => {
+    if (isSubuser || !canInvite || teamMembers.length === 0) return;
+    const pendingMap = readPendingInviteClientGrants();
+    const profileIds = allProfiles.map((p) => p.id);
+    for (const m of teamMembers) {
+      if (m.status !== 'active' || m.inviteMode === 'owner_to_accountant') continue;
+      const key = m.email.trim().toLowerCase();
+      if (pendingMap[key]) {
+        void applyPendingInviteGrantToMember(m.userId, key, profileIds).catch(() => false);
+      }
+    }
+  }, [teamMembers, allProfiles, isSubuser, canInvite]);
 
   const [error, setError] = useState('');
   const [notEnabled, setNotEnabled] = useState(false);
@@ -1204,6 +1398,7 @@ export function TeamSettings() {
     if (!confirmRemove) return;
     try {
       await removeSubuser(confirmRemove.userId, confirmRemove.memberKind);
+      removePendingInviteClientGrant(confirmRemove.email);
       setConfirmRemove(null);
       await refreshTeamMembers();
     } catch (err) {

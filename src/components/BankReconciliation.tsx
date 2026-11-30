@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Landmark, Upload, CheckCircle2, AlertTriangle, RefreshCw, Sparkles,
   FileDown, Printer, Plus, Trash2, Search, CheckSquare, Square, Wand2,
+  Cloud, HardDrive,
 } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
@@ -16,6 +17,11 @@ import {
   saveReconcileRules,
   matchTransaction,
   DEFAULT_RECONCILE_RULES,
+  fetchCloudReconcileState,
+  upsertCloudReconcileState,
+  fetchCloudReconcileHistory,
+  saveCloudReconcileHistoryItem,
+  deleteCloudReconcileHistoryItem,
   type ReconcileRule,
 } from '../lib/reconcileRules';
 import {
@@ -111,6 +117,8 @@ export function BankReconciliation() {
   const [matchedPairs, setMatchedPairs] = useState<Record<string, string>>({});
   // Reconciliation history
   const [history, setHistory] = useState<SavedReconciliation[]>([]);
+  // Cloud sync indicator
+  const [cloudSynced, setCloudSynced] = useState(false);
 
   // Categorization rules
   const [rules, setRules] = useState<ReconcileRule[]>(DEFAULT_RECONCILE_RULES);
@@ -131,19 +139,48 @@ export function BankReconciliation() {
     }
   }, [cashAccounts, selectedAccountId]);
 
-  // Load persisted cleared IDs, rules, and history
+  // Load persisted cleared IDs + rules from localStorage immediately, then sync from Supabase
   useEffect(() => {
     if (!currentClientId || !selectedAccountId) return;
+    let cancelled = false;
     try {
       const saved = JSON.parse(localStorage.getItem(clearedStorageKey(currentClientId, selectedAccountId)) || '{}');
       setClearedIds(saved && typeof saved === 'object' ? saved : {});
     } catch {
       setClearedIds({});
     }
+
+    void fetchCloudReconcileState(currentClientId, selectedAccountId).then(cloudState => {
+      if (cancelled) return;
+      if (!cloudState) {
+        setCloudSynced(false);
+        return;
+      }
+      setCloudSynced(true);
+      if (cloudState.hasAccountRow && cloudState.clearedIds) {
+        setClearedIds(cloudState.clearedIds);
+        try {
+          localStorage.setItem(
+            clearedStorageKey(currentClientId, selectedAccountId),
+            JSON.stringify(cloudState.clearedIds)
+          );
+        } catch { /* ignore quota */ }
+      }
+      if (Array.isArray(cloudState.rules) && cloudState.rules.length > 0) {
+        setRules(cloudState.rules);
+        saveReconcileRules(currentClientId, cloudState.rules);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [currentClientId, selectedAccountId]);
 
+  // Load rules & history from localStorage immediately, then sync history from Supabase
   useEffect(() => {
     if (!currentClientId) return;
+    let cancelled = false;
     const savedRules = loadReconcileRules(currentClientId);
     setRules(savedRules.length > 0 ? savedRules : DEFAULT_RECONCILE_RULES);
     try {
@@ -152,6 +189,22 @@ export function BankReconciliation() {
     } catch {
       setHistory([]);
     }
+
+    void fetchCloudReconcileHistory(currentClientId).then(cloudHistory => {
+      if (cancelled) return;
+      if (!cloudHistory) return;
+      setCloudSynced(true);
+      if (cloudHistory.length > 0) {
+        setHistory(cloudHistory);
+        try {
+          localStorage.setItem(historyStorageKey(currentClientId), JSON.stringify(cloudHistory));
+        } catch { /* ignore quota */ }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [currentClientId]);
 
   const persistCleared = (next: Record<string, boolean>) => {
@@ -160,6 +213,12 @@ export function BankReconciliation() {
       try {
         localStorage.setItem(clearedStorageKey(currentClientId, selectedAccountId), JSON.stringify(next));
       } catch { /* ignore quota */ }
+      void upsertCloudReconcileState(currentClientId, selectedAccountId, {
+        clearedIds: next,
+        rules,
+      }).then(ok => {
+        if (ok) setCloudSynced(true);
+      });
     }
   };
 
@@ -374,11 +433,27 @@ export function BankReconciliation() {
     try {
       localStorage.setItem(historyStorageKey(currentClientId), JSON.stringify(nextHist));
     } catch { /* ignore */ }
+    void saveCloudReconcileHistoryItem(currentClientId, snap).then(ok => {
+      if (ok) setCloudSynced(true);
+    });
     showToast(
       Math.abs(stats.difference) < 0.01
         ? `Reconciliation saved — ${selectedCoa.name} is balanced (₱0.00 difference).`
         : `Reconciliation snapshot saved with ${signedPeso(stats.difference)} difference.`
     );
+  };
+
+  const handleDeleteHistoryItem = (id: string) => {
+    if (!currentClientId) return;
+    const nextHist = history.filter(h => h.id !== id);
+    setHistory(nextHist);
+    try {
+      localStorage.setItem(historyStorageKey(currentClientId), JSON.stringify(nextHist));
+    } catch { /* ignore */ }
+    void deleteCloudReconcileHistoryItem(id).then(ok => {
+      if (ok) setCloudSynced(true);
+    });
+    showToast('Reconciliation snapshot deleted.');
   };
 
   const handleAddRule = (e: React.FormEvent) => {
@@ -390,6 +465,14 @@ export function BankReconciliation() {
     ];
     setRules(next);
     saveReconcileRules(currentClientId, next);
+    if (selectedAccountId) {
+      void upsertCloudReconcileState(currentClientId, selectedAccountId, {
+        clearedIds,
+        rules: next,
+      }).then(ok => {
+        if (ok) setCloudSynced(true);
+      });
+    }
     setNewRuleKeyword('');
     showToast('Auto-categorization rule added.');
   };
@@ -399,6 +482,14 @@ export function BankReconciliation() {
     const next = rules.filter(r => r.id !== id);
     setRules(next);
     saveReconcileRules(currentClientId, next);
+    if (selectedAccountId) {
+      void upsertCloudReconcileState(currentClientId, selectedAccountId, {
+        clearedIds,
+        rules: next,
+      }).then(ok => {
+        if (ok) setCloudSynced(true);
+      });
+    }
   };
 
   const handleExportCsv = () => {
@@ -446,6 +537,17 @@ export function BankReconciliation() {
         icon={<Landmark className="w-5 h-5 text-cyan-600" />}
         actions={
           <div className="flex items-center gap-2 no-print flex-wrap">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-[11px] font-bold border ${
+                cloudSynced
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                  : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+              }`}
+              title={cloudSynced ? 'Cleared items, rules, and snapshots synced with Supabase' : 'Using browser localStorage fallback'}
+            >
+              {cloudSynced ? <Cloud className="w-3.5 h-3.5" /> : <HardDrive className="w-3.5 h-3.5" />}
+              {cloudSynced ? 'Cloud Synced' : 'Local Cache'}
+            </span>
             <button
               type="button"
               onClick={handleDownloadSampleCsv}
@@ -877,6 +979,7 @@ export function BankReconciliation() {
                     <th className="px-3 py-3 text-right">Cleared Book</th>
                     <th className="px-3 py-3 text-right">Difference</th>
                     <th className="px-3 py-3">Saved At</th>
+                    <th className="px-3 py-3 w-10 text-right no-print"></th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -890,6 +993,18 @@ export function BankReconciliation() {
                         {signedPeso(h.difference)}
                       </td>
                       <td className="px-3 py-2.5 text-slate-400">{new Date(h.reconciledAt).toLocaleString()}</td>
+                      <td className="px-3 py-2.5 text-right no-print">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteHistoryItem(h.id)}
+                            title="Delete reconciliation snapshot"
+                            className="p-1 text-slate-400 hover:text-rose-600 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
