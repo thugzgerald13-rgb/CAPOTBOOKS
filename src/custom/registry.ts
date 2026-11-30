@@ -54,6 +54,18 @@ registerComponentVariant('page.payroll-settings', {
   load: () => import('./pages/EnterprisePayroll'),
 });
 
+// Accounting Firm Billing — adds Pull Unbilled Client Advances (SSS, HDMF,
+// PhilHealth, BIR tax disbursements), per-line Advance Account selector, and
+// Partial Payment tracking. Assigned from Developer System Config -> UI Variants
+// -> slot `page.billing`.
+registerComponentVariant('page.billing', {
+  id: 'accounting-firm-billing',
+  label: 'Accounting Firm — Client Advances & Partial Payments',
+  description: 'Billing variant for accounting firms: pull unbilled SSS/HDMF/PhilHealth/BIR advances from disbursements, per-line Advance accounts, and partial payments.',
+  load: () => import('./pages/AccountingFirmBilling'),
+});
+
+
 
 // registerComponentVariant('page.sales', {
 //   id: 'acme-sales',                       // stored in the database — never rename once assigned
