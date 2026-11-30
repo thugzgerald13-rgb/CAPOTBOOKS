@@ -882,7 +882,7 @@ export interface InvoiceTemplate {
   showPaymentInstructions?: boolean;
   showQrPlaceholder?: boolean;  // reserved for BIR e-invoice QR (delivery method)
   /** Structural PDF/Print layout style. */
-  layoutStyle?: 'modern' | 'classic' | 'minimal' | 'accounting-firm';
+  layoutStyle?: 'modern' | 'classic' | 'minimal' | 'left-accent' | 'accounting-firm';
   /** Optional Authorized Signatory name, title, and uploaded signature image. */
   signatoryName?: string;
   signatoryTitle?: string;

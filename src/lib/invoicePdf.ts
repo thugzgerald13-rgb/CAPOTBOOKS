@@ -225,16 +225,89 @@ function sellerContact(profile: BusinessProfile | undefined): string {
   return parts.join('  ·  ');
 }
 
-/** Centered header band: trade name → address → contact → TIN. Document title
- *  is drawn by the caller BELOW the band (right side) to avoid overlap. */
+/** Structural header renderer supporting all 5 layouts:
+ *  modern (full color band), classic (double-rule boxed), minimal (top accent),
+ *  left-accent (vertical left margin bar), and accounting-firm (top accent + grouped lines). */
 function drawHeader(doc: jsPDF, tpl: InvoiceTemplate, profile: BusinessProfile | undefined, pageW: number, margin: number): number {
   const [r, g, b] = hexToRgb(tpl.primaryColor);
+  const layout = tpl.layoutStyle || 'modern';
+  const pageH = doc.internal.pageSize.getHeight();
+  const company = tpl.companyNameOverride || profileField(profile, 'tradeName') || profileField(profile, 'registeredName') || profileField(profile, 'name') || 'CAPOT Books';
+  const addr = tpl.showSellerAddress !== false ? sellerAddress(profile) : '';
+  const contact = sellerContact(profile);
+  const tin = tpl.showSellerTin !== false ? profileField(profile, 'tin') : '';
+
+  if (layout === 'left-accent') {
+    // Full-height left vertical accent strip
+    doc.setFillColor(r, g, b);
+    doc.rect(0, 0, 14, pageH, 'F');
+    let y = 34;
+    let textX = margin;
+    if (tpl.showLogo && tpl.logoDataUrl) {
+      try { doc.addImage(tpl.logoDataUrl, 'PNG' as any, margin, 22, 42, 30); textX = margin + 52; } catch { /* no logo */ }
+    }
+    doc.setTextColor(r, g, b);
+    doc.setFont(tpl.fontFamily || 'helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.text(company, textX, y);
+    y += 14;
+    doc.setTextColor(71, 85, 105);
+    doc.setFont(tpl.fontFamily || 'helvetica', 'normal');
+    doc.setFontSize(8.5);
+    if (tpl.tagline) { doc.text(tpl.tagline, textX, y); y += 11; }
+    if (addr) { doc.text(addr, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
+    if (contact) { doc.text(contact, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
+    if (tin) { doc.text(`TIN: ${tin}`, textX, y); y += 11; }
+    const bottomY = Math.max(y + 6, 98);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(1);
+    doc.line(margin, bottomY, pageW - margin, bottomY);
+    return bottomY;
+  }
+
+  if (layout === 'classic' || layout === 'minimal' || layout === 'accounting-firm') {
+    if (layout === 'minimal' || layout === 'accounting-firm') {
+      doc.setFillColor(r, g, b);
+      doc.rect(0, 0, pageW, 6, 'F');
+    }
+    let y = 32;
+    let textX = margin;
+    if (tpl.showLogo && tpl.logoDataUrl) {
+      try { doc.addImage(tpl.logoDataUrl, 'PNG' as any, margin, 20, 42, 30); textX = margin + 52; } catch { /* no logo */ }
+    }
+    doc.setTextColor(layout === 'classic' ? r : 15, layout === 'classic' ? g : 23, layout === 'classic' ? b : 42);
+    doc.setFont(tpl.fontFamily || 'helvetica', 'bold');
+    doc.setFontSize(16);
+    doc.text(company, textX, y);
+    y += 14;
+    doc.setTextColor(71, 85, 105);
+    doc.setFont(tpl.fontFamily || 'helvetica', 'normal');
+    doc.setFontSize(8.5);
+    if (tpl.tagline) { doc.text(tpl.tagline, textX, y); y += 11; }
+    if (addr) { doc.text(addr, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
+    if (contact) { doc.text(contact, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
+    if (tin) { doc.text(`TIN: ${tin}`, textX, y); y += 11; }
+    const bottomY = Math.max(y + 8, 98);
+    if (layout === 'classic') {
+      doc.setDrawColor(r, g, b);
+      doc.setLineWidth(2);
+      doc.line(margin, bottomY - 3, pageW - margin, bottomY - 3);
+      doc.setLineWidth(0.75);
+      doc.line(margin, bottomY, pageW - margin, bottomY);
+    } else {
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(1);
+      doc.line(margin, bottomY, pageW - margin, bottomY);
+    }
+    return bottomY;
+  }
+
+  // Default: 'modern' full-color header band
   const BAND_H = 115;
   doc.setFillColor(r, g, b);
   doc.rect(0, 0, pageW, BAND_H, 'F');
   doc.setTextColor(255, 255, 255);
   const cx = pageW / 2;
-  const company = tpl.companyNameOverride || profileField(profile, 'tradeName') || profileField(profile, 'registeredName') || profileField(profile, 'name') || 'CAPOT Books';
   let y = 30;
   if (tpl.showLogo && tpl.logoDataUrl) {
     try { doc.addImage(tpl.logoDataUrl, 'PNG' as any, cx - 20, 14, 40, 28); y = 52; } catch { /* no logo */ }
@@ -246,16 +319,9 @@ function drawHeader(doc: jsPDF, tpl: InvoiceTemplate, profile: BusinessProfile |
   doc.setFont(tpl.fontFamily || 'helvetica', 'normal');
   doc.setFontSize(8.5);
   if (tpl.tagline) { doc.text(tpl.tagline, cx, y, { align: 'center' }); y += 12; }
-  if (tpl.showSellerAddress !== false) {
-    const addr = sellerAddress(profile);
-    if (addr) { doc.text(addr, cx, y, { align: 'center', maxWidth: pageW - margin * 2 }); y += 12; }
-  }
-  const contact = sellerContact(profile);
+  if (addr) { doc.text(addr, cx, y, { align: 'center', maxWidth: pageW - margin * 2 }); y += 12; }
   if (contact) { doc.text(contact, cx, y, { align: 'center', maxWidth: pageW - margin * 2 }); y += 12; }
-  if (tpl.showSellerTin !== false) {
-    const tin = profileField(profile, 'tin');
-    if (tin) { doc.text(`TIN: ${tin}`, cx, y, { align: 'center' }); y += 12; }
-  }
+  if (tin) { doc.text(`TIN: ${tin}`, cx, y, { align: 'center' }); y += 12; }
   return BAND_H;
 }
 
@@ -399,22 +465,41 @@ export function downloadTemplatedInvoicePdf(inv: BillingInvoice, profile: Busine
     y += 22;
   };
   drawTableHeader();
-  doc.setFont(tpl.fontFamily || 'helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(30, 41, 59);
-  for (const line of sourceLines) {
-    const description = String(line.description || '—');
-    const wrapped = doc.splitTextToSize(description, tableW - 130);
-    const rowH = Math.max(20, wrapped.length * 11 + 8);
-    if (y + rowH > pageH - 110) {
-      doc.addPage();
-      y = 52;
-      drawTableHeader();
-      doc.setFont(tpl.fontFamily || 'helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(30, 41, 59);
+  const renderLineRows = (rows: any[], sectionTitle?: string) => {
+    if (!rows.length) return;
+    if (sectionTitle) {
+      if (y + 20 > pageH - 110) { doc.addPage(); y = 52; drawTableHeader(); }
+      doc.setFillColor(248, 250, 252);
+      doc.rect(tableX, y, tableW, 18, 'F');
+      doc.setFont(tpl.fontFamily || 'helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(71, 85, 105);
+      doc.text(sectionTitle.toUpperCase(), tableX + 8, y + 12);
+      y += 18;
     }
-    doc.text(wrapped, tableX + 8, y + 13);
-    const amount = line.amount == null ? (Number(line.qty) || 0) * (Number(line.unitPrice) || 0) : Number(line.amount) || 0;
-    drawPesoAmount(doc, amount, right, y + 13);
-    y += rowH;
-    doc.setDrawColor(226, 232, 240); doc.line(tableX, y, tableX + tableW, y);
+    doc.setFont(tpl.fontFamily || 'helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(30, 41, 59);
+    for (const line of rows) {
+      const description = String(line.description || '—');
+      const wrapped = doc.splitTextToSize(description, tableW - 130);
+      const rowH = Math.max(20, wrapped.length * 11 + 8);
+      if (y + rowH > pageH - 110) {
+        doc.addPage();
+        y = 52;
+        drawTableHeader();
+        doc.setFont(tpl.fontFamily || 'helvetica', 'normal'); doc.setFontSize(9); doc.setTextColor(30, 41, 59);
+      }
+      doc.text(wrapped, tableX + 8, y + 13);
+      const amount = line.amount == null ? (Number(line.qty) || 0) * (Number(line.unitPrice) || 0) : Number(line.amount) || 0;
+      drawPesoAmount(doc, amount, right, y + 13);
+      y += rowH;
+      doc.setDrawColor(226, 232, 240); doc.line(tableX, y, tableX + tableW, y);
+    }
+  };
+  if (tpl.layoutStyle === 'accounting-firm') {
+    const feeLines = sourceLines.filter((l: any) => l.natureBilling !== 'Advances');
+    const advLines = sourceLines.filter((l: any) => l.natureBilling === 'Advances');
+    renderLineRows(feeLines, 'Professional Fees (Income)');
+    renderLineRows(advLines, 'Client Advances / Reimbursements (Non-VAT)');
+  } else {
+    renderLineRows(sourceLines);
   }
   y += 18;
 
@@ -489,10 +574,12 @@ export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProf
     ? `background:${tpl.primaryColor};color:#fff;padding:18px 20px;border-radius:8px;`
     : layout === 'classic'
     ? `border-bottom:4px double ${tpl.primaryColor};padding-bottom:14px;`
+    : layout === 'left-accent'
+    ? `border-left:6px solid ${tpl.primaryColor};background:#f8fafc;padding:14px 16px;border-bottom:1px solid #e2e8f0;border-radius:0 6px 6px 0;`
     : `border-top:4px solid ${tpl.primaryColor};border-bottom:1px solid #e2e8f0;padding:14px 0;`;
 
   win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${htmlEscape(tpl.documentTitle || 'INVOICE')} ${htmlEscape(inv.invoiceNo)}</title><style>
-    body{font:12px ${fontCss};color:#1f2937;margin:28px;background:#fff}
+    body{font:12px ${fontCss};color:#1f2937;margin:28px;background:#fff;${layout === 'left-accent' ? `border-left:8px solid ${tpl.primaryColor};padding-left:20px;` : ''}}
     header{${headerStyle}margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
     .brand{display:flex;align-items:center;gap:12px}
     .brand img{max-height:48px;max-width:90px;object-fit:contain;${layout === 'modern' ? 'background:#fff;padding:3px;border-radius:4px;' : ''}}

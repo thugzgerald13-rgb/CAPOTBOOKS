@@ -1,6 +1,6 @@
 // TemplateEditor.tsx — QBO/Zoho-grade split-screen modal to create & customize
 // Billing, E-Invoice, and SOA templates with LIVE real-time visual preview,
-// 4 structural layouts, E-Signature, Payment QR (GCash/Maya/QRPh), and BIR EOPT
+// 5 structural layouts, E-Signature, Payment QR (GCash/Maya/QRPh), and BIR EOPT
 // supplementary stamp support.
 import React, { useEffect, useState } from 'react';
 import { Modal, Field, Input, Select, Textarea, Button } from './ui';
@@ -84,6 +84,7 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
                 <option value="modern">Modern Band (Full Color Header)</option>
                 <option value="classic">Classic Boxed (Double-Rule Header)</option>
                 <option value="minimal">Minimalist Executive (Clean Top Accent)</option>
+                <option value="left-accent">Left-Accent (Vertical Margin Bar)</option>
                 <option value="accounting-firm">Accounting Firm (Grouped Fees + Advances)</option>
               </Select>
             </Field>
@@ -225,7 +226,10 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
           </div>
 
           <div
-            style={{ fontFamily: fontStack }}
+            style={{
+              fontFamily: fontStack,
+              ...(layout === 'left-accent' ? { borderLeftWidth: '6px', borderLeftColor: tpl.primaryColor } : {}),
+            }}
             className="bg-white text-slate-900 rounded-xl border border-slate-300 shadow-md overflow-hidden text-[10px] leading-snug flex-1 flex flex-col justify-between"
           >
             <div>
@@ -262,6 +266,23 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
                   <div className="text-right">
                     <div style={{ color: tpl.primaryColor }} className="font-black text-xs">{tpl.documentTitle || 'INVOICE'}</div>
                     <div className="text-[9px] text-slate-500">#SI-0001</div>
+                  </div>
+                </div>
+              )}
+
+              {layout === 'left-accent' && (
+                <div className="p-4 border-b border-slate-200 flex items-start justify-between gap-2 bg-slate-50/60">
+                  <div className="flex items-center gap-2.5">
+                    {tpl.showLogo && tpl.logoDataUrl && <img src={tpl.logoDataUrl} alt="Logo" className="h-8 object-contain" />}
+                    <div>
+                      <div style={{ color: tpl.primaryColor }} className="font-black text-xs tracking-tight">{tpl.companyNameOverride || 'YOUR ACCOUNTING FIRM'}</div>
+                      {tpl.tagline && <div className="text-[9px] text-slate-500">{tpl.tagline}</div>}
+                      {tpl.showSellerTin !== false && <div className="text-[8px] text-slate-500">TIN: 123-456-789-000</div>}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div style={{ color: tpl.primaryColor }} className="font-black text-xs uppercase tracking-wider">{tpl.documentTitle || 'INVOICE'}</div>
+                    <div className="text-[9px] text-slate-500">#SI-0001 · Due Dec 15</div>
                   </div>
                 </div>
               )}
