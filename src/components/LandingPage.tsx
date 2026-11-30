@@ -298,17 +298,59 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
   const [percentageTaxRate, setPercentageTaxRate] = useState<number>(existing?.percentageTaxRate ?? 0.03);
   const [hasEmployees, setHasEmployees] = useState<boolean>(existing?.hasEmployees ?? true);
 
+  const [firmEntityKind, setFirmEntityKind] = useState<'individual' | 'gpp' | 'corp'>(() => {
+    if (existing?.tileId === 'accountant_firm' && existing?.taxpayerClassification === 'Non-Individual') {
+      return existing.taxpayerSubClassification === 'gpp' ? 'gpp' : 'corp';
+    }
+    return 'individual';
+  });
+  const [gppIsAccountingFirm, setGppIsAccountingFirm] = useState<boolean>(
+    existing?.tileId === 'gpp' && existing?.userRole === 'accountant'
+  );
+
   const activeTile = useMemo(
     () => PRIMARY_CATEGORY_TILES.find(t => t.id === selectedTileId) || PRIMARY_CATEGORY_TILES[0],
     [selectedTileId]
   );
 
+  const effectiveClassification: 'Individual' | 'Non-Individual' =
+    activeTile.id === 'accountant_firm'
+      ? firmEntityKind === 'individual'
+        ? 'Individual'
+        : 'Non-Individual'
+      : activeTile.classification;
+
+  const effectiveSubClassification =
+    activeTile.id === 'accountant_firm'
+      ? firmEntityKind === 'gpp'
+        ? 'gpp'
+        : firmEntityKind === 'corp'
+        ? 'corporation_msme'
+        : 'professional'
+      : activeTile.subClassification;
+
+  const effectiveUserRole: 'owner' | 'accountant' =
+    activeTile.id === 'gpp' && gppIsAccountingFirm ? 'accountant' : activeTile.userRole;
+
   const handleSelectPrimaryTile = (tile: CategoryTileDef) => {
     setSelectedTileId(tile.id);
     setVatType(tile.defaultVat);
     setIndustry(tile.defaultIndustry);
-    setRegime(tile.defaultRegime);
+    if (tile.id === 'accountant_firm' && firmEntityKind === 'gpp') {
+      setRegime('corp_gpp_exempt');
+    } else if (tile.id === 'accountant_firm' && firmEntityKind === 'corp') {
+      setRegime('corp_20_msme');
+    } else {
+      setRegime(tile.defaultRegime);
+    }
     setSizeTier(tile.defaultTier);
+  };
+
+  const handleFirmEntityKindChange = (nextKind: 'individual' | 'gpp' | 'corp') => {
+    setFirmEntityKind(nextKind);
+    if (nextKind === 'gpp') setRegime('corp_gpp_exempt');
+    else if (nextKind === 'corp') setRegime('corp_20_msme');
+    else setRegime(vatType === 'vat' ? 'graduated_osd' : '8_percent_flat');
   };
 
   const handleVatChange = (nextVat: VatRegistrationType) => {
@@ -323,9 +365,9 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
     () => ({
       tileId: activeTile.id,
       title: activeTile.title,
-      userRole: activeTile.userRole,
-      taxpayerClassification: activeTile.classification,
-      taxpayerSubClassification: activeTile.subClassification,
+      userRole: effectiveUserRole,
+      taxpayerClassification: effectiveClassification,
+      taxpayerSubClassification: effectiveSubClassification,
       vatRegistrationType: vatType,
       incomeTaxRegime: regime,
       percentageTaxRate: regime === '8_percent_flat' ? 0 : percentageTaxRate,
@@ -334,7 +376,7 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
       category: counterpartyCategory,
       hasEmployees,
     }),
-    [activeTile, vatType, regime, percentageTaxRate, sizeTier, industry, counterpartyCategory, hasEmployees]
+    [activeTile, effectiveUserRole, effectiveClassification, effectiveSubClassification, vatType, regime, percentageTaxRate, sizeTier, industry, counterpartyCategory, hasEmployees]
   );
 
   const resolvedWorkflow = useMemo(
@@ -376,7 +418,7 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
   };
 
   const availableRegimes =
-    activeTile.classification === 'Non-Individual' ? CORPORATE_REGIME_TILES : INDIVIDUAL_REGIME_TILES;
+    effectiveClassification === 'Non-Individual' ? CORPORATE_REGIME_TILES : INDIVIDUAL_REGIME_TILES;
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-100 font-sans flex flex-col">
@@ -561,6 +603,75 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
             </div>
           </div>
 
+          {activeTile.id === 'accountant_firm' && (
+            <div className="rounded-2xl border border-cyan-200 dark:border-cyan-800/70 bg-cyan-50/40 dark:bg-cyan-950/20 p-4 space-y-2.5">
+              <label className="text-xs font-black uppercase tracking-wider text-cyan-800 dark:text-cyan-300 flex items-center gap-1.5">
+                <Briefcase className="w-3.5 h-3.5" />
+                Accounting Practice Legal Structure (Your Firm&apos;s Own Books)
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                {(
+                  [
+                    {
+                      id: 'individual',
+                      label: 'Individual CPA / Practitioner',
+                      desc: 'Form 1701Q / 1701 · Sole Practice',
+                    },
+                    {
+                      id: 'gpp',
+                      label: 'General Professional Partnership',
+                      desc: 'Form 1702-EX (0% Tax-Exempt GPP)',
+                    },
+                    {
+                      id: 'corp',
+                      label: 'Accounting / Bookkeeping Corp',
+                      desc: 'Form 1702Q / 1702-RT · OPC or Corp',
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = firmEntityKind === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => handleFirmEntityKindChange(opt.id)}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        active
+                          ? 'border-cyan-600 bg-white dark:bg-slate-900 dark:border-cyan-400 ring-1 ring-cyan-500/30'
+                          : 'border-slate-200 dark:border-slate-800 bg-white/60 dark:bg-slate-900/50 hover:border-cyan-400'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-extrabold text-slate-900 dark:text-white">{opt.label}</span>
+                        {active && <CheckCircle2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />}
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{opt.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {activeTile.id === 'gpp' && (
+            <label className="flex items-center justify-between gap-3 rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/40 dark:bg-amber-950/20 p-3.5 cursor-pointer">
+              <div>
+                <div className="text-xs font-extrabold text-slate-900 dark:text-white">
+                  Enable Multi-Client Accounting / CPA Practice Suite
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Turn on if this GPP is an Accounting / Auditing Firm managing external client books, retainers &amp; BIR filings.
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={gppIsAccountingFirm}
+                onChange={(e) => setGppIsAccountingFirm(e.target.checked)}
+                className="w-4 h-4 accent-cyan-600 shrink-0"
+              />
+            </label>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* VAT Registration Tiles */}
             <div className="space-y-2.5">
@@ -632,7 +743,7 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
             <div className="space-y-2.5">
               <label className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                 <Scale className="w-3.5 h-3.5 text-cyan-600" />
-                Chosen Income Tax Rate / Regime ({activeTile.classification})
+                Chosen Income Tax Rate / Regime ({effectiveClassification})
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {availableRegimes.map((r) => {

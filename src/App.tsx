@@ -12,6 +12,7 @@ import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-d
 import { ToastContainer } from './components/ui/Toast';
 import { routeRequiresPermission, routeIsAdminOnly, routeIsFeatureLocked } from './lib/pagePermissions';
 import { moduleForRoute } from './lib/modules';
+import { setUiVariantAccountRole } from './lib/uiVariants';
 import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, isResolving } from './lib/subscription';
 import { ModuleLocked } from './components/ModuleLocked';
 import { logAudit } from './lib/accessControl';
@@ -151,6 +152,10 @@ function AppLayout() {
     watermarkEnabled: false,
   };
 
+  useEffect(() => {
+    setUiVariantAccountRole(userRole);
+  }, [userRole]);
+
   // Onboarding gate: once a role (Business Owner or Accountant) is chosen,
   // the Business Profile must be completed — TIN, Taxpayer Classification,
   // Trade Name, Address and RDO Code — before any other page can be opened.
@@ -171,7 +176,9 @@ function AppLayout() {
     const incomplete = !p
       || !String(p.tin || '').trim()
       || !String(p.taxpayerClassification || '').trim()
-      || !String(p.tradeName || '').trim()
+      || !(String(p.taxpayerClassification || '') === 'Non-Individual'
+        ? (String(p.registeredName || '').trim() || String(p.tradeName || '').trim())
+        : String(p.tradeName || '').trim())
       || ![p.substreet, p.street, p.barangay, p.district, p.city].some(v => String(v || '').trim())
       || !String(p.rdoCode || '').trim();
     if (incomplete) navigateToPage('business');

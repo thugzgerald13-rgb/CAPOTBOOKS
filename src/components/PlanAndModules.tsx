@@ -15,7 +15,7 @@ const fmtDate = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' }) : '';
 
 // Modules temporarily hidden from Plan & Billing until perfected.
-const HIDDEN_BILLING_MODULES = new Set<ModuleId>(['compliance']);
+const HIDDEN_BILLING_MODULES = new Set<ModuleId>([]);
 
 interface PendingRequest { modules: string[] | null; billing_cycle: string | null; plan: string }
 

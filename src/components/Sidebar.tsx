@@ -427,6 +427,27 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
             <span className={cn(isCollapsed && "md:hidden")}>Dashboard</span>
           </button>
 
+          {(userRole === 'accountant' || userRole === 'accounting_firm') && (
+            <button
+              onClick={() => {
+                if (!canUsePage('clients')) return;
+                handleNavClick('clients');
+              }}
+              title={isCollapsed ? "Client Portfolio" : undefined}
+              className={cn(
+                "flex items-center gap-3 px-4 py-3 text-sm rounded-xl transition-all w-full text-left group mb-1 shrink-0",
+                displayPage === 'clients'
+                  ? "font-bold text-blue-700 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-900/25"
+                  : "font-medium text-slate-700 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                !canUsePage('clients') && 'hidden',
+                isCollapsed && "md:justify-center md:px-2"
+              )}
+            >
+              <Users className="w-5 h-5 opacity-80 group-hover:opacity-100 transition-opacity shrink-0" />
+              <span className={cn(isCollapsed && "md:hidden")}>Client Portfolio</span>
+            </button>
+          )}
+
           {/* Transactions Collapsible Dropdown (Income + Expenses + Transaction History, merged) */}
           <div className="flex flex-col">
             <button
@@ -602,7 +623,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                     navigateToPage('compliance-tracker');
                     setIsOpen(false);
                   }}
-                  className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-emerald-600 dark:text-emerald-400 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/10 border border-emerald-100/30 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/20 transition-all w-full text-left", displayPage === 'compliance-tracker' && activeEmerald, !isAdmin && 'hidden')}
+                  className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-emerald-600 dark:text-emerald-400 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/10 border border-emerald-100/30 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/20 transition-all w-full text-left", displayPage === 'compliance-tracker' && activeEmerald)}
                 >
                   <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                   Compliance Tracker

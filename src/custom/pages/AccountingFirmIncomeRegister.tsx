@@ -31,9 +31,17 @@ const peso = (n: number): string =>
     maximumFractionDigits: 2,
   })}`;
 
-export default function AccountingFirmIncomeRegister() {
-  const { currentClient } = useAccounting();
+interface AccountingFirmIncomeRegisterProps {
+  Universal?: React.ComponentType<any>;
+}
+
+export default function AccountingFirmIncomeRegister({ Universal }: AccountingFirmIncomeRegisterProps) {
+  const { currentClient, currentClientId, ownerClientId } = useAccounting();
   const navigate = useNavigate();
+  const isExternalClient = Boolean(ownerClientId && currentClientId && currentClientId !== ownerClientId);
+  // External client books default to encoding client sales; firm books default to the read-only register.
+  const [mode, setMode] = useState<'encode' | 'register'>('encode');
+  const today = new Date().toISOString().slice(0, 10);
   const [search, setSearch] = useState('');
   const [monthFilter, setMonthFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PAID' | 'OPEN'>('ALL');
@@ -49,6 +57,16 @@ export default function AccountingFirmIncomeRegister() {
     }
     return map;
   }, [invoices]);
+
+  type RegisterStatus = 'Paid' | 'Partial' | 'Outstanding' | 'Overdue';
+  const statusOf = (inv?: (typeof invoices)[number]): RegisterStatus => {
+    if (!inv) return 'Paid';
+    const paidAmt = Number(inv.amountPaid || 0);
+    if (inv.status === 'Paid' || (inv.amount > 0 && paidAmt >= inv.amount - 0.01)) return 'Paid';
+    if (inv.dueDate && inv.dueDate < today) return 'Overdue';
+    if (inv.status === 'Partial' || paidAmt > 0.004) return 'Partial';
+    return 'Outstanding';
+  };
 
   // Exclude Client Advances (non-VAT balance sheet items) so register matches SLS
   const feeSales = useMemo(() => {
@@ -75,7 +93,7 @@ export default function AccountingFirmIncomeRegister() {
     return feeSales.filter((s) => {
       if (monthFilter !== 'ALL' && !(s.date || '').startsWith(monthFilter)) return false;
       const linkedInv = s.ref ? invoiceByRef.get(s.ref.trim().toLowerCase()) : undefined;
-      const isPaid = linkedInv ? linkedInv.status === 'paid' : true;
+      const isPaid = statusOf(linkedInv) === 'Paid';
       if (statusFilter === 'PAID' && !isPaid) return false;
       if (statusFilter === 'OPEN' && isPaid) return false;
       if (!q) return true;
@@ -115,15 +133,39 @@ export default function AccountingFirmIncomeRegister() {
       Number(s.outputTax || 0).toFixed(2),
       Number(s.amount || 0).toFixed(2),
     ]);
-    generateCSV(`billed-income-register-${monthFilter.toLowerCase()}.csv`, headers, rows);
+    generateCSV(`billed-income-register-${monthFilter.toLowerCase()}.csv`, [headers, ...rows]);
   };
+
+  const modeSwitcher = (
+    <div className="inline-flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+      {([['encode', 'Encode Client Sales'], ['register', 'Billed Service Register']] as const).map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => setMode(key)}
+          className={`px-4 py-2 rounded-lg text-xs font-bold transition ${mode === key ? 'bg-indigo-600 text-white shadow' : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600'}`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+
+  if (isExternalClient && mode === 'encode' && Universal) {
+    return (
+      <div className="space-y-4">
+        {modeSwitcher}
+        <Universal />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-5">
+      {isExternalClient && modeSwitcher}
       <PageHeader
         title="Billed Income & Service Invoice Register"
-        subtitle="Read-only VATable & Non-VAT fee register fed automatically from Billing (Client Advances excluded to match BIR SLS)."
-        icon={Receipt}
+        icon={<Receipt className="w-5 h-5 text-indigo-500" />}
         actions={
           <div className="flex items-center gap-2">
             <button
@@ -268,7 +310,8 @@ export default function AccountingFirmIncomeRegister() {
               ) : (
                 filtered.map((s) => {
                   const linkedInv = s.ref ? invoiceByRef.get(s.ref.trim().toLowerCase()) : undefined;
-                  const isPaid = linkedInv ? linkedInv.status === 'paid' : true;
+                  const status = statusOf(linkedInv);
+                  const isPaid = status === 'Paid';
                   return (
                     <tr key={s.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-700/30">
                       <td className="py-2.5 px-3 whitespace-nowrap font-mono text-slate-600 dark:text-slate-300">
@@ -292,7 +335,7 @@ export default function AccountingFirmIncomeRegister() {
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
-                            <Clock className="w-3 h-3" /> {linkedInv?.status === 'overdue' ? 'Overdue' : 'Open'}
+                            <Clock className="w-3 h-3" /> {status}
                           </span>
                         )}
                       </td>

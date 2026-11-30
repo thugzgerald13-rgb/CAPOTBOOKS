@@ -25,6 +25,8 @@ interface ClientSwitcherProps {
   onSwitch: (clientId: string) => void;
   className?: string;
   buttonClassName?: string;
+  /** Firm's own practice books; pinned above client workspaces. */
+  ownerClientId?: string | null;
 }
 
 /**
@@ -41,8 +43,10 @@ export function ClientSwitcher({
   onSwitch,
   className,
   buttonClassName,
+  ownerClientId,
 }: ClientSwitcherProps) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
   const [pendingId, setPendingId] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -72,6 +76,12 @@ export function ClientSwitcher({
       ),
     [clients]
   );
+  const q = query.trim().toLowerCase();
+  const matches = (c: Client) => !q || `${clientDisplayName(c)} ${c.tin || ''}`.toLowerCase().includes(q);
+  const ownerClient = ownerClientId ? list.find((c) => c.id === ownerClientId) : undefined;
+  const workspaceList = list.filter((c) => c.id !== ownerClientId && matches(c));
+  const showOwner = !!ownerClient && matches(ownerClient);
+  const showSearch = list.length > 3;
   const current = currentClientId ? clients[currentClientId] ?? null : null;
 
   const handleSelect = (id: string) => {
@@ -81,7 +91,63 @@ export function ClientSwitcher({
     }
     setPendingId(id);
     setOpen(false);
+    setQuery('');
     onSwitch(id);
+  };
+
+  const renderItem = (c: Client, isFirm: boolean) => {            
+              const active = c.id === currentClientId;
+              const pending = c.id === pendingId;
+              return (
+                <li key={c.id}>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    onClick={() => handleSelect(c.id)}
+                    className={cn(
+                      'flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors',
+                      active
+                        ? 'bg-blue-50 dark:bg-blue-900/20'
+                        : 'hover:bg-surface-subtle'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
+                        active
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
+                      )}
+                    >
+                      {active ? <Check className="h-3 w-3" /> : <Building2 className="h-3 w-3" />}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span
+                        className={cn(
+                          'block truncate text-sm',
+                          active
+                            ? 'font-bold text-blue-700 dark:text-blue-300'
+                            : 'font-medium text-text-primary'
+                        )}
+                      >
+                        {clientDisplayName(c)}
+                        {isFirm && <span className="ml-1.5 rounded bg-indigo-100 px-1 py-0.5 align-middle text-[9px] font-black text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">FIRM</span>}
+                        <span className={cn('ml-1.5 rounded px-1 py-0.5 align-middle text-[9px] font-black', c.vatRegistrationType === 'non-vat' ? 'bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300')}>{c.vatRegistrationType === 'non-vat' ? 'NON-VAT' : 'VAT'}</span>
+                      </span>
+                      <span className="block truncate text-[11px] text-text-muted">
+                        {c.tin ? `TIN ${c.tin}` : 'No TIN on file'}
+                        {pending && (
+                          <span className="ml-2 font-semibold text-blue-500">switching…</span>
+                        )}
+                      </span>
+                    </span>
+                    {pending && (
+                      <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-blue-500" />
+                    )}
+                  </button>
+                </li>
+              );
   };
 
   return (
@@ -120,59 +186,32 @@ export function ClientSwitcher({
               {list.length} client{list.length === 1 ? '' : 's'} available
             </p>
           </div>
+          {showSearch && (
+            <div className="border-b border-border px-3 py-2">
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search clients or TIN…"
+                className="w-full rounded-md border border-border bg-transparent px-2 py-1 text-xs"
+                autoFocus
+              />
+            </div>
+          )}
           <ul className="max-h-72 overflow-y-auto py-1" role="listbox">
-            {list.map((c) => {
-              const active = c.id === currentClientId;
-              const pending = c.id === pendingId;
-              return (
-                <li key={c.id}>
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={active}
-                    onClick={() => handleSelect(c.id)}
-                    className={cn(
-                      'flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors',
-                      active
-                        ? 'bg-blue-50 dark:bg-blue-900/20'
-                        : 'hover:bg-surface-subtle'
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full',
-                        active
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
-                      )}
-                    >
-                      {active ? <Check className="h-3 w-3" /> : <Building2 className="h-3 w-3" />}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span
-                        className={cn(
-                          'block truncate text-sm',
-                          active
-                            ? 'font-bold text-blue-700 dark:text-blue-300'
-                            : 'font-medium text-text-primary'
-                        )}
-                      >
-                        {clientDisplayName(c)}
-                      </span>
-                      <span className="block truncate text-[11px] text-text-muted">
-                        {c.tin ? `TIN ${c.tin}` : 'No TIN on file'}
-                        {pending && (
-                          <span className="ml-2 font-semibold text-blue-500">switching…</span>
-                        )}
-                      </span>
-                    </span>
-                    {pending && (
-                      <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin text-blue-500" />
-                    )}
-                  </button>
-                </li>
-              );
-            })}
+            {showOwner && ownerClient && (
+              <>
+                <li className="px-3 pt-1 text-[10px] font-bold uppercase tracking-wider text-text-muted">Firm Practice Books</li>
+                {renderItem(ownerClient, true)}
+              </>
+            )}
+            {workspaceList.length > 0 && (
+              <li className="px-3 pt-2 text-[10px] font-bold uppercase tracking-wider text-text-muted">Client Workspaces</li>
+            )}
+            {workspaceList.map((c) => renderItem(c, false))}
+            {!showOwner && workspaceList.length === 0 && (
+              <li className="px-3 py-3 text-center text-xs text-text-muted">No clients match.</li>
+            )}
           </ul>
         </div>
       )}

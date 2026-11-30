@@ -121,7 +121,7 @@ export const BUNDLES: BundleDef[] = [
     id: 'practice',
     label: 'Accountant Practice',
     tagline: 'Every available module, built for multi-client work',
-    modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team'],
+    modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'],
     monthly: 1349,
     audience: 'accountant',
   },

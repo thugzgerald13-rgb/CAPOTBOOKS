@@ -257,21 +257,61 @@ export function BIRForms() {
   const [ebirYear, setEbirYear] = useState(new Date().getFullYear());
   const [ebirMonth, setEbirMonth] = useState(new Date().getMonth() + 1);
   const [ebirQuarter, setEbirQuarter] = useState(1);
-  const birFormPermissionId: Record<string, string> = { '2550Q': '2550q', '1701Q': '1701q', '2551Q': '2551q', '1601-C': '1601c', '0619-E': '0619e', '1601-EQ': '1601eq' };
+  const birFormPermissionId: Record<string, string> = {
+    '2550Q': '2550q',
+    '1701Q': '1701q',
+    '1701': '1701',
+    '1701A': '1701a',
+    '1702Q': '1702q',
+    '1702RT': '1702rt',
+    '2551Q': '2551q',
+    '1601-C': '1601c',
+    '0619-E': '0619e',
+    '1601-EQ': '1601eq',
+    'ebirforms': 'ebirforms',
+  };
+  const catalogDropdownForms = new Set(['2550Q', '1701Q', '2551Q', '1601-C', '0619-E', '1601-EQ']);
+  const canOpenBirForm = (type: string): boolean => {
+    if (catalogDropdownForms.has(type)) {
+      return canBirDropdown('bir_form', birFormPermissionId[type]);
+    }
+    const mapped = birFormPermissionId[type];
+    return (
+      (Boolean(mapped) && canBirDropdown('bir_form', mapped)) ||
+      canBirDropdown('bir_form', '1701q') ||
+      canBirAction('view')
+    );
+  };
   // Applicable BIR forms are derived from the active client/business profile:
   // taxpayer classification, VAT registration type, income-tax regime, deduction
-  // method, and any user-added additional BIR forms. Only the six forms that have
-  // full manual data-entry UI here are selectable as tabs; the eBIRForms generator
-  // dropdown above already offers every applicable form from the full catalog.
+  // method, and any user-added additional BIR forms. Corporate & annual returns
+  // plus eBIRForms are included so Non-VAT Corporations and GPPs are never locked out.
   const applicableIds = new Set([...applicableEbirForms.routine, ...applicableEbirForms.adhoc].map(f => f.id));
-  const allowedBirFormTypes = ['2550Q', '1701Q', '2551Q', '1601-C', '0619-E', '1601-EQ']
-    .filter(type => applicableIds.has(type))
-    .filter(type => canBirDropdown('bir_form', birFormPermissionId[type]));
+  const allowedBirFormTypes = [
+    'ebirforms',
+    '2550Q',
+    '1701Q',
+    '1701',
+    '1701A',
+    '1702Q',
+    '1702RT',
+    '2551Q',
+    '1601-C',
+    '0619-E',
+    '1601-EQ',
+  ]
+    .filter(
+      type =>
+        type === 'ebirforms' ||
+        applicableIds.has(type) ||
+        (type === '1702RT' && (applicableIds.has('1702EX') || applicableIds.has('1702MX')))
+    )
+    .filter(type => canOpenBirForm(type));
   useEffect(() => {
-    if (!canBirDropdown('bir_form', birFormPermissionId[activeFormType]) && allowedBirFormTypes.length > 0) {
+    if (!canOpenBirForm(activeFormType) && allowedBirFormTypes.length > 0) {
       setActiveFormType(allowedBirFormTypes[0] as typeof activeFormType);
     }
-  }, [activeFormType, canBirDropdown, allowedBirFormTypes.join('|')]);
+  }, [activeFormType, canBirDropdown, canBirAction, allowedBirFormTypes.join('|')]);
 
   // Query configurations use the real device date; DAT no longer controls forms.
   const effectiveYear = new Date().getFullYear();
@@ -452,8 +492,9 @@ export function BIRForms() {
       };
     }
 
-    // Filter Sales
+    // Filter Sales (excluding non-revenue Client Advances reimbursements)
     const salesList = birSales.filter(s => {
+      if (String(s.vatType || '').toLowerCase() === 'advances') return false;
       const d = new Date(s.date);
       if (isNaN(d.getTime())) return false;
       const isYear = d.getFullYear() === selectedYear;
@@ -517,12 +558,14 @@ export function BIRForms() {
     quarterlyWhtPurchases.forEach(p => {
       const atcCode = p.atcCode || 'UNCLASSIFIED';
       const description = p.category || p.description || 'Withholding tax';
-      const rate = Number(p.whtRate || 0);
+      const whtRate = Number(p.whtRate || 0);
+      const normalizedRate = whtRate > 1 ? whtRate / 100 : whtRate;
       if (!quarterlyAtcGrid[atcCode]) {
-        quarterlyAtcGrid[atcCode] = { atcCode, description, baseAmount: 0, rate, taxWithheld: 0 };
+        quarterlyAtcGrid[atcCode] = { atcCode, description, baseAmount: 0, rate: normalizedRate, taxWithheld: 0 };
       }
-      const wht = Number(p.whtAmount || 0);
-      const baseAmount = rate > 0 ? wht / (rate / 100) : Number(p.amount || 0);
+      const netAmt = Number(p.amount || 0);
+      const wht = Number(p.whtAmount || 0) || netAmt * normalizedRate;
+      const baseAmount = normalizedRate > 0 && Number(p.whtAmount || 0) > 0 ? wht / normalizedRate : netAmt;
       quarterlyAtcGrid[atcCode].baseAmount += baseAmount;
       quarterlyAtcGrid[atcCode].taxWithheld += wht;
     });

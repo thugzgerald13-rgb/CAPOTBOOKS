@@ -67,6 +67,7 @@ export const SWAPPABLE_SLOTS: readonly SlotDef[] = [
   page('cash-receipt', 'Cash Receipt Journal', 'Accounting Books'),
   page('cash-disbursement', 'Cash Disbursement Journal', 'Accounting Books'),
   page('books', 'Books landing page', 'Accounting Books'),
+  page('bank-reconciliation', 'Bank Reconciliation', 'Accounting Books'),
   // Reports
   page('trialbalance', 'Trial Balance', 'Reports'),
   page('pl', 'Profit & Loss', 'Reports'),
@@ -284,6 +285,41 @@ export function useUiVariants(): boolean {
   return loaded;
 }
 
+/** Accounting-firm suite: slot -> variant id applied by default to accountant roles. */
+export const ACCOUNTING_FIRM_SUITE_PRESET: Readonly<Record<string, string>> = {
+  'page.dashboard': 'accounting-firm-dashboard',
+  'page.billing': 'accounting-firm-billing',
+  'page.sales': 'accounting-firm-income-register',
+  'page.compliance-tracker': 'accounting-firm-tax-matrix',
+  'page.clients': 'accounting-firm-clients',
+  'page.books': 'accounting-firm-close-workspace',
+  'page.files': 'accounting-firm-pbc-hub',
+  'action.header.quick-add.sales': 'accounting-firm-hide-quick-add-sales',
+};
+
+let accountRole: string | null = null;
+
+/** Tell the variant resolver which role is signed in (enables the firm-suite fallback). */
+export function setUiVariantAccountRole(role: string | null | undefined) {
+  const next = role || null;
+  if (next === accountRole) return;
+  accountRole = next;
+  emit();
+}
+
+const usesFirmPreset = () => accountRole === 'accountant' || accountRole === 'accounting_firm';
+
+/** Explicit assignment wins ('universal' forces default); else the firm preset for accountant roles. */
+function effectiveVariantId(slotId: string, isRegistered: (id: string) => boolean): string | undefined {
+  const explicit = assignments[slotId];
+  if (explicit) return explicit === 'universal' ? undefined : explicit;
+  if (usesFirmPreset()) {
+    const preset = ACCOUNTING_FIRM_SUITE_PRESET[slotId];
+    if (preset && isRegistered(preset)) return preset;
+  }
+  return undefined;
+}
+
 export function getAssignedVariantId(slotId: string): string | undefined {
   return assignments[slotId];
 }
@@ -293,7 +329,7 @@ export function getAssignedVariantId(slotId: string): string | undefined {
 // ---------------------------------------------------------------------------
 
 export function resolveComponentVariant(slotId: string): RegisteredComponentVariant | null {
-  const variantId = assignments[slotId];
+  const variantId = effectiveVariantId(slotId, (id) => !!componentVariants.get(slotId)?.has(id));
   if (!variantId) return null;
   const found = componentVariants.get(slotId)?.get(variantId) ?? null;
   if (!found) console.warn(`[ui-variants] "${slotId}" is assigned unknown variant "${variantId}" — using universal UI.`);
@@ -310,7 +346,7 @@ export function applyActionOverride<T extends ActionItem>(
   slotId: string,
   base: T,
 ): (T & { onSelect?: ActionOverride['onSelect'] }) | null {
-  const variantId = assignments[slotId];
+  const variantId = effectiveVariantId(slotId, (id) => !!actionVariants.get(slotId)?.has(id));
   const variant = variantId ? actionVariants.get(slotId)?.get(variantId) : undefined;
   if (!variant) return base;
   const o = variant.override;

@@ -26,7 +26,7 @@ function useClickOutside<T extends HTMLElement>(onOutside: () => void) {
 }
 
 export function Header({ onMenuClick }: HeaderProps) {
-  const { clients, currentClient, currentClientId, setCurrentClientId, isDarkMode, setDarkMode, isSyncing, navigateToPage, showToast } = useAccounting();
+  const { clients, currentClient, currentClientId, setCurrentClientId, isDarkMode, setDarkMode, isSyncing, navigateToPage, showToast, ownerClientId } = useAccounting();
   const { user, isAdmin, userRole, signOut, isSubuser, hasPermission } = useAuth();
   const canUse = (permission: string) => !isSubuser || hasPermission(permission);
   const navigate = useNavigate();
@@ -35,14 +35,25 @@ export function Header({ onMenuClick }: HeaderProps) {
   // available, the company name becomes a clickable client switcher — the
   // /clients management page itself is locked behind `manage_settings`, which
   // staff never hold, so this header control is their only switch surface.
-  const canSwitchClient = Object.keys(clients).length > 1;
+  const clientCount = Object.keys(clients).length;
+  const canSwitchClient = clientCount > 1 || (userRole === 'accountant' && clientCount > 0);
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const deadlineAlerts = (currentClient?.taxDeadlines || [])
+    .filter(d => d.status !== 'Filed' && d.status !== 'Paid' && d.dueDate)
+    .map(d => {
+      const days = Math.round((new Date(d.dueDate).getTime() - new Date(todayIso).getTime()) / 86400000);
+      return { d, days };
+    })
+    .filter(x => Number.isFinite(x.days) && x.days <= 14)
+    .sort((a, b) => a.days - b.days)
+    .slice(0, 8);
   const handleSwitchClient = (id: string) => {
     const target = clients[id];
     setCurrentClientId(id);
     // A client switch reloads the active permission set in AuthContext (which
     // clears grants mid-switch to prevent leakage). Land on the open dashboard
     // route so the route guard never bounces a mid-switch page to "/".
-    navigate('/');
+    if (isSubuser) navigate('/');
     if (target) showToast(`Switched to ${clientDisplayName(target)}`);
   };
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -113,6 +124,7 @@ export function Header({ onMenuClick }: HeaderProps) {
                 clients={clients}
                 currentClientId={currentClientId}
                 onSwitch={handleSwitchClient}
+                ownerClientId={ownerClientId}
                 buttonClassName="text-lg md:text-xl font-bold text-slate-800 dark:text-white"
               />
             ) : (
@@ -193,7 +205,7 @@ export function Header({ onMenuClick }: HeaderProps) {
               aria-label="Notifications"
             >
               <Bell className="w-5 h-5" />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-slate-50 dark:ring-slate-900" />
+              {deadlineAlerts.length > 0 && <span className={cn("absolute top-1.5 right-1.5 w-2 h-2 rounded-full ring-2 ring-slate-50 dark:ring-slate-900", deadlineAlerts.some(x => x.days < 0) ? "bg-red-500" : "bg-amber-500")} />}
             </button>
             {notifOpen && (
               <div className="absolute right-0 mt-2 w-80 card-surface shadow-pop animate-scale-in z-40 overflow-hidden">
@@ -202,26 +214,24 @@ export function Header({ onMenuClick }: HeaderProps) {
                   <button onClick={() => setNotifOpen(false)} className="text-text-muted hover:text-text-primary"><X className="w-4 h-4" /></button>
                 </div>
                 <div className="max-h-72 overflow-y-auto py-2">
-                  <div className="px-4 py-3 flex gap-3 hover:bg-surface-subtle">
-                    <div className="w-8 h-8 rounded-full bg-emerald-100 dark:bg-emerald-900/40 flex items-center justify-center shrink-0">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-text-primary">All changes saved to cloud</p>
-                      <p className="text-xs text-text-muted">Your data is up to date.</p>
-                    </div>
-                  </div>
-                  <div className="px-4 py-3 flex gap-3 hover:bg-surface-subtle">
-                    <div className="w-8 h-8 rounded-full bg-amber-100 dark:bg-amber-900/40 flex items-center justify-center shrink-0">
-                      <Bell className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-text-primary">Compliance reminders appear here</p>
-                      <p className="text-xs text-text-muted">Filing deadlines and BIR alerts will show in this panel.</p>
-                    </div>
-                  </div>
-                  <div className="px-4 py-3 text-center">
-                    <Badge variant="success" dot>You're all caught up</Badge>
+                  {deadlineAlerts.map(({ d, days }) => (
+                    <button
+                      key={d.id}
+                      onClick={() => { navigateToPage('compliance-tracker'); setNotifOpen(false); }}
+                      className="w-full text-left px-4 py-3 flex gap-3 hover:bg-surface-subtle"
+                    >
+                      <div className={cn("w-8 h-8 rounded-full flex items-center justify-center shrink-0", days < 0 ? "bg-red-100 dark:bg-red-900/40" : "bg-amber-100 dark:bg-amber-900/40")}>
+                        <Bell className={cn("w-4 h-4", days < 0 ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400")} />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-text-primary truncate">{d.title || d.formType} · {d.period}</p>
+                        <p className="text-xs text-text-muted">{days < 0 ? `Overdue by ${-days} day${days === -1 ? '' : 's'}` : days === 0 ? 'Due today' : `Due in ${days} day${days === 1 ? '' : 's'}`} ({d.dueDate})</p>
+                      </div>
+                    </button>
+                  ))}
+                  <div className="px-4 py-3 text-center space-y-2">
+                    {deadlineAlerts.length === 0 && <Badge variant="success" dot>You're all caught up</Badge>}
+                    <button onClick={() => { navigateToPage('compliance-tracker'); setNotifOpen(false); }} className="block w-full text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline">Open Compliance Tracker</button>
                   </div>
                 </div>
               </div>

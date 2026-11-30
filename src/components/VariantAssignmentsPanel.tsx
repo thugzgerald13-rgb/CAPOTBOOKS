@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ACCOUNTING_FIRM_SUITE_PRESET,
   SWAPPABLE_SLOTS,
   listVariantsForSlot,
   loadDeveloperVariantAssignments,
@@ -70,6 +71,32 @@ export function VariantAssignmentsPanel({ users, planOptions }: PanelProps) {
     }
   };
 
+  const applyPreset = async (reset: boolean) => {
+    if (!target) return;
+    setSaving(true);
+    setError('');
+    try {
+      const entries = Object.entries(ACCOUNTING_FIRM_SUITE_PRESET)
+        .filter(([slotId, id]) => reset || listVariantsForSlot(slotId).some((v) => v.id === id));
+      const applied: VariantAssignment[] = [];
+      for (const [slotId, id] of entries) {
+        const variantId = reset ? 'universal' : id;
+        await saveDeveloperVariantAssignment(scope, target, slotId, variantId);
+        applied.push({ scope_type: scope, scope_key: target, slot_id: slotId, variant_id: variantId });
+      }
+      setRows((current) => [
+        ...current.filter((r) => !(r.scope_type === scope && r.scope_key === target && applied.some((a) => a.slot_id === r.slot_id))),
+        ...applied,
+      ]);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      setError(message);
+      alert(`Could not apply preset: ${message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <section className="rounded-xl border border-fuchsia-200 dark:border-fuchsia-900 bg-white dark:bg-slate-900 p-4 mb-6">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -106,6 +133,11 @@ export function VariantAssignmentsPanel({ users, planOptions }: PanelProps) {
             </select>
           </label>
         )}
+      </div>
+
+      <div className="flex flex-wrap gap-2 mb-3">
+        <button type="button" className="px-3 py-1.5 rounded-lg bg-fuchsia-600 text-white text-xs font-bold disabled:opacity-50" disabled={saving || !target} onClick={() => void applyPreset(false)}>Apply Accounting Firm Suite</button>
+        <button type="button" className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 disabled:opacity-50" disabled={saving || !target} onClick={() => void applyPreset(true)}>Reset to Universal</button>
       </div>
 
       {error && (

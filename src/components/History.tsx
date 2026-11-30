@@ -934,8 +934,15 @@ export function History() {
       const isNonVat = p.vatType === 'non-vat';
       const isZeroRated = p.vatType === 'zero-rated';
       const grossTotal = p.amount + (p.inputTax || 0);
-      
-      const monthStr = p.date.split('/')[0] + '/' + p.date.split('/')[1] + '/' + p.date.split('/')[2];
+
+      const rawDate = String(p.date || '').trim();
+      const parts = rawDate.includes('-') ? rawDate.slice(0, 10).split('-') : rawDate.split('/');
+      const monthStr =
+        rawDate.includes('-') && parts.length === 3
+          ? `${parts[1].padStart(2, '0')}/${parts[2].padStart(2, '0')}/${parts[0]}`
+          : parts.length === 3
+          ? `${parts[0].padStart(2, '0')}/${parts[1].padStart(2, '0')}/${parts[2]}`
+          : rawDate;
       
       return [
         monthStr,
@@ -1006,7 +1013,7 @@ export function History() {
       ]
     ];
     
-    const dataRows = sales.map(s => {
+    const dataRows = slsSales.map(s => {
       // Legacy entries (saved before Net of VAT / Output Tax were tracked per-entry) stored
       // `amount` as the NET figure with a flat 12% always added on top. New entries store
       // `amount` as the GROSS figure with netOfVat/outputTax computed from vatType.
@@ -1033,7 +1040,7 @@ export function History() {
       ];
     });
 
-    const computeRow = (s: typeof sales[number]) => {
+    const computeRow = (s: typeof slsSales[number]) => {
       const hasVatBreakdown = s.outputTax !== undefined && s.netOfVat !== undefined;
       const outputTax = hasVatBreakdown ? s.outputTax : s.amount * 0.12;
       const netOfVat = hasVatBreakdown ? s.netOfVat : s.amount;
@@ -1043,12 +1050,12 @@ export function History() {
 
     const totalRow = [
       'Grand Total :', '', '', '', '',
-      sales.reduce((sum, s) => sum + computeRow(s).grossTotal, 0),
-      sales.reduce((sum, s) => sum + (s.vatType === 'VAT Exempt' ? computeRow(s).grossTotal : 0), 0),
-      sales.reduce((sum, s) => sum + (s.vatType === 'Zero-Rated' ? computeRow(s).grossTotal : 0), 0),
-      sales.reduce((sum, s) => sum + ((s.vatType === 'VAT Exempt' || s.vatType === 'Zero-Rated') ? 0 : computeRow(s).netOfVat), 0),
-      sales.reduce((sum, s) => sum + computeRow(s).outputTax, 0),
-      sales.reduce((sum, s) => sum + computeRow(s).grossTotal, 0)
+      slsSales.reduce((sum, s) => sum + computeRow(s).grossTotal, 0),
+      slsSales.reduce((sum, s) => sum + (s.vatType === 'VAT Exempt' ? computeRow(s).grossTotal : 0), 0),
+      slsSales.reduce((sum, s) => sum + (s.vatType === 'Zero-Rated' ? computeRow(s).grossTotal : 0), 0),
+      slsSales.reduce((sum, s) => sum + ((s.vatType === 'VAT Exempt' || s.vatType === 'Zero-Rated') ? 0 : computeRow(s).netOfVat), 0),
+      slsSales.reduce((sum, s) => sum + computeRow(s).outputTax, 0),
+      slsSales.reduce((sum, s) => sum + computeRow(s).grossTotal, 0)
     ];
 
     const finalData = [...headerRows, ...dataRows, totalRow, [''], ['END OF REPORT']];

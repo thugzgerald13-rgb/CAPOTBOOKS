@@ -285,7 +285,20 @@ const TIN_ENTRIES_COLUMNS = 'id,party_type,tin,name,address';
 const TAX_DEADLINES_COLUMNS = 'id,form_type,title,period,due_date,status,tax_status,amount_due,date_filed,date_paid,reference_no,confirmation_no,notes';
 const BANK_ACCOUNTS_COLUMNS = 'id,bank_name,account_number,balance';
 const ASSET_LAPSING_COLUMNS = 'id,date_purchased,invoice_no,description,cost,useful_life_years,salvage_value';
-const BILLING_INVOICES_COLUMNS = 'id,date,due_date,invoice_no,customer_tin,customer_name,customer_address,customer_email,vat_type,line_items,discount_percent,template_id,amount,net_of_vat,output_tax,description,status,payment_type,date_paid,is_recurring,recurrence_frequency,next_billing_date,parent_invoice_id';
+const BILLING_INVOICES_BASE_COLUMNS = 'id,date,due_date,invoice_no,customer_tin,customer_name,customer_address,customer_email,vat_type,line_items,discount_percent,template_id,amount,net_of_vat,output_tax,description,status,payment_type,date_paid,is_recurring,recurrence_frequency,next_billing_date,parent_invoice_id';
+const BILLING_INVOICES_COLUMNS = BILLING_INVOICES_BASE_COLUMNS + ',amount_paid,payments';
+const BILLING_PARTIAL_CACHE_KEY = 'capot.billingPartialCache.v1';
+const isMissingBillingPartialColumn = (error: any) => /amount_paid|payments/i.test(String(error?.message || error?.details || '')) || error?.code === '42703' || error?.code === 'PGRST204';
+const readBillingPartialCache = (): Record<string, { amountPaid?: number; payments?: any[] }> => {
+  try { return JSON.parse(localStorage.getItem(BILLING_PARTIAL_CACHE_KEY) || '{}') || {}; } catch { return {}; }
+};
+const writeBillingPartialCache = (id: string, invoice: any) => {
+  try {
+    const cache = readBillingPartialCache();
+    cache[`${id}`] = { amountPaid: Number(invoice.amountPaid || 0), payments: Array.isArray(invoice.payments) ? invoice.payments : [] };
+    localStorage.setItem(BILLING_PARTIAL_CACHE_KEY, JSON.stringify(cache));
+  } catch { /* ignore quota/availability */ }
+};
 const SNAPSHOTS_COLUMNS = 'report_type,data';
 
 // The `clients` table also carries a legacy `data` jsonb blob plus `address`,
@@ -465,7 +478,11 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     cachedFullFetch('tax_deadlines', TAX_DEADLINES_COLUMNS),
     cachedFullFetch('bank_accounts', BANK_ACCOUNTS_COLUMNS),
     cachedFullFetch('asset_lapsing_schedule', ASSET_LAPSING_COLUMNS),
-    cachedFullFetch('billing_invoices', BILLING_INVOICES_COLUMNS),
+    (async () => {
+      const res: any = await cachedFullFetch('billing_invoices', BILLING_INVOICES_COLUMNS);
+      if (res.error && isMissingBillingPartialColumn(res.error)) return supabase.from('billing_invoices').select(BILLING_INVOICES_BASE_COLUMNS).eq('client_id', clientId);
+      return res;
+    })(),
     cachedFullFetch('financial_report_snapshots', SNAPSHOTS_COLUMNS),
   ];
 
@@ -561,7 +578,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     taxDeadlines: tdRows.map((r:any)=>({id:strId(r.id),formType:r.form_type,title:r.title,period:r.period,dueDate:rowDate(r.due_date),status:r.status,taxStatus:r.tax_status||undefined,amountDue:r.amount_due==null?undefined:Number(r.amount_due),dateFiled:rowDate(r.date_filed)||undefined,datePaid:rowDate(r.date_paid)||undefined,referenceNo:r.reference_no||undefined,confirmationNo:r.confirmation_no||undefined,notes:r.notes||undefined})),
     bankAccounts: baRows.map((r:any)=>({id:strId(r.id),bankName:r.bank_name,accountNumber:r.account_number,balance:Number(r.balance||0)})),
     assetLapsingSchedule: alsRows.map((r:any)=>({id:strId(r.id),datePurchased:rowDate(r.date_purchased),invoiceNo:r.invoice_no||'',description:r.description,cost:Number(r.cost||0),usefulLifeYears:Number(r.useful_life_years||0),salvageValue:Number(r.salvage_value||0)})),
-    billingInvoices: biRows.map((r:any)=>({id:strId(r.id),date:rowDate(r.date),dueDate:rowDate(r.due_date),invoiceNo:r.invoice_no,customerTin:r.customer_tin||'',customerName:r.customer_name||'',customerAddress:r.customer_address||'',customerEmail:r.customer_email||undefined,vatType:r.vat_type||'',lineItems:Array.isArray(r.line_items)?r.line_items:[],discountPercent:Number(r.discount_percent||0),templateId:r.template_id||undefined,amount:Number(r.amount||0),netOfVat:Number(r.net_of_vat||0),outputTax:Number(r.output_tax||0),description:r.description||undefined,status:r.status,paymentType:r.payment_type||undefined,datePaid:rowDate(r.date_paid)||undefined,isRecurring:!!r.is_recurring,recurrenceFrequency:r.recurrence_frequency||undefined,nextBillingDate:rowDate(r.next_billing_date)||undefined,parentInvoiceId:r.parent_invoice_id||undefined})),
+    billingInvoices: biRows.map((r:any)=>({id:strId(r.id),date:rowDate(r.date),dueDate:rowDate(r.due_date),invoiceNo:r.invoice_no,customerTin:r.customer_tin||'',customerName:r.customer_name||'',customerAddress:r.customer_address||'',customerEmail:r.customer_email||undefined,vatType:r.vat_type||'',lineItems:Array.isArray(r.line_items)?r.line_items:[],discountPercent:Number(r.discount_percent||0),templateId:r.template_id||undefined,amount:Number(r.amount||0),netOfVat:Number(r.net_of_vat||0),outputTax:Number(r.output_tax||0),description:r.description||undefined,status:r.status,paymentType:r.payment_type||undefined,datePaid:rowDate(r.date_paid)||undefined,isRecurring:!!r.is_recurring,recurrenceFrequency:r.recurrence_frequency||undefined,nextBillingDate:rowDate(r.next_billing_date)||undefined,parentInvoiceId:r.parent_invoice_id||undefined,amountPaid:r.amount_paid!=null?Number(r.amount_paid):(readBillingPartialCache()[strId(r.id)]?.amountPaid),payments:Array.isArray(r.payments)?r.payments:(readBillingPartialCache()[strId(r.id)]?.payments)})),
   };
 
   snapshotRows.forEach((r:any)=>{
@@ -1917,7 +1934,12 @@ export function AccountingProvider({
   const saveBillingInvoice = async (id: string, invoice: any) => {
     if (!user || !currentClientId) return;
     const row = { id: String(id), client_id: currentClientId, date: invoice.date || null, due_date: invoice.dueDate || null, invoice_no: invoice.invoiceNo || '', customer_tin: invoice.customerTin || null, customer_name: invoice.customerName || null, customer_address: invoice.customerAddress || null, customer_email: invoice.customerEmail || null, vat_type: invoice.vatType || null, line_items: Array.isArray(invoice.lineItems) ? invoice.lineItems : [], discount_percent: Number(invoice.discountPercent || 0), template_id: invoice.templateId || null, amount: Number(invoice.amount || 0), net_of_vat: Number(invoice.netOfVat || 0), output_tax: Number(invoice.outputTax || 0), description: invoice.description || null, status: invoice.status || 'Outstanding', payment_type: invoice.paymentType || null, date_paid: invoice.datePaid || null, is_recurring: !!invoice.isRecurring, recurrence_frequency: invoice.recurrenceFrequency || null, next_billing_date: invoice.nextBillingDate || null, parent_invoice_id: invoice.parentInvoiceId || null };
-    const { error } = await supabase.from('billing_invoices').upsert(row, { onConflict: 'id' });
+    const fullRow = { ...row, amount_paid: Number(invoice.amountPaid || 0), payments: Array.isArray(invoice.payments) ? invoice.payments : [] };
+    let { error } = await supabase.from('billing_invoices').upsert(fullRow, { onConflict: 'id' });
+    if (error && isMissingBillingPartialColumn(error)) {
+      writeBillingPartialCache(String(id), invoice);
+      ({ error } = await supabase.from('billing_invoices').upsert(row, { onConflict: 'id' }));
+    }
     if (error) throw error;
     const next = [...((clients[currentClientId]?.billingInvoices || []) as any[]).filter(i => String(i.id) !== String(id)), invoice];
     updateClientState(currentClientId, { billingInvoices: next });
@@ -2426,6 +2448,28 @@ export function AccountingProvider({
       });
     return () => { cancelled = true; };
   }, [currentClientId, clients, user]);
+
+  // Background-hydrate the firm's own (owner) books when another client is active,
+  // so firm-level views (practice hub, billing) have the owner data available.
+  useEffect(() => {
+    if (!user || !isReady || !currentClientId) return;
+    const ownerId = ownerClientId(dataOwnerId);
+    if (ownerId === currentClientId) return;
+    const owner = clients[ownerId] as (Client & { __hydrated?: boolean }) | undefined;
+    if (!owner || owner.__hydrated !== false) return;
+    if (hydratingClientIds.current.has(ownerId)) return;
+    hydratingClientIds.current.add(ownerId);
+    void loadNormalizedClient(ownerId)
+      .then((normalized) => {
+        setClients(prev => {
+          const cur = prev[ownerId];
+          if (!cur) return prev;
+          return { ...prev, [ownerId]: { ...cur, tinLibrary: normalized.tinLibrary ?? { customers: [], suppliers: [] }, sales: normalized.sales ?? [], purchases: normalized.purchases ?? [], expenses: purchasesToExpenses(normalized.purchases ?? []), ...(normalized as any), __hydrated: true } as Client };
+        });
+      })
+      .catch((err) => console.warn('Background owner hydration failed:', err))
+      .finally(() => { hydratingClientIds.current.delete(ownerId); });
+  }, [currentClientId, clients, user, isReady, dataOwnerId]);
 
   const navigateToPage = useCallback((page: string | null) => {
     navigate(page ? `/${page}` : '/');

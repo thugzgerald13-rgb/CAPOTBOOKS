@@ -32,7 +32,12 @@ import {
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { getClientLegalDisplayName } from '../lib/accountingBalances';
+import {
+  getAccountBalances,
+  getClientLegalDisplayName,
+  getProfitAndLossTotals,
+} from '../lib/accountingBalances';
+import { exportAfBundle, toComparativeRows, type AfsSheetRow } from '../lib/afsExport';
 import { cn, generateCSV } from '../lib/utils';
 import { printReportPage } from '../lib/reportPrint';
 import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
@@ -601,9 +606,6 @@ export function ReportCenter() {
     () => (view === 'budget' ? computeBudgetVsActual(currentClient, budgetYear, budgetsByAccount) : []),
     [budgetYear, budgetsByAccount, currentClient, view]
   );
-
-  // Strict developer-only guard (Phase 1 & Phase 2 hidden from non-dev users)
-  if (!isAdmin) return null;
 
   const handleOpenReport = (rep: ReportDefinition) => {
     setActiveReport({

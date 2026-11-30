@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
+import { loadFirmEngagements, type FirmClientEngagement } from '../../lib/firmPracticeStore';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { useAccounting } from '../../context/AccountingContext';
 import { formatTIN } from '../../lib/utils';
@@ -65,7 +66,19 @@ function allocateBillingLineGrossAmounts(lines: BillingInvoiceLineItem[], grossT
 }
 
 export default function AccountingFirmBilling() {
-  const { currentClient, currentClientId, saveClient, saveBillingInvoice, deleteBillingInvoice, saveSale, deleteSale, saveJournalEntry, saveTinEntry, showToast, businessProfile } = useAccounting();
+  const { clients, ownerClientId, setCurrentClientId, currentClient, currentClientId, saveClient, saveBillingInvoice, deleteBillingInvoice, saveSale, deleteSale, saveJournalEntry, saveTinEntry, showToast, businessProfile } = useAccounting();
+  const invoices: BillingInvoice[] = currentClient?.billingInvoices || [];
+  const location = useLocation();
+  const isFirmBooks = Boolean(ownerClientId && currentClientId === ownerClientId);
+  const isExternalClient = Boolean(ownerClientId && currentClientId && currentClientId !== ownerClientId);
+  const billClientParam = useMemo(() => new URLSearchParams(location.search).get('billClient') || '', [location.search]);
+  const [billClientId, setBillClientId] = useState('');
+  const [engagements, setEngagements] = useState<Record<string, FirmClientEngagement>>({});
+  const [prefilledEngagement, setPrefilledEngagement] = useState<FirmClientEngagement | null>(null);
+  const billableClients = useMemo(
+    () => Object.values(clients || {}).filter(c => c.id !== ownerClientId),
+    [clients, ownerClientId]
+  );
   // Invoices issued inside a client workspace belong to that active client,
   // falling back to the user's own business profile only for missing fields.
   const issuerProfile = currentClient ? {
@@ -145,7 +158,7 @@ export default function AccountingFirmBilling() {
   const [newCustomerEmail, setNewCustomerEmail] = useState('');
   const [isSavingNewCustomer, setIsSavingNewCustomer] = useState(false);
 
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Outstanding' | 'Overdue' | 'Paid' | 'Recurring'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Outstanding' | 'Partial' | 'Overdue' | 'Paid' | 'Recurring'>('All');
   const [payingId, setPayingId] = useState<string | null>(null);
   const [payPaymentType, setPayPaymentType] = useState('Cash');
   const [payAmountInput, setPayAmountInput] = useState<string>('');
@@ -155,38 +168,6 @@ export default function AccountingFirmBilling() {
   const [selectedAdvancePurchaseIds, setSelectedAdvancePurchaseIds] = useState<string[]>([]);
   // The E-Invoice tab is intentionally hidden; EIS actions remain available where permitted.
   const [activeTab, setActiveTab] = useState<'billing' | 'soa'>('billing');
-
-  // Consume 1-click handoff from Firm Receivables & Advances Aging (Bill Advances / SOA)
-  useEffect(() => {
-    try {
-      const raw = sessionStorage.getItem('capot_billing_handoff');
-      if (!raw) return;
-      sessionStorage.removeItem('capot_billing_handoff');
-      const payload = JSON.parse(raw) as {
-        action?: 'bill-advances' | 'soa';
-        customerName?: string;
-        customerTin?: string;
-        customerAddress?: string;
-        purchaseIds?: string[];
-      };
-      if (payload.action === 'soa' && canSoaTab) {
-        setActiveTab('soa');
-      } else if (payload.action === 'bill-advances') {
-        setActiveTab('billing');
-        if (payload.customerName) setCustomerName(payload.customerName);
-        if (payload.customerTin) setCustomerTin(payload.customerTin);
-        if (payload.customerAddress) setCustomerAddress(payload.customerAddress);
-        if (payload.customerName) setAdvancesSearch(payload.customerName);
-        if (Array.isArray(payload.purchaseIds) && payload.purchaseIds.length > 0) {
-          setSelectedAdvancePurchaseIds(payload.purchaseIds.map(String));
-        }
-        setShowAdvancesModal(true);
-      }
-    } catch {
-      // ignore malformed handoff payload
-    }
-  }, [canSoaTab]);
-
   const [templateId, setTemplateId] = useState<string>('builtin-standard-blue');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingTpl, setEditingTpl] = useState<InvoiceTemplate | null>(null);
@@ -259,7 +240,7 @@ export default function AccountingFirmBilling() {
         const acctLower = String(p.accountTitle || '').trim().toLowerCase();
         const detailsLower = `${p.supplierName || ''} ${p.transactionDetails || ''} ${p.invoiceNo || ''}`.toLowerCase();
         const isAdvAccount = advTitles.has(acctLower) || /advance|reimburs|receivable|due from client/i.test(acctLower);
-        const isStatutoryKeyword = /(sss|hdmf|pag-?ibig|philhealth|phic|bir|efps|2550|1601|1701|1702|0619)/i.test(detailsLower);
+        const isStatutoryKeyword = /\b(sss|hdmf|pag-?ibig|philhealth|phic|bir|efps|2550|1601|1701|1702|0619)\b/i.test(detailsLower);
         return isAdvAccount || (isStatutoryKeyword && /advance|receivable|payable|tax|statutory/i.test(acctLower));
       })
       .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')));
@@ -303,16 +284,52 @@ export default function AccountingFirmBilling() {
   const defaultIncomeAccountTitle = defaultIncomeAccount?.name || '';
 
 
+  // Load retainer engagements so firm books can bill accounting clients.
+  useEffect(() => {
+    if (!isFirmBooks || !billableClients.length) return;
+    let cancelled = false;
+    loadFirmEngagements(billableClients.map(c => c.id))
+      .then(result => { if (!cancelled) setEngagements(result); })
+      .catch(() => { /* graceful: dropdown still works without engagements */ });
+    return () => { cancelled = true; };
+  }, [isFirmBooks, billableClients]);
+
+  const applyBillClient = (clientId: string) => {
+    setBillClientId(clientId);
+    const target = clientId ? clients?.[clientId] : undefined;
+    if (!target) { setPrefilledEngagement(null); return; }
+    const address = [target.substreet, target.street, target.barangay, target.district, target.city, target.zipCode].filter(Boolean).join(', ');
+    setCustomerTin(target.tin ? formatTIN(target.tin) : '');
+    setCustomerName(target.name || '');
+    setCustomerAddress(address);
+    setCustomerEmail((target as any).email || '');
+    const engagement = engagements[clientId];
+    if (engagement && Number(engagement.retainerFee) > 0) {
+      setPrefilledEngagement(engagement);
+      setLineItems([{ id: crypto.randomUUID(), description: `Monthly retainer fee - ${target.name || 'client'}`, natureBilling: 'Income', advanceAccountId: '', advanceAccountTitle: '', postingAccountTitle: defaultIncomeAccountTitle, qty: 1, unitPrice: Number(engagement.retainerFee), amount: Number(engagement.retainerFee) }]);
+    } else {
+      setPrefilledEngagement(null);
+    }
+  };
+
+  // Support deep links: /billing?billClient=<clientId>
+  useEffect(() => {
+    if (!isFirmBooks || !billClientParam) return;
+    if (billClientId === billClientParam && (prefilledEngagement?.clientId === billClientParam || !engagements[billClientParam])) return;
+    if (!clients?.[billClientParam]) return;
+    applyBillClient(billClientParam);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFirmBooks, billClientParam, clients, engagements]);
+
   if (!currentClient || !currentClientId) return null;
 
-  const invoices = currentClient.billingInvoices || [];
 
   const cleanLineItems = lineItems.map(item => {
     const legacyAmount = (Number(item.qty) || 0) * (Number(item.unitPrice) || 0);
     return {
       ...item,
       description: item.description.trim(),
-      natureBilling: item.natureBilling === 'Advances' ? 'Advances' : 'Income',
+      natureBilling: (item.natureBilling === 'Advances' ? 'Advances' : 'Income') as 'Income' | 'Advances',
       advanceAccountId: item.natureBilling === 'Advances' ? (String(item.advanceAccountId || '').trim() || defaultAdvanceAccountId) : '',
       advanceAccountTitle: item.natureBilling === 'Advances' ? (String(item.advanceAccountTitle || '').trim() || defaultAdvanceAccountTitle) : '',
       postingAccountTitle: String(item.postingAccountTitle || (item.natureBilling === 'Advances' ? '' : defaultIncomeAccountTitle)).trim(),
@@ -348,7 +365,7 @@ export default function AccountingFirmBilling() {
   const paidCrjIds = new Set(
     (currentClient?.crjEntries || []).map((e: any) => String(e.id || ''))
   );
-  const getStatus = (inv: BillingInvoice): 'Outstanding' | 'Overdue' | 'Paid' => {
+  const getStatus = (inv: BillingInvoice): 'Outstanding' | 'Partial' | 'Overdue' | 'Paid' => {
     const paidAmt = Number(inv.amountPaid || 0);
     if (inv.status === 'Paid' || paidAmt >= inv.amount - 0.01 || paidCrjIds.has(`billing-payment-${inv.id}`)) return 'Paid';
     if (inv.status === 'Partial' || paidAmt > 0.004) return 'Partial';
@@ -861,6 +878,16 @@ export default function AccountingFirmBilling() {
     <div className="w-full flex flex-col">
       <PageHeader title="Billing" icon={<CreditCard className="w-5 h-5 text-indigo-500" />} />
       <div className="p-4 md:p-6 flex-1">
+      {isExternalClient && ownerClientId && (
+        <div className="mx-4 md:mx-6 mt-4 flex items-start justify-between gap-3 flex-wrap rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/30 p-3.5 text-xs text-amber-900 dark:text-amber-200">
+          <div>
+            <span className="font-bold">You are viewing {currentClient.name || 'an accounting client'}'s books.</span> Invoices created here are issued by that client to its own customers. To bill this client for your firm's professional fees, switch to your firm books.
+          </div>
+          <button type="button" onClick={() => setCurrentClientId(ownerClientId)} className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white px-3 py-1.5 font-bold shrink-0">
+            Switch to Firm Books <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       {/* Billing and SOA tabs */}
       <div className="flex items-center justify-between gap-3 flex-wrap mb-5">
         <div className="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
@@ -914,6 +941,16 @@ export default function AccountingFirmBilling() {
             <h3 className="text-sm font-black text-slate-800 dark:text-white mb-1">Customer & invoice details</h3>
             <p className="text-[11px] text-slate-500 mb-4">Choose a saved customer from the TIN Library or enter the buyer details manually.</p>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {isFirmBooks && (
+                <div className="md:col-span-2 lg:col-span-3 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/20 p-3">
+                  <label className="form-label">Bill accounting client</label>
+                  <select aria-label="Bill accounting client" value={billClientId} onChange={e => applyBillClient(e.target.value)} className="form-input">
+                    <option value="">Select an accounting client (optional)</option>
+                    {billableClients.map(c => <option key={c.id} value={c.id}>{c.name}{c.tin ? ` · ${c.tin}` : ''}</option>)}
+                  </select>
+                  <p className="mt-1.5 text-[10px] text-slate-500">Prefills customer details and the retainer fee from the client's engagement.</p>
+                </div>
+              )}
               <div className="md:col-span-2">
                 <label className="form-label">Saved customer</label>
                 <div className="flex flex-col sm:flex-row sm:items-center gap-2">
@@ -1024,6 +1061,18 @@ export default function AccountingFirmBilling() {
                 {isRecurring && <div className="space-y-1"><label className="form-label">Bill frequency</label><select value={recurrenceFrequency} onChange={e => setRecurrenceFrequency(e.target.value as 'Monthly' | 'Quarterly' | 'Annually')} className="form-input max-w-xs"><option value="Monthly">Monthly</option><option value="Quarterly">Quarterly</option><option value="Annually">Annually</option></select><p className="text-[10px] text-slate-500">Next bill: {addInterval(date, recurrenceFrequency)}. On that date, use Generate Next Bill in the recurring schedule to create the next bill with a new Invoice No.</p></div>}
               </div>
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-4 space-y-2 text-xs">
+                {prefilledEngagement && (() => {
+                  const ewtRate = Number(prefilledEngagement.ewtRate) || 0;
+                  const ewtBase = isVatable ? netOfVat : grossAmount;
+                  const ewtAmount = roundMoney(ewtBase * ewtRate);
+                  return (
+                    <div className="rounded-lg border border-indigo-200 dark:border-indigo-900 bg-indigo-50 dark:bg-indigo-950/30 p-2 space-y-1">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">Retainer collection preview ({prefilledEngagement.ewtAtc})</div>
+                      <div className="flex justify-between"><span className="text-slate-500">Creditable EWT ({(ewtRate * 100).toFixed(0)}%)</span><strong>- {money(ewtAmount)}</strong></div>
+                      <div className="flex justify-between"><span className="text-slate-500">Net collectible</span><strong>{money(roundMoney(grossAmount - ewtAmount))}</strong></div>
+                    </div>
+                  );
+                })()}
                 <div className="flex justify-between"><span className="text-slate-500">Subtotal</span><strong>{money(subtotal)}</strong></div>
                 <div className="flex justify-between"><span className="text-slate-500">Discount ({discountRate.toFixed(2)}%)</span><strong>- {money(discountAmount)}</strong></div>
                 {isVatable ? <><div className="flex justify-between"><span className="text-slate-500">Net of VAT (Income net + Advances)</span><strong>{money(netOfVat)}</strong></div><div className="flex justify-between"><span className="text-slate-500">Output VAT on Income only (12%)</span><strong>{money(outputTax)}</strong></div></> : <div className="text-slate-500">{vatType} · No output VAT</div>}
@@ -1256,8 +1305,8 @@ export default function AccountingFirmBilling() {
       </Modal>
       <TemplateEditor open={editorOpen} onClose={() => setEditorOpen(false)} clientId={currentClientId!} docType="billing"
         editing={editingTpl}
-        onSave={(tpl) => { if (!canBillingAction('edit')) { showToast('Your profile does not have permission to edit billing templates.'); return; } import('../lib/invoiceTemplates').then(m => { m.saveTemplate(currentClientId!, tpl); setTemplateId(tpl.id); showToast('Template saved'); }); }}
-        onDelete={(id) => { if (!canBillingAction('delete')) { showToast('Your profile does not have permission to delete billing templates.'); return; } import('../lib/invoiceTemplates').then(m => { m.deleteTemplate(currentClientId!, id); setTemplateId('builtin-standard-blue'); }); }} />
+        onSave={(tpl) => { if (!canBillingAction('edit')) { showToast('Your profile does not have permission to edit billing templates.'); return; } import('../../lib/invoiceTemplates').then(m => { m.saveTemplate(currentClientId!, tpl); setTemplateId(tpl.id); showToast('Template saved'); }); }}
+        onDelete={(id) => { if (!canBillingAction('delete')) { showToast('Your profile does not have permission to delete billing templates.'); return; } import('../../lib/invoiceTemplates').then(m => { m.deleteTemplate(currentClientId!, id); setTemplateId('builtin-standard-blue'); }); }} />
           </div>
 
       {showAdvancesModal && (

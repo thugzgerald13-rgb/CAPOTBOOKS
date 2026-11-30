@@ -434,6 +434,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
     // returned by get_my_account_permissions(), while team subusers use their
     // client-specific effective permissions.
     if (isAdmin || (userRole === 'owner' && !membership.isSubuser && !activePermissionClientId)) return true;
+    // Standalone (non-subuser) accounts with no active permission client must not be locked out.
+    if (
+      !membership.isSubuser && !activePermissionClientId &&
+      (userRole === 'owner' || userRole === 'accountant' || userRole === 'accounting_firm') &&
+      Object.keys(permissions).length === 0
+    ) return true;
     return Boolean(permissions[permission]);
   };
 

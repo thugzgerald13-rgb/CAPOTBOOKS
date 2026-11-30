@@ -98,8 +98,6 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   '/developertools/diagnostics',
   '/diagnostics',
   '/admin/payments',
-  // Report Center & Custom Builder (Phase 1 + Phase 2): developer account only until released
-  '/reports',
   // Pharmacy POS pilot: developer account only until it is enabled for users
   // through the feature-access rules (never added to FEATURE_ALLOWED_PAGE_IDS).
   '/pos',
