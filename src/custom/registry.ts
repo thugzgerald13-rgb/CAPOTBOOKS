@@ -76,6 +76,27 @@ registerComponentVariant('page.dashboard', {
   load: () => import('./pages/AccountingFirmDashboard'),
 });
 
+// Accounting Firm Income Register — replaces the standalone manual Income entry
+// form with a read-only Billed Income & Service Invoice Register (excluding
+// Client Advances to match BIR SLS) so staff don't double-record revenue.
+// Assigned from Developer System Config -> UI Variants -> slot `page.sales`.
+registerComponentVariant('page.sales', {
+  id: 'accounting-firm-income-register',
+  label: 'Accounting Firm — Billed Income & SI Register (Read-Only)',
+  description: 'Replaces manual Income entry with a read-only Service Invoice & Billed Fees register fed from Billing (excludes Client Advances).',
+  load: () => import('./pages/AccountingFirmIncomeRegister'),
+});
+
+// Accounting Firm Quick-Add Cleanup — hides "+ New Income / Sale" from the top
+// header Quick-Add menu so staff bill exclusively through Billing & Invoices.
+// Assigned from Developer System Config -> UI Variants -> slot `action.header.quick-add.sales`.
+registerActionVariant('action.header.quick-add.sales', {
+  id: 'accounting-firm-hide-quick-add-sales',
+  label: 'Accounting Firm — Hide "+ New Income / Sale" Quick-Add',
+  description: 'Hides the standalone Income quick-add shortcut so accounting firm staff use Billing & Invoices instead.',
+  override: { hidden: true },
+});
+
 
 
 
