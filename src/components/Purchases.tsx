@@ -168,7 +168,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     { value: 'w/o', label: 'No withholding', permission: 'none' },
     { value: 'with', label: 'Apply withholding tax', permission: 'withholding' },
   ].filter((option) => canPurchaseDropdown('withholding', option.permission));
-  const { currentClient, currentClientId, currentDat, savePurchase, deletePurchase, showToast, setCurrentDat } = useAccounting();
+  const { currentClient, currentClientId, currentDat, savePurchase, deletePurchase, showToast, setCurrentDat, setHistoryTab, navigateToPage } = useAccounting();
   // Run 009 / T009 — AP aging summary (unpaid = On Account)
   const apAging = useMemo(() => isAP ? computeApAging(currentClient?.purchases || [], new Date().toISOString().split('T')[0]) : null, [currentClient?.purchases, isAP]);
   
@@ -1318,6 +1318,59 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
            </div>
         </div>
       </div>
+
+      {!embedded && (
+        <div className="mt-6 bg-white dark:bg-slate-900/40 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Recent Expense Entries (Last 5)
+            </span>
+            <button
+              type="button"
+              onClick={() => { setHistoryTab('expenses'); navigateToPage('history'); }}
+              className="text-xs font-bold text-amber-600 dark:text-amber-400 hover:underline"
+            >
+              Open Full Expense History →
+            </button>
+          </div>
+          {(() => {
+            const recent = [...(currentClient?.purchases || [])]
+              .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')) || Number(b.id || 0) - Number(a.id || 0))
+              .slice(0, 5);
+            if (recent.length === 0) {
+              return <div className="px-4 py-5 text-xs text-slate-400 text-center">No expense entries recorded yet.</div>;
+            }
+            return (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-bold border-b border-slate-100 dark:border-slate-800">
+                      <th className="px-4 py-2 text-left">Date</th>
+                      <th className="px-4 py-2 text-left">Invoice #</th>
+                      <th className="px-4 py-2 text-left">Supplier</th>
+                      <th className="px-4 py-2 text-left">Account Title</th>
+                      <th className="px-4 py-2 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {recent.map((row: any) => (
+                      <tr key={row.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                        <td className="px-4 py-2 font-mono whitespace-nowrap">{row.date || '—'}</td>
+                        <td className="px-4 py-2 font-mono whitespace-nowrap">{row.invoiceNo || '—'}</td>
+                        <td className="px-4 py-2 font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[200px]">{row.supplierName || '—'}</td>
+                        <td className="px-4 py-2 text-slate-500 truncate max-w-[220px]">{row.accountTitle || '—'}</td>
+                        <td className="px-4 py-2 text-right font-mono font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          ₱{Number(row.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       </div>
     </div>

@@ -90,7 +90,7 @@ const SALES_JOURNAL_PAYMENT_TYPES = ['Credit Card', 'On Account'];
 
 interface SalesEmbeddedProps { embedded?: boolean; editSale?: any | null; onSaved?: () => void; onClose?: () => void; }
 export function Sales({ embedded = false, editSale = null, onSaved, onClose }: SalesEmbeddedProps = {}) {
-  const { currentClient, currentClientId, saveSale, saveTinEntry, showToast } = useAccounting();
+  const { currentClient, currentClientId, saveSale, saveTinEntry, showToast, setHistoryTab, navigateToPage } = useAccounting();
   const { canAction: canSalesAction, canDropdownOption: canSalesDropdown } = useGranularPermissions('sales');
   const paymentTypeOptions = [
     { value: 'Cash', label: 'Cash', permission: 'cash' },
@@ -566,6 +566,59 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
           )}
         </div>
       </div>}
+
+      {!embedded && (
+        <div className="mt-6 bg-white dark:bg-slate-900/40 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-xs font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
+              Recent Income Entries (Last 5)
+            </span>
+            <button
+              type="button"
+              onClick={() => { setHistoryTab('income'); navigateToPage('history'); }}
+              className="text-xs font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
+            >
+              Open Full Income History →
+            </button>
+          </div>
+          {(() => {
+            const recent = [...(currentClient?.sales || [])]
+              .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')) || Number(b.id || 0) - Number(a.id || 0))
+              .slice(0, 5);
+            if (recent.length === 0) {
+              return <div className="px-4 py-5 text-xs text-slate-400 text-center">No income entries recorded yet.</div>;
+            }
+            return (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-bold border-b border-slate-100 dark:border-slate-800">
+                      <th className="px-4 py-2 text-left">Date</th>
+                      <th className="px-4 py-2 text-left">Ref #</th>
+                      <th className="px-4 py-2 text-left">Customer</th>
+                      <th className="px-4 py-2 text-left">Category</th>
+                      <th className="px-4 py-2 text-right">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {recent.map((row: any) => (
+                      <tr key={row.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
+                        <td className="px-4 py-2 font-mono whitespace-nowrap">{row.date || '—'}</td>
+                        <td className="px-4 py-2 font-mono whitespace-nowrap">{row.ref || '—'}</td>
+                        <td className="px-4 py-2 font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[200px]">{row.buyerName || 'Walk-in'}</td>
+                        <td className="px-4 py-2 text-slate-500 truncate max-w-[180px]">{row.incomeType || row.vatType || '—'}</td>
+                        <td className="px-4 py-2 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                          ₱{Number(row.amount || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })()}
+        </div>
+      )}
 
       </div>
     </div>
