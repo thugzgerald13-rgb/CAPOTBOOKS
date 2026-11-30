@@ -109,6 +109,20 @@ registerComponentVariant('page.purchases', {
   load: () => import('./pages/AccountingFirmPurchases'),
 });
 
+// Accounting Firm Multi-Client Compliance Matrix — replaces the single-client
+// Compliance Tracker with a firm-wide matrix (rows = all clients, columns =
+// 2550Q/2551Q, 1601-EQ, 1701Q/1702Q, SSS/HDMF/PhilHealth, AFS/GIS) with
+// interactive Pending/Filed/Paid pills, overdue filters, and a toggle back to
+// the standard single-client Compliance Tracker.
+// Assigned from Developer System Config -> UI Variants -> slot `page.compliance-tracker`.
+registerComponentVariant('page.compliance-tracker', {
+  id: 'accounting-firm-compliance-matrix',
+  label: 'Accounting Firm — Multi-Client Compliance Matrix',
+  description: 'Firm-wide compliance matrix across all clients (2550Q, 1601-EQ, 1701Q/1702Q, SSS/HDMF/PhilHealth, AFS/GIS) with interactive Pending/Filed/Paid pills, overdue filters, and single-client toggle.',
+  load: () => import('./pages/AccountingFirmComplianceMatrix'),
+});
+
+
 
 
 
