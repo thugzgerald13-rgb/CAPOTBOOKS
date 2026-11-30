@@ -133,6 +133,17 @@ registerComponentVariant('page.aging-reports', {
   load: () => import('./pages/AccountingFirmAging'),
 });
 
+// GPP Partner Allocation Schedule — wraps Profit & Loss with a partner
+// profit-sharing % breakdown of Net Income, Partner Capital & Drawings
+// rollforward, and BIR Form 1702-EX / RR 11-2018 EWT share reporting.
+// Assigned from Developer System Config -> UI Variants -> slot `page.pl`.
+registerComponentVariant('page.pl', {
+  id: 'accounting-firm-gpp-allocation',
+  label: 'Accounting Firm — GPP Partner Allocation Schedule (P&L)',
+  description: 'Adds a GPP partner profit-sharing % breakdown of Net Income and Partner Drawing/Capital rollforward on top of Profit & Loss for BIR Form 1702-EX.',
+  load: () => import('./pages/AccountingFirmGppAllocation'),
+});
+
 
 
 
