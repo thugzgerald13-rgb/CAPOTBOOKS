@@ -80,7 +80,8 @@ export function mapSaleHistoryRow(s: any) {
     netOfVat: Number(s.net_of_vat || 0),
     outputTax: Number(s.output_tax || 0),
     incomeType: s.income_type,
-    description: s.description,
+    desc: s.description || '',
+    description: s.description || '',
     exemptAmount: Number(s.exempt_amount || 0),
     zeroRatedAmount: Number(s.zero_rated_amount || 0),
     withholdingOption: s.withholding_option,
@@ -109,12 +110,14 @@ export interface HistoryMonthRecords {
  * Fetch the Expense History (purchases) and Income History (sales) records for
  * a single tax month, exactly as the History page displays them. Results are
  * cached per (client, table, month) so the History grid and RELIEF share the
- * same snapshot for the same period.
+ * same snapshot for the same period. Pass `forceRefresh = true` to bypass the
+ * local query cache after edits or manual reloads.
  */
 export async function fetchHistoryMonthRecords(
   clientId: string,
   year: number,
   month: number,
+  forceRefresh = false,
 ): Promise<HistoryMonthRecords> {
   const empty: HistoryMonthRecords = { purchases: [], sales: [], fromCache: false };
   if (!clientId) return empty;
@@ -128,14 +131,16 @@ export async function fetchHistoryMonthRecords(
   // Version the sales cache key so pre-attachment cached records are not reused.
   const salCacheKey = `sales-attachments-v1:${clientId}:month:${periodKey}`;
 
-  const [purCached, salCached] = await Promise.all([
-    getCachedQuery<any[]>(purCacheKey),
-    getCachedQuery<any[]>(salCacheKey),
-  ]);
-  // The cache stores already-mapped records (same shape the History grid
-  // expects), so a cache hit is returned directly without re-mapping.
-  if (purCached && salCached) {
-    return { purchases: purCached, sales: salCached, fromCache: true };
+  if (!forceRefresh) {
+    const [purCached, salCached] = await Promise.all([
+      getCachedQuery<any[]>(purCacheKey),
+      getCachedQuery<any[]>(salCacheKey),
+    ]);
+    // The cache stores already-mapped records (same shape the History grid
+    // expects), so a cache hit is returned directly without re-mapping.
+    if (purCached && salCached) {
+      return { purchases: purCached, sales: salCached, fromCache: true };
+    }
   }
 
   const [purchaseResult, salesResult] = await Promise.all([

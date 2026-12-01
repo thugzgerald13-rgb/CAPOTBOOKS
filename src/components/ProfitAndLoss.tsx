@@ -1,19 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Printer, FileDown } from 'lucide-react';
+import { Printer, FileDown, SlidersHorizontal, EyeOff, Eye, AlertTriangle } from 'lucide-react';
 import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import {
   formatAccountAmount,
   getClientLegalDisplayName,
+  getCoaAccounts,
   getCurrentYear,
   getProfitAndLossForRange,
   getProfitAndLossTotals,
 } from '../lib/accountingBalances';
+import { getNormalSide } from '../lib/journalDefaults';
+import {
+  INDUSTRY_FORMAT_LABELS,
+  INDUSTRY_REPORT_TITLES,
+  computeIncomeStatement,
+  normalizeIndustry,
+  resolveIncomeStatementTemplate,
+  type IncomeStatementTemplate,
+  type IsAccountInput,
+} from '../lib/incomeStatementTemplates';
 import { generateCSV } from '../lib/utils';
 import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
+import { IncomeStatementFormatEditor } from './IncomeStatementFormatEditor';
 
-type BalanceItem = { account_id: string; account_name: string; period_debit?: number; period_credit?: number; balance?: number };
 type PeriodPreset = 'full_year' | 'q1' | 'q2' | 'q3' | 'q4' | 'this_month' | 'ytd' | 'custom';
 
 function resolveRange(year: number, preset: PeriodPreset, customStart: string, customEnd: string) {
@@ -82,15 +93,37 @@ export function ProfitAndLoss() {
   const [reportError, setReportError] = useState<string | null>(null);
   const [drilldown, setDrilldown] = useState<DrilldownTarget | null>(null);
 
+  // Format customization state
+  const [isCustomizing, setIsCustomizing] = useState<boolean>(false);
+  const [editorInitialTab, setEditorInitialTab] = useState<'layout' | 'mapping'>('layout');
+  const [draftTemplate, setDraftTemplate] = useState<IncomeStatementTemplate | null>(null);
+  const [savingTemplate, setSavingTemplate] = useState<boolean>(false);
+
   useEffect(() => {
     setSelectedYear(null);
     setPreset('full_year');
+    setIsCustomizing(false);
+    setDraftTemplate(null);
   }, [currentClientId]);
 
   const range = useMemo(
     () => resolveRange(year, preset, customStart, customEnd),
     [year, preset, customStart, customEnd]
   );
+
+  const coa = useMemo(
+    () => (currentClient ? getCoaAccounts(currentClient) : []),
+    [currentClient]
+  );
+
+  const clientIndustry = normalizeIndustry(currentClient?.industry);
+
+  const savedTemplate = useMemo(
+    () => resolveIncomeStatementTemplate(currentClient?.plData?.layout, clientIndustry),
+    [currentClient?.plData?.layout, clientIndustry]
+  );
+
+  const activeTemplate = isCustomizing && draftTemplate ? draftTemplate : savedTemplate;
 
   const totals = useMemo(() => {
     const cli = currentClient || ({ glAccounts: [] } as any);
@@ -100,70 +133,135 @@ export function ProfitAndLoss() {
 
   const priorTotals = useMemo(() => {
     const cli = currentClient || ({ glAccounts: [] } as any);
-    if (preset === 'full_year') return null; // Full year uses existing opening/prior math below
+    if (preset === 'full_year') return getProfitAndLossTotals(cli, year - 1);
     return getProfitAndLossForRange(cli, range.priorStart, range.priorEnd);
-  }, [currentClient, preset, range.priorEnd, range.priorStart]);
+  }, [currentClient, preset, range.priorEnd, range.priorStart, year]);
 
-  const priorMap = useMemo(() => {
-    if (!priorTotals) return null;
-    return new Map(priorTotals.balances.map(b => [b.account_id, b]));
-  }, [priorTotals]);
+  const priorMap = useMemo(
+    () => new Map(priorTotals.balances.map(b => [b.account_id, b])),
+    [priorTotals]
+  );
 
-  const balances = totals.balances;
+  const coaById = useMemo(
+    () => new Map(coa.map(a => [String(a.id), a])),
+    [coa]
+  );
+
+  // Build credit-positive signed inputs (income +, contra-revenue / costs / expenses −)
+  // so contra accounts and reversals net identically to getProfitAndLossTotals & Trial Balance.
+  const rawAccounts: IsAccountInput[] = useMemo(() => {
+    return totals.balances.map(b => {
+      const curSigned = -Number(b.balance || 0);
+      const pm = priorMap.get(b.account_id);
+      let priorSigned = pm ? -Number(pm.balance || 0) : 0;
+      if (
+        preset === 'full_year' &&
+        year === glYear &&
+        Math.abs(priorSigned) < 0.0005 &&
+        pm &&
+        Math.abs(Number(pm.period_debit || 0)) < 0.0005 &&
+        Math.abs(Number(pm.period_credit || 0)) < 0.0005
+      ) {
+        const acct = coaById.get(b.account_id) as any;
+        const prevBal = Number(acct?.previousYearBalance ?? acct?.openingBalance ?? 0);
+        if (Number.isFinite(prevBal) && Math.abs(prevBal) >= 0.005) {
+          const normal = acct?.normalSide || getNormalSide(b.account_type || '');
+          priorSigned = normal === 'credit' ? prevBal : -prevBal;
+        }
+      }
+      return {
+        account_id: b.account_id,
+        account_name: b.account_name,
+        account_type: b.account_type,
+        cur: curSigned,
+        prior: priorSigned,
+      };
+    });
+  }, [totals.balances, priorMap, preset, year, glYear, coaById]);
+
+  const computation = useMemo(
+    () => computeIncomeStatement(activeTemplate, rawAccounts, coa),
+    [activeTemplate, rawAccounts, coa]
+  );
 
   useEffect(() => {
     if (!currentClientId) { setReportError(null); return; }
-    setReportError(balances.length ? null : 'No accounts found.');
-  }, [currentClientId, balances]);
+    setReportError(totals.balances.length ? null : 'No accounts found.');
+  }, [currentClientId, totals.balances.length]);
 
   if (!currentClient || !currentClientId) return null;
-
-  const { revenue, costs, expenses } = totals;
-  const money = 'w-28 py-1.5 text-right font-mono pr-2 whitespace-nowrap';
-  const pctCls = 'w-20 py-1.5 text-right font-mono text-xs text-slate-500 pr-2 whitespace-nowrap';
-
-  const cur = (x: BalanceItem, sign: 'revenue' | 'debit') =>
-    sign === 'revenue'
-      ? Math.max(0, -Number(x.balance || 0))
-      : Math.max(0, Number(x.balance || 0));
-
-  const prior = (x: BalanceItem, sign: 'revenue' | 'debit') => {
-    if (priorMap) {
-      const pm = priorMap.get(x.account_id);
-      if (!pm) return 0;
-      return sign === 'revenue' ? Math.max(0, -Number(pm.balance || 0)) : Math.max(0, Number(pm.balance || 0));
-    }
-    const priorSigned = Number(x.balance || 0) - (Number(x.period_debit || 0) - Number(x.period_credit || 0));
-    return sign === 'revenue' ? Math.max(0, -priorSigned) : Math.max(0, priorSigned);
-  };
-
-  const revenueTotal = revenue.reduce((n, x) => n + cur(x, 'revenue'), 0);
-  const costTotal = costs.reduce((n, x) => n + cur(x, 'debit'), 0);
-  const expenseTotal = expenses.reduce((n, x) => n + cur(x, 'debit'), 0);
-  const grossIncome = revenueTotal - costTotal;
-  const netIncome = grossIncome - expenseTotal;
-
-  const priorRevenueTotal = revenue.reduce((n, x) => n + prior(x, 'revenue'), 0);
-  const priorCostTotal = costs.reduce((n, x) => n + prior(x, 'debit'), 0);
-  const priorExpenseTotal = expenses.reduce((n, x) => n + prior(x, 'debit'), 0);
-  const priorGrossIncome = priorRevenueTotal - priorCostTotal;
-  const priorNetIncome = priorGrossIncome - priorExpenseTotal;
-
-  const pctOfRev = (v: number) => (Math.abs(revenueTotal) > 0.004 ? (v / revenueTotal) * 100 : null);
 
   const data = currentClient.plData || {
     companyName: getClientLegalDisplayName(currentClient),
     address: [currentClient.street, currentClient.barangay, currentClient.city, currentClient.zipCode].filter(Boolean).join(', ') || '',
-    reportName: 'INCOME STATEMENT',
+    reportName: INDUSTRY_REPORT_TITLES[clientIndustry] || 'INCOME STATEMENT',
     period: range.label,
-    revenue: [], costOfRevenue: [], operatingExpenses: [], provisionForIncomeTax: '0.00'
+    revenue: [],
+    costOfRevenue: [],
+    operatingExpenses: [],
+    provisionForIncomeTax: '0.00',
   };
+
   const update = (field: 'companyName' | 'address' | 'reportName', value: string) =>
-    saveFinancialReportSnapshot('P&L', { ...data, [field]: value });
+    saveFinancialReportSnapshot('P&L', { ...data, [field]: value, layout: savedTemplate });
+
+  const openEditor = (tab: 'layout' | 'mapping' = 'layout') => {
+    setEditorInitialTab(tab);
+    setDraftTemplate(JSON.parse(JSON.stringify(savedTemplate)));
+    setIsCustomizing(true);
+  };
+
+  const handleSaveTemplate = async () => {
+    if (!draftTemplate) return;
+    setSavingTemplate(true);
+    try {
+      const stamped: IncomeStatementTemplate = {
+        ...draftTemplate,
+        updatedAt: new Date().toISOString(),
+      };
+      await saveFinancialReportSnapshot('P&L', {
+        ...data,
+        period: range.label,
+        layout: stamped,
+      });
+      setIsCustomizing(false);
+      setDraftTemplate(null);
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleToggleHideZero = () => {
+    const nextHide = !activeTemplate.hideZeroLines;
+    if (isCustomizing && draftTemplate) {
+      setDraftTemplate({ ...draftTemplate, hideZeroLines: nextHide });
+      return;
+    }
+    if (canEdit) {
+      void saveFinancialReportSnapshot('P&L', {
+        ...data,
+        layout: { ...savedTemplate, hideZeroLines: nextHide, updatedAt: new Date().toISOString() },
+      });
+    }
+  };
 
   const openDrilldown = (accountId: string, accountName: string) =>
     setDrilldown({ accountId: String(accountId), accountName, year, mode: 'ytd' });
 
+  // Vertical % base: Net Revenue subtotal if present, otherwise sum of credit-display revenue groups
+  const revenueBase = useMemo(() => {
+    const netRevRow = computation.rows.find(r => r.kind === 'subtotal' && r.id === 'net_revenue');
+    if (netRevRow && netRevRow.kind === 'subtotal' && Math.abs(netRevRow.cur) > 0.004) return netRevRow.cur;
+    const revSum = computation.rows
+      .filter((r): r is Extract<(typeof computation.rows)[number], { kind: 'group' }> => r.kind === 'group' && r.display === 'credit')
+      .reduce((n, r) => n + r.cur, 0);
+    return revSum;
+  }, [computation.rows]);
+
+  const pctOfRev = (v: number) => (Math.abs(revenueBase) > 0.004 ? (v / revenueBase) * 100 : null);
+
+  const money = 'w-32 py-1.5 text-right font-mono tabular-nums pr-2 whitespace-nowrap';
+  const pctCls = 'w-20 py-1.5 text-right font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 pr-2 whitespace-nowrap';
   const extraCols = (showVerticalPct ? 1 : 0) + (showVariance ? 2 : 0);
   const totalColSpan = 3 + extraCols;
 
@@ -171,17 +269,17 @@ export function ProfitAndLoss() {
     const diff = curVal - priorVal;
     return (
       <>
-        <td className={`${money} ${isBold ? 'font-bold' : 'font-semibold group-hover:text-cyan-700 dark:group-hover:text-cyan-300'}`}>
+        <td className={`${money} ${isBold ? 'font-bold text-slate-900 dark:text-slate-100' : 'font-semibold text-slate-800 dark:text-slate-200 group-hover:text-blue-700 dark:group-hover:text-blue-300'}`}>
           {formatAccountAmount(curVal)}
         </td>
         {showVerticalPct && <td className={pctCls}>{fmtPct(pctOfRev(curVal))}</td>}
-        <td className={`${money} text-slate-400`}>{formatAccountAmount(priorVal)}</td>
+        <td className={`${money} text-slate-500 dark:text-slate-400`}>{formatAccountAmount(priorVal)}</td>
         {showVariance && (
           <>
-            <td className={`${money} text-xs ${diff > 0.004 ? 'text-emerald-600' : diff < -0.004 ? 'text-rose-600' : 'text-slate-400'}`}>
+            <td className={`${money} text-xs ${diff > 0.004 ? 'text-emerald-600 dark:text-emerald-400' : diff < -0.004 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
               {formatAccountAmount(diff)}
             </td>
-            <td className={`${pctCls} ${diff > 0.004 ? 'text-emerald-600' : diff < -0.004 ? 'text-rose-600' : 'text-slate-400'}`}>
+            <td className={`${pctCls} ${diff > 0.004 ? 'text-emerald-600 dark:text-emerald-400' : diff < -0.004 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
               {fmtVarPct(curVal, priorVal)}
             </td>
           </>
@@ -190,56 +288,18 @@ export function ProfitAndLoss() {
     );
   };
 
-  const renderAccounts = (items: BalanceItem[], sign: 'revenue' | 'debit') => items.length ? items.map(x => (
-    <tr
-      key={x.account_id}
-      onClick={() => openDrilldown(x.account_id, x.account_name)}
-      title="Click to inspect General Ledger transactions"
-      className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
-    >
-      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{showCodes ? (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name) : x.account_name}</td>
-      {renderMetricCells(cur(x, sign), prior(x, sign))}
-    </tr>
-  )) : <tr><td colSpan={totalColSpan} className="pl-6 py-2 text-slate-400">No accounts in this category.</td></tr>;
-
-  type CostLine = (typeof costs)[number];
-  const costAmt = (x: CostLine) => cur(x, 'debit');
-  const costPrior = (x: CostLine) => prior(x, 'debit');
-  const sumCost = (g: CostLine[]) => g.reduce((n, x) => n + costAmt(x), 0);
-  const sumCostPrior = (g: CostLine[]) => g.reduce((n, x) => n + costPrior(x), 0);
-  const rawMaterials = costs.filter(x => /purchase|raw.?material|materials? used/i.test(x.account_name));
-  const directLabor = costs.filter(x => /direct.?labor|wages|salaries|payroll|labor/i.test(x.account_name));
-  const factoryOverhead = costs.filter(x => !rawMaterials.includes(x) && !directLabor.includes(x));
-
-  const costItemRow = (x: CostLine) => (
-    <tr
-      key={x.account_id}
-      onClick={() => openDrilldown(x.account_id, x.account_name)}
-      title="Click to inspect General Ledger transactions"
-      className="cursor-pointer hover:bg-cyan-50/60 dark:hover:bg-cyan-950/20 transition-colors group"
-    >
-      <td className="pl-6 py-1.5 group-hover:text-cyan-700 dark:group-hover:text-cyan-300 group-hover:underline underline-offset-2">{showCodes ? (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name) : x.account_name}</td>
-      {renderMetricCells(costAmt(x), costPrior(x))}
-    </tr>
-  );
-
-  const colHeaders = (
-    <tr className="text-[10px] uppercase text-slate-400 font-bold">
-      <td className="pl-6 py-1"></td>
-      <td className="w-28 text-right pr-2">{year}</td>
-      {showVerticalPct && <td className="w-20 text-right pr-2">% Inc</td>}
-      <td className="w-28 text-right pr-2">{year - 1}</td>
-      {showVariance && (
-        <>
-          <td className="w-28 text-right pr-2">Change</td>
-          <td className="w-20 text-right pr-2">% Chg</td>
-        </>
-      )}
-    </tr>
-  );
+  const formatLabel = (accountId: string, accountName: string) =>
+    showCodes ? `${accountId} — ${accountName}` : accountName;
 
   const handleExportCsv = () => {
-    const header = ['Section', 'Account', String(year), ...(showVerticalPct ? ['% of Income'] : []), String(year - 1), ...(showVariance ? ['Change', '% Change'] : [])];
+    const header = [
+      'Section',
+      'Particulars',
+      String(year),
+      ...(showVerticalPct ? ['% of Income'] : []),
+      String(year - 1),
+      ...(showVariance ? ['Change', '% Change'] : []),
+    ];
     const rowOf = (sec: string, label: string, c: number, p: number) => [
       sec,
       label,
@@ -252,26 +312,41 @@ export function ProfitAndLoss() {
       [data.companyName],
       [data.reportName],
       [range.label],
+      [`Format: ${INDUSTRY_FORMAT_LABELS[activeTemplate.industry]}${activeTemplate.customized ? ' (Customized)' : ' (Industry Default)'}`],
       [],
       header,
-      ...revenue.map(x => rowOf('Revenue', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), cur(x, 'revenue'), prior(x, 'revenue'))),
-      rowOf('Revenue', 'TOTAL REVENUE', revenueTotal, priorRevenueTotal),
-      ...costs.map(x => rowOf('Cost of Revenue', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), costAmt(x), costPrior(x))),
-      rowOf('Cost of Revenue', 'TOTAL COST OF REVENUE', costTotal, priorCostTotal),
-      rowOf('Summary', 'GROSS INCOME', grossIncome, priorGrossIncome),
-      ...expenses.map(x => rowOf('Operating Expenses', (showCodes ? `${x.account_id} — ${x.account_name}` : x.account_name), cur(x, 'debit'), prior(x, 'debit'))),
-      rowOf('Operating Expenses', 'TOTAL OPERATING EXPENSES', expenseTotal, priorExpenseTotal),
-      rowOf('Summary', 'NET INCOME (LOSS)', netIncome, priorNetIncome),
     ];
-    generateCSV(`profit-and-loss-${year}-${preset}.csv`, rows);
+    let currentSection = '';
+    for (const r of computation.rows) {
+      if (r.hidden) continue;
+      if (r.kind === 'header') {
+        currentSection = r.label;
+        continue;
+      }
+      if (r.kind === 'group') {
+        const visibleAccounts = r.accounts.filter(a => !a.hidden);
+        if (!r.showDetail || visibleAccounts.length === 0) {
+          rows.push(rowOf(currentSection, r.label, r.cur, r.prior));
+        } else {
+          for (const a of visibleAccounts) {
+            rows.push(rowOf(currentSection || r.label, formatLabel(a.account_id, a.account_name), a.cur, a.prior));
+          }
+          if (visibleAccounts.length > 1) {
+            rows.push(rowOf(currentSection, `Subtotal — ${r.label}`, r.cur, r.prior));
+          }
+        }
+        continue;
+      }
+      rows.push(rowOf('Summary', r.label, r.cur, r.prior));
+    }
+    generateCSV(`income-statement-${year}-${preset}.csv`, rows);
   };
 
   const yearChoices = [glYear + 1, glYear, glYear - 1, glYear - 2, glYear - 3];
 
   return (
     <div className="w-full flex flex-col">
-
-      {/* QuickBooks-Style Period & Analysis Toolbar */}
+      {/* Period, Analysis & Format Toolbar */}
       <div className="no-print px-4 md:px-6 pt-3 flex flex-wrap items-center justify-center gap-2">
         <select
           value={year}
@@ -319,6 +394,7 @@ export function ProfitAndLoss() {
         >
           ₱ &amp; % Change
         </button>
+
         <button
           type="button"
           onClick={() => setShowCodes(v => !v)}
@@ -326,93 +402,218 @@ export function ProfitAndLoss() {
         >
           Show Codes
         </button>
+
+        <button
+          type="button"
+          onClick={handleToggleHideZero}
+          disabled={!canEdit && !isCustomizing}
+          title="Show or hide ₱0.00 accounts and empty sections"
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold rounded-lg border transition-colors ${activeTemplate.hideZeroLines ? 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700' : 'bg-amber-600 text-white border-amber-600'}`}
+        >
+          {activeTemplate.hideZeroLines ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+          {activeTemplate.hideZeroLines ? '₱0 Hidden' : 'Showing ₱0'}
+        </button>
+
+        <span
+          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
+          title="Active Income Statement format for this profile"
+        >
+          Format: <strong className="text-slate-900 dark:text-slate-100">{INDUSTRY_FORMAT_LABELS[activeTemplate.industry]}</strong>
+          {activeTemplate.customized && <span className="text-blue-600 dark:text-blue-400">(Custom)</span>}
+        </span>
+
+        {canEdit && !isCustomizing && (
+          <button
+            type="button"
+            onClick={() => openEditor('layout')}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />Customize Format
+          </button>
+        )}
+
         <button type="button" onClick={handleExportCsv} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700">
           <FileDown className="h-3.5 w-3.5" />CSV
         </button>
-        <button type="button" onClick={() => printReportPage('Profit and Loss', { orientation: showVariance || showVerticalPct ? 'landscape' : 'portrait', subtitle: range.label })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:opacity-90">
+        <button type="button" onClick={() => printReportPage('Profit and Loss', { orientation: showVariance || showVerticalPct ? 'landscape' : 'portrait', subtitle: range.label })} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-700 px-3 py-1.5 text-xs font-bold text-white hover:opacity-90">
           <Printer className="h-3.5 w-3.5" />Print
         </button>
       </div>
+
+      {isCustomizing && draftTemplate && (
+        <IncomeStatementFormatEditor
+          draft={draftTemplate}
+          onChange={setDraftTemplate}
+          onSave={handleSaveTemplate}
+          onCancel={() => { setIsCustomizing(false); setDraftTemplate(null); }}
+          saving={savingTemplate}
+          computation={computation}
+          clientIndustry={clientIndustry}
+          showCodes={showCodes}
+          initialTab={editorInitialTab}
+        />
+      )}
+
+      {!isCustomizing && computation.unmapped.length > 0 && (
+        <div className="no-print mx-4 md:mx-6 mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+            <span>
+              <strong>{computation.unmapped.length}</strong> P&amp;L account(s) aren't matched to a line group in your custom format and are shown under <strong>Other Items (Unmapped)</strong> so Net Income still ties to the General Ledger.
+            </span>
+          </div>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => openEditor('mapping')}
+              className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+            >
+              Map Accounts
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="p-4 md:p-6 flex-1">
         <div className="p-6 md:p-8 text-sm">
           <div className="text-center mb-8">
             <input disabled={!canEdit} title={canEdit ? undefined : 'Edit Transactions permission not granted'} value={data.companyName} onChange={e => update('companyName', e.target.value)}
-              className="text-xl font-bold text-center uppercase tracking-wide bg-transparent border-b border-transparent hover:border-slate-300 focus:border-cyan-500 focus:outline-none block w-full max-w-md mx-auto" />
+              className="text-xl font-bold text-center uppercase tracking-wide bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 focus:outline-none block w-full max-w-md mx-auto text-slate-900 dark:text-slate-100" />
             <input disabled={!canEdit} title={canEdit ? undefined : 'Edit Transactions permission not granted'} value={data.address} onChange={e => update('address', e.target.value)}
-              className="text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-cyan-500 focus:outline-none block w-full max-w-md mx-auto mt-1" />
+              className="text-center bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 focus:outline-none block w-full max-w-md mx-auto mt-1 text-slate-700 dark:text-slate-300" />
             <div className="mt-6">
               <input disabled={!canEdit} title={canEdit ? undefined : 'Edit Transactions permission not granted'} value={data.reportName} onChange={e => update('reportName', e.target.value)}
-                className="text-lg font-medium text-center uppercase bg-transparent border-b border-transparent hover:border-slate-300 focus:border-cyan-500 focus:outline-none block w-full max-w-md mx-auto" />
-              <div className="text-center font-medium mt-1">{range.label} (accrual basis)</div>
+                className="text-lg font-medium text-center uppercase bg-transparent border-b border-transparent hover:border-slate-300 focus:border-blue-500 focus:outline-none block w-full max-w-md mx-auto text-slate-900 dark:text-slate-100" />
+              <div className="text-center font-medium mt-1 text-slate-600 dark:text-slate-400">{range.label} (accrual basis)</div>
             </div>
           </div>
-          {reportError && <div className="text-sm text-red-600 bg-red-50 dark:bg-red-950/30 rounded-lg p-3 mb-6">{reportError}</div>}
-          <div className="max-w-4xl mx-auto space-y-6 overflow-x-auto">
-            <section>
-              <div className="uppercase mb-2 font-bold">REVENUE</div>
-              <table className="w-full"><tbody>{colHeaders}{renderAccounts(revenue, 'revenue')}
-                <tr className="font-bold border-t"><td className="pl-6 py-2">TOTAL REVENUE</td>{renderMetricCells(revenueTotal, priorRevenueTotal, true)}</tr>
-              </tbody></table>
-            </section>
-            <section>
-              <div className="uppercase mb-2 font-bold">COST OF REVENUE</div>
-              <table className="w-full"><tbody>{colHeaders}
-                {rawMaterials.length > 0 && (
-                  <>
-                    <tr><td colSpan={totalColSpan} className="py-1.5 font-bold uppercase">Raw Materials Used:</td></tr>
-                    {rawMaterials.map(x => costItemRow(x))}
-                    {rawMaterials.length > 1 && (
-                      <tr className="font-bold border-t"><td className="pl-6 py-2">Subtotal — Raw Materials</td>{renderMetricCells(sumCost(rawMaterials), sumCostPrior(rawMaterials), true)}</tr>
-                    )}
-                  </>
-                )}
-                {directLabor.length > 0 && directLabor.length === 1 && (
-                  <tr className="font-bold"><td className="py-2 uppercase">Direct Labor</td>{renderMetricCells(sumCost(directLabor), sumCostPrior(directLabor), true)}</tr>
-                )}
-                {directLabor.length > 1 && (
-                  <>
-                    <tr><td colSpan={totalColSpan} className="py-1.5 font-bold uppercase">Direct Labor:</td></tr>
-                    {directLabor.map(x => costItemRow(x))}
-                    <tr className="font-bold border-t"><td className="pl-6 py-2">Subtotal — Direct Labor</td>{renderMetricCells(sumCost(directLabor), sumCostPrior(directLabor), true)}</tr>
-                  </>
-                )}
-                {factoryOverhead.length > 0 && (
-                  <>
-                    <tr><td colSpan={totalColSpan} className="py-1.5 font-bold uppercase">Factory Overhead:</td></tr>
-                    {factoryOverhead.map(x => costItemRow(x))}
-                    {factoryOverhead.length > 1 && (
-                      <tr className="font-bold border-t"><td className="pl-6 py-2">Subtotal — Factory Overhead</td>{renderMetricCells(sumCost(factoryOverhead), sumCostPrior(factoryOverhead), true)}</tr>
-                    )}
-                  </>
-                )}
-                {costs.length === 0 && <tr><td colSpan={totalColSpan} className="pl-6 py-2 text-slate-400">No accounts in this category.</td></tr>}
-                {costs.length > 0 && (
-                  <tr className="font-bold border-t"><td className="pl-6 py-2">TOTAL COST OF REVENUE</td>{renderMetricCells(costTotal, priorCostTotal, true)}</tr>
-                )}
-              </tbody></table>
-            </section>
-            <table className="w-full"><tbody>
-              <tr className="font-bold border-t border-b border-slate-300 dark:border-slate-700">
-                <td className="py-2 uppercase">GROSS INCOME</td>
-                {renderMetricCells(grossIncome, priorGrossIncome, true)}
-              </tr>
-            </tbody></table>
-            <section>
-              <div className="uppercase mb-2 font-bold">OPERATING EXPENSES</div>
-              <table className="w-full"><tbody>{colHeaders}{renderAccounts(expenses, 'debit')}
-                <tr className="font-bold border-t"><td className="pl-6 py-2">TOTAL OPERATING EXPENSES</td>{renderMetricCells(expenseTotal, priorExpenseTotal, true)}</tr>
-              </tbody></table>
-            </section>
-            <table className="w-full"><tbody>
-              <tr className="border-t-2 border-slate-800 dark:border-slate-200 font-bold text-base">
-                <td className="py-3 uppercase">NET INCOME (LOSS)</td>
-                {renderMetricCells(netIncome, priorNetIncome, true)}
-              </tr>
-            </tbody></table>
+
+          {reportError && <div className="text-sm text-rose-600 bg-rose-50 dark:bg-rose-950/30 rounded-lg p-3 mb-6">{reportError}</div>}
+
+          <div className="max-w-4xl mx-auto overflow-x-auto">
+            <table className="w-full border-collapse">
+              <thead>
+                <tr className="text-[10px] uppercase text-slate-400 dark:text-slate-500 font-bold border-b border-slate-200 dark:border-slate-800">
+                  <th className="text-left py-2">Particulars</th>
+                  <th className="w-32 text-right pr-2 py-2">{year}</th>
+                  {showVerticalPct && <th className="w-20 text-right pr-2 py-2">% Inc</th>}
+                  <th className="w-32 text-right pr-2 py-2">{year - 1}</th>
+                  {showVariance && (
+                    <>
+                      <th className="w-32 text-right pr-2 py-2">Change</th>
+                      <th className="w-20 text-right pr-2 py-2">% Chg</th>
+                    </>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {computation.rows.map(row => {
+                  if (row.hidden) return null;
+
+                  if (row.kind === 'header') {
+                    return (
+                      <tr key={row.id}>
+                        <td colSpan={totalColSpan} className="pt-5 pb-1.5 font-bold uppercase tracking-wide text-slate-900 dark:text-slate-100">
+                          {row.label}
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  if (row.kind === 'group') {
+                    const visibleAccounts = row.accounts.filter(a => !a.hidden);
+
+                    // Summarized single-line group (e.g. Provision for Income Tax or user-collapsed group)
+                    if (!row.showDetail) {
+                      const singleAcct = row.accounts.length === 1 ? row.accounts[0] : null;
+                      return (
+                        <tr
+                          key={row.id}
+                          onClick={singleAcct ? () => openDrilldown(singleAcct.account_id, singleAcct.account_name) : undefined}
+                          title={singleAcct ? 'Click to inspect General Ledger transactions' : undefined}
+                          className={`${singleAcct ? 'cursor-pointer hover:bg-blue-50/60 dark:hover:bg-blue-950/20' : ''} transition-colors group`}
+                        >
+                          <td className="pl-4 py-1.5 font-medium text-slate-800 dark:text-slate-200 group-hover:text-blue-700 dark:group-hover:text-blue-300">
+                            {row.label}
+                          </td>
+                          {renderMetricCells(row.cur, row.prior)}
+                        </tr>
+                      );
+                    }
+
+                    // Detailed group with 0 visible accounts (only shown when hideZeroLines is false)
+                    if (visibleAccounts.length === 0) {
+                      return (
+                        <tr key={row.id}>
+                          <td className="pl-4 py-1.5 text-slate-400 dark:text-slate-500">{row.label}</td>
+                          {renderMetricCells(0, 0)}
+                        </tr>
+                      );
+                    }
+
+                    const singleMatchesGroup =
+                      visibleAccounts.length === 1 &&
+                      visibleAccounts[0].account_name.trim().toLowerCase() === row.label.trim().toLowerCase();
+
+                    return (
+                      <React.Fragment key={row.id}>
+                        {!singleMatchesGroup && (
+                          <tr>
+                            <td colSpan={totalColSpan} className={`pl-3 pt-2 pb-1 text-xs font-bold uppercase tracking-wide ${row.synthetic ? 'text-amber-700 dark:text-amber-300' : 'text-slate-600 dark:text-slate-300'}`}>
+                              {row.label}
+                            </td>
+                          </tr>
+                        )}
+                        {visibleAccounts.map(a => (
+                          <tr
+                            key={a.account_id}
+                            onClick={() => openDrilldown(a.account_id, a.account_name)}
+                            title="Click to inspect General Ledger transactions"
+                            className="cursor-pointer hover:bg-blue-50/60 dark:hover:bg-blue-950/20 transition-colors group"
+                          >
+                            <td className="pl-6 py-1.5 text-slate-800 dark:text-slate-200 group-hover:text-blue-700 dark:group-hover:text-blue-300 group-hover:underline underline-offset-2">
+                              {formatLabel(a.account_id, a.account_name)}
+                            </td>
+                            {renderMetricCells(a.cur, a.prior)}
+                          </tr>
+                        ))}
+                        {visibleAccounts.length > 1 && (
+                          <tr className="font-semibold border-t border-slate-200 dark:border-slate-800">
+                            <td className="pl-6 py-1.5 text-xs uppercase text-slate-600 dark:text-slate-400">
+                              Subtotal — {row.label}
+                            </td>
+                            {renderMetricCells(row.cur, row.prior, true)}
+                          </tr>
+                        )}
+                      </React.Fragment>
+                    );
+                  }
+
+                  // Subtotal row
+                  const isFinal = row.emphasis === 'final';
+                  const isStrong = row.emphasis === 'strong' || isFinal;
+                  const isRunning = row.mode === 'running';
+                  const rowCls = isFinal
+                    ? 'border-t-2 border-b-4 border-double border-slate-800 dark:border-slate-200 font-bold text-base'
+                    : isStrong
+                      ? `font-bold border-t ${isRunning ? 'border-b ' : ''}border-slate-300 dark:border-slate-700`
+                      : 'font-semibold border-t border-slate-200 dark:border-slate-800';
+
+                  return (
+                    <tr key={row.id} className={rowCls}>
+                      <td className={`${isFinal ? 'py-3' : 'py-2'} ${isRunning ? '' : 'pl-3'} uppercase text-slate-900 dark:text-slate-100`}>
+                        {row.label}
+                      </td>
+                      {renderMetricCells(row.cur, row.prior, isStrong)}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
+
       <AccountDrilldownModal client={currentClient} target={drilldown} onClose={() => setDrilldown(null)} />
     </div>
   );

@@ -318,7 +318,9 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
       ? firmEntityKind === 'individual'
         ? 'Individual'
         : 'Non-Individual'
-      : activeTile.classification;
+      : activeTile.classification === 'Non-Individual'
+        ? 'Non-Individual'
+        : 'Individual';
 
   const effectiveSubClassification =
     activeTile.id === 'accountant_firm'

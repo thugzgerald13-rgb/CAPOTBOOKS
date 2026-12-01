@@ -553,6 +553,13 @@ export interface ProfitAndLossData {
   costOfRevenue: ProfitAndLossLine[];
   operatingExpenses: ProfitAndLossLine[];
   provisionForIncomeTax: string;
+  /**
+   * Client-specific Income Statement format (sections, line groups, account
+   * mapping, subtotals). Seeded from the client's industry default and
+   * editable by the user. Stored inside the P&L snapshot JSON — see
+   * src/lib/incomeStatementTemplates.ts.
+   */
+  layout?: import('./lib/incomeStatementTemplates').IncomeStatementTemplate;
 }
 
 export interface BalanceSheetLine {

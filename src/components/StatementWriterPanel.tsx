@@ -50,12 +50,31 @@ export function StatementWriterPanel({ client, onDrilldown }: StatementWriterPan
     [savedTemplates]
   );
 
-  const [activeTemplate, setActiveTemplate] = useState<StatementTemplate>(() => ({
-    ...BUILT_IN_STATEMENT_TEMPLATES[0],
-    rows: BUILT_IN_STATEMENT_TEMPLATES[0].rows.map(r => ({ ...r })),
-  }));
+  const pickDefaultBuiltInForClient = (industry?: string | null): StatementTemplate => {
+    const match = BUILT_IN_STATEMENT_TEMPLATES.find(
+      t => t.statementType === 'income_statement' && t.industry === (industry || 'general-services')
+    ) || BUILT_IN_STATEMENT_TEMPLATES[0];
+    return {
+      ...match,
+      rows: match.rows.map(r => ({
+        ...r,
+        accountIds: r.accountIds ? [...r.accountIds] : undefined,
+        formulaTerms: r.formulaTerms ? r.formulaTerms.map(t => ({ ...t })) : undefined,
+      })),
+    };
+  };
+
+  const [activeTemplate, setActiveTemplate] = useState<StatementTemplate>(() =>
+    pickDefaultBuiltInForClient(client?.industry)
+  );
   const [editMode, setEditMode] = useState(false);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    setEditMode(false);
+    setSaveBanner(null);
+    setActiveTemplate(prev => (prev.isBuiltIn ? pickDefaultBuiltInForClient(client?.industry) : prev));
+  }, [client?.id, client?.industry]);
 
   // Sync memorized custom templates from Supabase across devices on mount
   useEffect(() => {

@@ -7,7 +7,8 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from './AuthContext';
 import { handleSupabaseError, OperationType } from '../lib/supabaseUtils';
 import { syncGeneralLedger, syncCashDisbursementsJournal, syncSalesJournal, syncCashReceiptsJournal, syncPurchasesJournal } from '../lib/glPosting';
-import { sortAccountsChronologically } from '../lib/journalDefaults';
+import { DEFAULT_INDUSTRY, getDefaultAccountsForIndustry, sortAccountsChronologically } from '../lib/journalDefaults';
+import { buildSeededPlData, normalizeIndustry } from '../lib/incomeStatementTemplates';
 import {
   getCachedCursor, setCachedCursor, clearCachedCursor, putCachedRows, getCachedRows,
   applyCachedRowDelta, clearCachedRows, queueDirtyWrite, flushDirtyQueue,
@@ -152,10 +153,14 @@ const resolveProfileDisplayName = (profileData: BusinessProfile): string => {
   return registered || trade || profileData.name;
 };
 
-const buildMatchingClient = (profileData: BusinessProfile, existing: Client | undefined, ownerId: string): Client =>
-  ({
+const buildMatchingClient = (profileData: BusinessProfile, existing: Client | undefined, ownerId: string): Client => {
+  const industry = normalizeIndustry(profileData.industry || existing?.industry || DEFAULT_INDUSTRY);
+  const coaFormat = existing?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
+  const name = resolveProfileDisplayName(profileData);
+  const base = {
+    ...(existing || {}),
     id: ownerId,
-    name: resolveProfileDisplayName(profileData),
+    name,
     tin: profileData.tin || '',
     taxpayerClassification: profileData.taxpayerClassification || '',
     taxpayerSubClassification: profileData.taxpayerSubClassification || existing?.taxpayerSubClassification || 'sole_proprietor',
@@ -183,9 +188,13 @@ const buildMatchingClient = (profileData: BusinessProfile, existing: Client | un
     accountingType: profileData.accountingType || 'Calendar',
     fiscalMonthEnd: profileData.fiscalMonthEnd || 12,
     vatRegistrationType: profileData.vatRegistrationType || existing?.vatRegistrationType || 'vat',
-    industry: profileData.industry || existing?.industry || 'general-services',
+    industry,
+    coaFormat,
     defaultAdvanceAccountId: existing?.defaultAdvanceAccountId,
     defaultAdvanceAccountTitle: existing?.defaultAdvanceAccountTitle,
+    accounts: existing?.accounts?.length
+      ? existing.accounts
+      : getDefaultAccountsForIndustry(industry, coaFormat),
     tinLibrary: existing?.tinLibrary || { customers: [], suppliers: [] },
     sales: existing?.sales || [],
     purchases: existing?.purchases || [],
@@ -198,7 +207,12 @@ const buildMatchingClient = (profileData: BusinessProfile, existing: Client | un
     ],
     files: existing?.files || [],
     taxDeadlines: existing?.taxDeadlines || [],
-  }) as unknown as Client;
+  } as Partial<Client>;
+  return {
+    ...base,
+    plData: buildSeededPlData(base, { existing: existing?.plData }),
+  } as unknown as Client;
+};
 
 
 /**
@@ -1983,15 +1997,26 @@ export function AccountingProvider({
   const saveClient = async (id: string, clientData: Client) => {
     if (!user) return;
 
-    const updatedClient = {
+    const previousClient = clients[id];
+    const resolvedIndustry = normalizeIndustry(clientData.industry || previousClient?.industry || DEFAULT_INDUSTRY);
+    const resolvedCoaFormat = (clientData.coaFormat || previousClient?.coaFormat) === 'alphanumeric' ? 'alphanumeric' : 'numeric';
+    const rawAccounts = clientData.accounts?.length
+      ? clientData.accounts
+      : (!previousClient ? getDefaultAccountsForIndustry(resolvedIndustry, resolvedCoaFormat) : previousClient.accounts);
+
+    const baseClient = {
       ...clientData,
       id,
       userId: dataOwnerId,
-      accounts: clientData.accounts?.length
-        ? sortAccountsChronologically(clientData.accounts)
-        : clientData.accounts,
+      industry: resolvedIndustry,
+      coaFormat: resolvedCoaFormat,
+      accounts: rawAccounts?.length ? sortAccountsChronologically(rawAccounts) : rawAccounts,
     } as Client;
-    const previousClient = clients[id];
+
+    const updatedClient: Client = {
+      ...baseClient,
+      plData: buildSeededPlData(baseClient, { existing: clientData.plData ?? previousClient?.plData }),
+    };
 
     try {
       // Persist first. Do not advertise a successful save or leave a local-only
@@ -2001,6 +2026,22 @@ export function AccountingProvider({
         // Profile edits should never reconcile child tables from the browser's
         // aggregate. Only the new-client path writes the initial child set.
         await persistClientProfileOnly(id, updatedClient);
+        if (
+          updatedClient.plData &&
+          JSON.stringify(updatedClient.plData.layout) !== JSON.stringify(previousClient.plData?.layout)
+        ) {
+          const { error: snapError } = await supabase.from('financial_report_snapshots').upsert(
+            {
+              id: `${id}:pl`,
+              client_id: id,
+              report_type: 'P&L',
+              period_key: updatedClient.plData.period || 'current',
+              data: updatedClient.plData,
+            },
+            { onConflict: 'id' }
+          );
+          if (snapError) throw snapError;
+        }
       } else {
         await persistNormalizedClient(updatedClient, dataOwnerId, { initialCreate: true });
       }
@@ -2180,10 +2221,13 @@ export function AccountingProvider({
     if (!user || !name.trim()) return null;
 
     const newId = 'client_' + Date.now();
-    const newClient: Client = {
+    const baseNew: Partial<Client> = {
       id: newId,
       name: name.trim(),
       userId: dataOwnerId,
+      industry: DEFAULT_INDUSTRY,
+      coaFormat: 'numeric',
+      accounts: getDefaultAccountsForIndustry(DEFAULT_INDUSTRY, 'numeric'),
       tinLibrary: { customers: [], suppliers: [] },
       sales: [],
       purchases: [],
@@ -2193,6 +2237,10 @@ export function AccountingProvider({
         { id: `${newId}_folder_expense`, name: 'Expense', isDefault: true, type: 'expense' },
       ],
       files: [],
+    };
+    const newClient: Client = {
+      ...baseNew,
+      plData: buildSeededPlData(baseNew),
     } as Client;
 
     try {
@@ -2255,12 +2303,44 @@ export function AccountingProvider({
         // Also update the matching owner client immediately to unlock hasClients and currentClient
         const ownerId = ownerClientId(dataOwnerId);
         const existing = clients[ownerId];
-        const matchingClient = buildMatchingClient(profileData, existing, ownerId);
+        let matchingClient = buildMatchingClient(profileData, existing, ownerId);
 
-        if (existing) {
+        // During first-time onboarding (existing shell had empty TIN and zero GL postings),
+        // if the user selected a different industry than the placeholder, re-seed starter COA too.
+        const isUnpostedOnboardingShell =
+          Boolean(existing) &&
+          !existing?.tin &&
+          !(existing?.glAccounts || []).some(g => (g.entries || []).length > 0);
+        if (isUnpostedOnboardingShell && existing?.industry !== matchingClient.industry) {
+          matchingClient = {
+            ...matchingClient,
+            accounts: getDefaultAccountsForIndustry(
+              matchingClient.industry,
+              matchingClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
+            ),
+          };
+        }
+
+        if (existing && !isUnpostedOnboardingShell) {
           await persistClientProfileOnly(ownerId, matchingClient);
+          if (
+            matchingClient.plData &&
+            JSON.stringify(matchingClient.plData.layout) !== JSON.stringify(existing.plData?.layout)
+          ) {
+            const { error: snapError } = await supabase.from('financial_report_snapshots').upsert(
+              {
+                id: `${ownerId}:pl`,
+                client_id: ownerId,
+                report_type: 'P&L',
+                period_key: matchingClient.plData.period || 'current',
+                data: matchingClient.plData,
+              },
+              { onConflict: 'id' }
+            );
+            if (snapError) throw snapError;
+          }
         } else {
-          await persistNormalizedClient(matchingClient, dataOwnerId, { initialCreate: true });
+          await persistNormalizedClient(matchingClient, dataOwnerId, { initialCreate: !existing });
         }
 
         setClients((prev) => ({

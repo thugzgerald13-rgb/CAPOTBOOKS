@@ -6,8 +6,9 @@ import { Purchases } from './Purchases';
 import { Sales } from './Sales';
 import { AttachmentViewer } from './AttachmentViewer';
 import { useAccounting } from '../context/AccountingContext';
+import { useAuth } from '../context/AuthContext';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
-import { Search, Trash2, Receipt, ShoppingCart, FolderClock, History as HistoryIcon, FileDown, FileSpreadsheet, Download, Pencil, Columns3, ChevronDown, X, Eye, Bookmark } from 'lucide-react';
+import { Search, Trash2, Receipt, ShoppingCart, FolderClock, History as HistoryIcon, FileDown, FileSpreadsheet, Download, Pencil, Columns3, ChevronDown, ChevronUp, X, Eye, Bookmark, CheckCircle2, AlertTriangle, ShieldCheck, Scale } from 'lucide-react';
 import { cn, MONTHS, generateCSV, formatTIN } from '../lib/utils';
 import { getAttachmentViewUrl } from '../lib/supabaseUtils';
 import { supabase } from '../lib/supabase';
@@ -15,6 +16,13 @@ import { getCachedQuery, cacheQuery } from '../db/localDb';
 import { HISTORY_PURCHASE_COLS, HISTORY_SALE_COLS, mapPurchaseHistoryRow, mapSaleHistoryRow, fetchHistoryMonthRecords } from '../lib/historySource';
 import { DEFAULT_ACCOUNTS } from './ChartOfAccounts';
 import { getDefaultAccountsForIndustry } from '../lib/journalDefaults';
+import { getCoaAccounts } from '../lib/accountingBalances';
+import {
+  auditClientMonthsAndYears,
+  auditPurchaseHistoryRow,
+  auditSaleHistoryRow,
+  getAvailableHistoryYears,
+} from '../lib/periodBalanceAudit';
 import * as XLSX from 'xlsx';
 
 // Default pixel widths for the Expense History columns. The user can widen or
@@ -69,6 +77,7 @@ type HistoryTab = 'expenses' | 'income' | 'slp' | 'sls';
 
 export function History() {
   const { currentClient, currentClientId, savePurchase, deletePurchase, saveSale, deleteSale, saveTinEntry, showToast, navigateToPage, historyTab, setHistoryTab, activeDevice } = useAccounting();
+  const { isAdmin } = useAuth();
   const navigate = useNavigate();
   const { canView: canHistoryView, canAction: canHistoryAction, canDropdownOption: canHistoryDropdown } = useGranularPermissions('history');
   const { canAction: canPurchaseAction } = useGranularPermissions('purchases');
@@ -93,6 +102,8 @@ export function History() {
   const [editingSale, setEditingSale] = useState<any | null>(null);
   const [editPurchaseMode, setEditPurchaseMode] = useState<'invoiced' | 'other-payments'>('invoiced');
   const [searchRefreshKey, setSearchRefreshKey] = useState(0);
+  const [showDevBalanceDetails, setShowDevBalanceDetails] = useState(false);
+  const prevSaleCountRef = useRef<number | undefined>(undefined);
 
   const trimmedSearch = searchTerm.trim();
   const isSearchTab = !['slp', 'sls'].includes(historyTab as string);
@@ -502,7 +513,10 @@ export function History() {
 
 
   const currentYear = new Date().getFullYear();
-  const years = Array.from({ length: currentYear - 2019 }, (_, i) => 2020 + i);
+  const years = useMemo(
+    () => getAvailableHistoryYears(currentClient, currentYear),
+    [currentClient, currentYear]
+  );
 
   // Expense History is also allowed to contribute suppliers to the registry.
   // Merge by normalized TIN and preserve every unique supplier.
@@ -594,9 +608,12 @@ export function History() {
 
   // History is intentionally period-scoped. Do not depend on AccountingContext
   // containing the client's full transaction history. Query only the selected
-  // month from the normalized tables.
+  // month from the normalized tables (bypassing cache when refreshKey > 0).
+  const lastFetchedRefreshKeyRef = useRef(0);
   useEffect(() => {
     let cancelled = false;
+    const forceRefresh = refreshKey !== lastFetchedRefreshKeyRef.current;
+    lastFetchedRefreshKeyRef.current = refreshKey;
 
     const loadHistoryPeriod = async () => {
       if (!currentClientId) {
@@ -608,7 +625,12 @@ export function History() {
       // Shared with the RELIEF page (../lib/historySource.ts): same month
       // filter, same column projection, same row mapping, same cache keys —
       // so Income / Expense History and RELIEF always show identical records.
-      const { purchases, sales } = await fetchHistoryMonthRecords(currentClientId, selectedYear, selectedMonth);
+      const { purchases, sales } = await fetchHistoryMonthRecords(
+        currentClientId,
+        selectedYear,
+        selectedMonth,
+        forceRefresh
+      );
       if (cancelled) return;
       setLocalHistoryPurchases(purchases);
       setLocalHistorySales(sales);
@@ -616,7 +638,7 @@ export function History() {
 
     loadHistoryPeriod();
     return () => { cancelled = true; };
-  }, [currentClientId, selectedMonth, selectedYear, refreshKey]); // Added refreshKey
+  }, [currentClientId, selectedMonth, selectedYear, refreshKey]);
 
   // Global search: when the user types in the search box, query ALL periods
   // (no date bounds) so a record is found even when the currently selected
@@ -700,21 +722,50 @@ export function History() {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [searchTerm, currentClientId, historyTab, isSearchTab, searchRefreshKey]);
 
-  // NEW: Auto-refresh when the number of purchases changes (e.g., adding a new purchase)
+  // Auto-refresh when purchases or sales change in AccountingContext
   useEffect(() => {
     const count = currentClient?.purchases?.length || 0;
     if (prevPurchaseCountRef.current !== undefined && prevPurchaseCountRef.current !== count) {
-      // Only refresh if the new purchase falls within the selected period
-      const startDate = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-01`;
-      const endDate = new Date(selectedYear, selectedMonth, 0).toISOString().split('T')[0];
-      const hasRelevantChange = (currentClient?.purchases || []).some(p => {
-        const d = String(p.date || '').slice(0, 10);
-        return d >= startDate && d <= endDate;
-      });
-      if (hasRelevantChange) setRefreshKey(k => k + 1);
+      setRefreshKey(k => k + 1);
     }
     prevPurchaseCountRef.current = count;
   }, [currentClient?.purchases?.length, selectedMonth, selectedYear]);
+
+  useEffect(() => {
+    const count = currentClient?.sales?.length || 0;
+    if (prevSaleCountRef.current !== undefined && prevSaleCountRef.current !== count) {
+      setRefreshKey(k => k + 1);
+    }
+    prevSaleCountRef.current = count;
+  }, [currentClient?.sales?.length, selectedMonth, selectedYear]);
+
+  // Developer-only (isAdmin) Month & Year Balance Audit + Row-Level Diagnostics
+  const devBalanceAudit = useMemo(() => {
+    if (!isAdmin || !currentClient) return null;
+    return auditClientMonthsAndYears(currentClient, selectedYear);
+  }, [isAdmin, currentClient, selectedYear]);
+
+  const devPurchaseIssuesById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!isAdmin || !currentClient) return map;
+    const coa = getCoaAccounts(currentClient);
+    for (const p of effectivePurchases) {
+      const issues = auditPurchaseHistoryRow(p, coa);
+      if (issues.length > 0) map.set(String(p.id), issues);
+    }
+    return map;
+  }, [isAdmin, currentClient, effectivePurchases]);
+
+  const devSaleIssuesById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!isAdmin || !currentClient) return map;
+    const coa = getCoaAccounts(currentClient);
+    for (const s of effectiveSales) {
+      const issues = auditSaleHistoryRow(s, coa);
+      if (issues.length > 0) map.set(String(s.id), issues);
+    }
+    return map;
+  }, [isAdmin, currentClient, effectiveSales]);
 
   if (!currentClient) return null;
 
@@ -835,11 +886,39 @@ export function History() {
     );
   });
 
-  const filteredSales = sales.filter(s => 
-    s.buyerName.toLowerCase().includes(searchTerm.toLowerCase()) || 
-    (s.ref && s.ref.toLowerCase().includes(searchTerm.toLowerCase())) ||
-    (s.invoiceNo && s.invoiceNo.toLowerCase().includes(searchTerm.toLowerCase()))
-  );
+  const filteredSales = sales.filter(s => {
+    const q = searchTerm.trim().toLowerCase();
+    if (!q) return true;
+    const customer = String(s.buyerName || s.customerName || '').toLowerCase();
+    const tin = String(s.buyerTin || '').toLowerCase();
+    const ref = String(s.ref || '').toLowerCase();
+    const inv = String(s.invoiceNo || '').toLowerCase();
+    const inc = String(s.incomeType || '').toLowerCase();
+    const note = String(s.desc || s.description || '').toLowerCase();
+    return (
+      customer.includes(q) ||
+      tin.includes(q) ||
+      ref.includes(q) ||
+      inv.includes(q) ||
+      inc.includes(q) ||
+      note.includes(q)
+    );
+  });
+
+  const computeSlpBreakdown = (p: any) => {
+    const isVat = p.vatType === 'vat';
+    const isNonVat = p.vatType === 'non-vat' || p.vatType === 'vat-nonvat';
+    const isZeroRated = p.vatType === 'zero-rated';
+    const explicitExempt = Number(p.exemptAmount || 0);
+    const explicitZero = Number(p.zeroRatedAmount || 0);
+    const exemptVal = explicitExempt !== 0 ? explicitExempt : (isNonVat ? Number(p.amount || 0) : 0);
+    const zeroRatedVal = explicitZero !== 0 ? explicitZero : (isZeroRated ? Number(p.amount || 0) : 0);
+    const taxableVal = isVat ? Number(p.amount || 0) : 0;
+    const inputTaxVal = Number(p.inputTax || 0);
+    const grossTotal = taxableVal + exemptVal + zeroRatedVal + inputTaxVal;
+    const grossTaxable = isVat ? taxableVal + inputTaxVal : 0;
+    return { exemptVal, zeroRatedVal, taxableVal, inputTaxVal, grossTotal, grossTaxable };
+  };
 
   // ---- Bulk Account Title reassignment helpers ----
   const toggleSelectPurchase = (id: string | number) => {
@@ -930,10 +1009,7 @@ export function History() {
     ];
     
     const dataRows = purchases.map(p => {
-      const isVat = p.vatType === 'vat';
-      const isNonVat = p.vatType === 'non-vat';
-      const isZeroRated = p.vatType === 'zero-rated';
-      const grossTotal = p.amount + (p.inputTax || 0);
+      const { exemptVal, zeroRatedVal, taxableVal, inputTaxVal, grossTotal, grossTaxable } = computeSlpBreakdown(p);
 
       const rawDate = String(p.date || '').trim();
       const parts = rawDate.includes('-') ? rawDate.slice(0, 10).split('-') : rawDate.split('/');
@@ -951,22 +1027,22 @@ export function History() {
         p.supplierName,
         p.supplierAddress,
         grossTotal,
-        isNonVat ? p.amount : 0,
-        isZeroRated ? p.amount : 0,
-        isVat ? p.amount : 0,
-        p.inputTax || 0,
-        isVat ? grossTotal : 0
+        exemptVal,
+        zeroRatedVal,
+        taxableVal,
+        inputTaxVal,
+        grossTaxable
       ];
     });
 
     const totalRow = [
       'Grand Total :', '', '', '', '',
-      purchases.reduce((s, p) => s + p.amount + (p.inputTax || 0), 0),
-      purchases.filter(p => p.vatType === 'non-vat').reduce((s, p) => s + p.amount, 0),
-      purchases.filter(p => p.vatType === 'zero-rated').reduce((s, p) => s + p.amount, 0),
-      purchases.filter(p => p.vatType === 'vat').reduce((s, p) => s + p.amount, 0),
-      purchases.reduce((s, p) => s + (p.inputTax || 0), 0),
-      purchases.filter(p => p.vatType === 'vat').reduce((s, p) => s + p.amount + (p.inputTax || 0), 0)
+      purchases.reduce((s, p) => s + computeSlpBreakdown(p).grossTotal, 0),
+      purchases.reduce((s, p) => s + computeSlpBreakdown(p).exemptVal, 0),
+      purchases.reduce((s, p) => s + computeSlpBreakdown(p).zeroRatedVal, 0),
+      purchases.reduce((s, p) => s + computeSlpBreakdown(p).taxableVal, 0),
+      purchases.reduce((s, p) => s + computeSlpBreakdown(p).inputTaxVal, 0),
+      purchases.reduce((s, p) => s + computeSlpBreakdown(p).grossTaxable, 0)
     ];
 
     const finalData = [...headerRows, ...dataRows, totalRow, [''], ['END OF REPORT']];
@@ -1024,6 +1100,7 @@ export function History() {
       const isExempt = s.vatType === 'VAT Exempt';
       const isZeroRated = s.vatType === 'Zero-Rated';
       const taxableAmount = (isExempt || isZeroRated) ? 0 : netOfVat;
+      const grossTaxable = (isExempt || isZeroRated) ? 0 : grossTotal;
       
       return [
         s.date,
@@ -1036,7 +1113,7 @@ export function History() {
         isZeroRated ? grossTotal : 0,
         taxableAmount,
         outputTax,
-        grossTotal
+        grossTaxable
       ];
     });
 
@@ -1045,7 +1122,8 @@ export function History() {
       const outputTax = hasVatBreakdown ? s.outputTax : s.amount * 0.12;
       const netOfVat = hasVatBreakdown ? s.netOfVat : s.amount;
       const grossTotal = hasVatBreakdown ? s.amount : s.amount + outputTax;
-      return { outputTax, netOfVat, grossTotal };
+      const isExemptOrZero = s.vatType === 'VAT Exempt' || s.vatType === 'Zero-Rated';
+      return { outputTax, netOfVat, grossTotal, grossTaxable: isExemptOrZero ? 0 : grossTotal };
     };
 
     const totalRow = [
@@ -1055,7 +1133,7 @@ export function History() {
       slsSales.reduce((sum, s) => sum + (s.vatType === 'Zero-Rated' ? computeRow(s).grossTotal : 0), 0),
       slsSales.reduce((sum, s) => sum + ((s.vatType === 'VAT Exempt' || s.vatType === 'Zero-Rated') ? 0 : computeRow(s).netOfVat), 0),
       slsSales.reduce((sum, s) => sum + computeRow(s).outputTax, 0),
-      slsSales.reduce((sum, s) => sum + computeRow(s).grossTotal, 0)
+      slsSales.reduce((sum, s) => sum + computeRow(s).grossTaxable, 0)
     ];
 
     const finalData = [...headerRows, ...dataRows, totalRow, [''], ['END OF REPORT']];
@@ -1074,6 +1152,15 @@ export function History() {
     return <div className="p-8 text-center text-sm text-slate-500">You do not have permission to view history.</div>;
   }
 
+  const fmtPesoAbs = (n: number) =>
+    `₱${Math.abs(n).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const fmtPesoSigned = (n: number) => (n < -0.004 ? `-${fmtPesoAbs(n)}` : fmtPesoAbs(n));
+
+  const devSelectedMonthAudit = devBalanceAudit?.monthsForSelectedYear[selectedMonth - 1] ?? null;
+  const devSelectedYearAudit = devBalanceAudit?.selectedYearSummary ?? null;
+  const devStatusMark = (st: string | undefined) =>
+    st === 'balanced' ? '✓ ' : st === 'unbalanced' || st === 'suspense' ? '⚠ ' : '';
+
   return (
     <div className="w-full flex flex-col">
       <PageHeader
@@ -1082,17 +1169,358 @@ export function History() {
         actions={activeTab === 'expenses' ? (
           <div className="flex items-center gap-3 bg-amber-50 dark:bg-amber-900/20 px-4 py-2 rounded-xl border border-amber-100 dark:border-amber-800/50 whitespace-nowrap">
             <span className="text-[10px] uppercase font-bold text-amber-600 dark:text-amber-400">Period Total Expenses</span>
-            <span className="text-lg font-black text-amber-700 dark:text-amber-300">
+            <span className="text-lg font-black font-mono tabular-nums text-amber-700 dark:text-amber-300">
               ₱{purchases.reduce((sum, p) => {
                 const netOfVat = Number(p.netAmount ?? p.amount ?? 0);
                 const exempt = Number(p.exemptAmount || 0);
                 const zeroRated = Number(p.zeroRatedAmount || 0);
                 return sum + netOfVat + exempt + zeroRated;
-              }, 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              }, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </span>
+          </div>
+        ) : activeTab === 'income' ? (
+          <div className="flex items-center gap-3 bg-emerald-50 dark:bg-emerald-900/20 px-4 py-2 rounded-xl border border-emerald-100 dark:border-emerald-800/50 whitespace-nowrap">
+            <span className="text-[10px] uppercase font-bold text-emerald-600 dark:text-emerald-400">Period Gross Receipts</span>
+            <span className="text-lg font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+              ₱{sales.reduce((sum, s) => sum + Number(s.amount || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
             </span>
           </div>
         ) : undefined}
       />
+
+      {/* DEVELOPER-ONLY (isAdmin) Month & Year Double-Entry Balance Inspector */}
+      {isAdmin && devBalanceAudit && devSelectedMonthAudit && devSelectedYearAudit && (
+        <section className="mx-0 mb-2 border-b border-slate-200 dark:border-slate-800 bg-slate-900/[0.02] dark:bg-slate-950/60 px-4 py-3 space-y-2.5">
+          {/* Top summary bar: Dev badge + Active Month Balance + Active Year Balance + Expand toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider bg-slate-900 text-amber-300 dark:bg-slate-800 dark:text-amber-300 border border-slate-700">
+                <ShieldCheck className="w-3 h-3" /> Dev Balance Check
+              </span>
+
+              {/* Selected Month Status Pill */}
+              <button
+                type="button"
+                onClick={() => setShowDevBalanceDetails(v => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer',
+                  devSelectedMonthAudit.status === 'balanced'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : devSelectedMonthAudit.status === 'unbalanced'
+                    ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                    : devSelectedMonthAudit.status === 'suspense'
+                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                )}
+              >
+                {devSelectedMonthAudit.status === 'balanced' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : devSelectedMonthAudit.status === 'empty' ? (
+                  <Scale className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {MONTHS[selectedMonth - 1]} {selectedYear}:{' '}
+                  {devSelectedMonthAudit.status === 'balanced'
+                    ? `Balanced (${fmtPesoAbs(devSelectedMonthAudit.coaDebit)})`
+                    : devSelectedMonthAudit.status === 'unbalanced'
+                    ? `Unbalanced (Diff ${fmtPesoSigned(devSelectedMonthAudit.coaDiff)})`
+                    : devSelectedMonthAudit.status === 'suspense'
+                    ? `Needs Mapping (${devSelectedMonthAudit.suspenseEntries.length} suspense · ${devSelectedMonthAudit.rowIssueCount} row issue${devSelectedMonthAudit.rowIssueCount === 1 ? '' : 's'})`
+                    : 'No Entries'}
+                </span>
+              </button>
+
+              {/* Selected Year Status Pill */}
+              <button
+                type="button"
+                onClick={() => setShowDevBalanceDetails(v => !v)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer',
+                  devSelectedYearAudit.status === 'balanced'
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                    : devSelectedYearAudit.status === 'unbalanced'
+                    ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-300 dark:border-rose-800'
+                    : devSelectedYearAudit.status === 'suspense'
+                    ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                )}
+              >
+                {devSelectedYearAudit.status === 'balanced' ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                ) : devSelectedYearAudit.status === 'empty' ? (
+                  <Scale className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                ) : (
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  FY {selectedYear}:{' '}
+                  {devSelectedYearAudit.status === 'balanced'
+                    ? `Balanced (${devSelectedYearAudit.activeMonths.length}/12 active mos)`
+                    : devSelectedYearAudit.status === 'unbalanced'
+                    ? `Out of Balance (Diff ${fmtPesoSigned(Math.abs(devSelectedYearAudit.coaDiff) >= 0.01 ? devSelectedYearAudit.coaDiff : devSelectedYearAudit.endingTrialBalanceNet)})`
+                    : devSelectedYearAudit.status === 'suspense'
+                    ? `${devSelectedYearAudit.unbalancedMonths.length} mo(s) w/ Suspense or Row Issues`
+                    : 'No Activity'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {/* Quick Year Switcher Chips */}
+              <div className="hidden md:flex items-center gap-1">
+                {devBalanceAudit.availableYears
+                  .filter(y => y === selectedYear || (devBalanceAudit.yearsByNumber[y]?.status && devBalanceAudit.yearsByNumber[y].status !== 'empty'))
+                  .map(y => {
+                    const ys = devBalanceAudit.yearsByNumber[y];
+                    const isSel = y === selectedYear;
+                    return (
+                      <button
+                        key={y}
+                        type="button"
+                        onClick={() => setSelectedYear(y)}
+                        title={`Switch to ${y} (${ys?.status || 'empty'})`}
+                        className={cn(
+                          'px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border transition-colors cursor-pointer',
+                          isSel
+                            ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                            : ys?.status === 'balanced'
+                            ? 'bg-emerald-50/70 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
+                            : ys?.status === 'unbalanced' || ys?.status === 'suspense'
+                            ? 'bg-rose-50/70 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800'
+                            : 'bg-white text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700'
+                        )}
+                      >
+                        {devStatusMark(ys?.status)}{y}
+                      </button>
+                    );
+                  })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowDevBalanceDetails(v => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {showDevBalanceDetails ? 'Hide Diagnostics' : 'Inspect Tie-Out'}
+                {showDevBalanceDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+          </div>
+
+          {/* 12-Month Interactive Balance Strip (Jan - Dec of selectedYear) */}
+          <div className="grid grid-cols-3 sm:grid-cols-6 lg:grid-cols-12 gap-1.5">
+            {devBalanceAudit.monthsForSelectedYear.map((mb) => {
+              const isSelected = mb.month === selectedMonth;
+              const shortMonth = MONTHS[mb.month - 1].slice(0, 3);
+              return (
+                <button
+                  key={mb.periodKey}
+                  type="button"
+                  onClick={() => setSelectedMonth(mb.month)}
+                  title={`${MONTHS[mb.month - 1]} ${selectedYear} — Dr ${fmtPesoAbs(mb.coaDebit)} | Cr ${fmtPesoAbs(mb.coaCredit)}${mb.suspenseEntries.length ? ` | ${mb.suspenseEntries.length} Suspense` : ''}`}
+                  className={cn(
+                    'px-2 py-1.5 rounded-lg border text-left transition-all cursor-pointer',
+                    isSelected && 'ring-2 ring-blue-500/60',
+                    mb.status === 'balanced'
+                      ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/80'
+                      : mb.status === 'unbalanced'
+                      ? 'bg-rose-50/90 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800'
+                      : mb.status === 'suspense'
+                      ? 'bg-amber-50/90 dark:bg-amber-950/35 border-amber-300 dark:border-amber-800'
+                      : 'bg-white/80 dark:bg-slate-900/70 border-slate-200/80 dark:border-slate-800 opacity-70 hover:opacity-100'
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className={cn('text-[11px] font-extrabold', isSelected ? 'text-blue-700 dark:text-blue-300' : 'text-slate-800 dark:text-slate-200')}>
+                      {shortMonth}
+                    </span>
+                    <span
+                      className={cn(
+                        'text-[9px] font-black uppercase px-1 rounded',
+                        mb.status === 'balanced'
+                          ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/50'
+                          : mb.status === 'unbalanced'
+                          ? 'text-rose-700 dark:text-rose-300 bg-rose-100 dark:bg-rose-900/50'
+                          : mb.status === 'suspense'
+                          ? 'text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/50'
+                          : 'text-slate-400 dark:text-slate-500'
+                      )}
+                    >
+                      {mb.status === 'balanced'
+                        ? 'OK'
+                        : mb.status === 'unbalanced'
+                        ? 'DIFF'
+                        : mb.status === 'suspense'
+                        ? 'SUSP'
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="text-[10px] font-mono tabular-nums truncate text-slate-500 dark:text-slate-400 mt-0.5">
+                    {mb.status === 'empty'
+                      ? '₱0.00'
+                      : mb.status === 'unbalanced'
+                      ? fmtPesoSigned(mb.coaDiff)
+                      : fmtPesoAbs(mb.coaDebit)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Expandable Detailed Diagnostic Tie-Out */}
+          {showDevBalanceDetails && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+              {/* Month Tie-Out Card */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1.5">
+                  <span className="font-extrabold text-slate-800 dark:text-slate-100">
+                    Month Tie-Out — {MONTHS[selectedMonth - 1]} {selectedYear}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => navigateToPage('trialbalance')}
+                      className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      Trial Balance →
+                    </button>
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <button
+                      type="button"
+                      onClick={() => navigateToPage('ledger')}
+                      className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                    >
+                      General Ledger →
+                    </button>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2 font-mono tabular-nums">
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-[10px] font-sans font-bold uppercase text-slate-400">COA Debits</div>
+                    <div className="font-bold text-slate-800 dark:text-slate-100">{fmtPesoAbs(devSelectedMonthAudit.coaDebit)}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-[10px] font-sans font-bold uppercase text-slate-400">COA Credits</div>
+                    <div className="font-bold text-slate-800 dark:text-slate-100">{fmtPesoAbs(devSelectedMonthAudit.coaCredit)}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-[10px] font-sans font-bold uppercase text-slate-400">Dr − Cr Diff</div>
+                    <div className={cn('font-black', Math.abs(devSelectedMonthAudit.coaDiff) < 0.01 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
+                      {fmtPesoSigned(devSelectedMonthAudit.coaDiff)}
+                    </div>
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-[11px]">
+                  {(
+                    [
+                      { key: 'expenses', label: 'Expense / Purchase Postings' },
+                      { key: 'income', label: 'Income / Sales Postings' },
+                      { key: 'journals', label: 'Journal Vouchers & Manual GL' },
+                    ] as const
+                  ).map((row) => {
+                    const src = devSelectedMonthAudit.bySource[row.key];
+                    return (
+                      <div key={row.key} className="py-1 flex items-center justify-between gap-2">
+                        <span className="text-slate-600 dark:text-slate-300">{row.label} ({src.count})</span>
+                        <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                          Dr {fmtPesoAbs(src.debit)} · Cr {fmtPesoAbs(src.credit)}
+                          {Math.abs(src.diff) >= 0.01 && (
+                            <span className="ml-1.5 font-bold text-rose-600 dark:text-rose-400">
+                              (Δ {fmtPesoSigned(src.diff)})
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+                {devSelectedMonthAudit.suspenseEntries.length > 0 && (
+                  <div className="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-2 space-y-1">
+                    <div className="text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                      Unmapped / Suspense Legs in {MONTHS[selectedMonth - 1]} ({devSelectedMonthAudit.suspenseEntries.length}):
+                    </div>
+                    <div className="max-h-28 overflow-y-auto space-y-1 text-[10px] font-mono">
+                      {devSelectedMonthAudit.suspenseEntries.map((se) => (
+                        <div key={se.id} className="flex items-center justify-between gap-2 text-amber-900 dark:text-amber-200">
+                          <span className="truncate">{se.date} · {se.source} · {se.particulars || se.ref}</span>
+                          <span className="shrink-0 font-bold">
+                            {se.debit > 0 ? `Dr ${fmtPesoAbs(se.debit)}` : `Cr ${fmtPesoAbs(se.credit)}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Full Year Tie-Out Card */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2 text-xs">
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1.5">
+                  <span className="font-extrabold text-slate-800 dark:text-slate-100">
+                    Full-Year Tie-Out — FY {selectedYear}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigateToPage('coa')}
+                    className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Chart of Accounts →
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums">
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-[10px] font-sans font-bold uppercase text-slate-400">Year COA Dr</div>
+                    <div className="font-bold text-slate-800 dark:text-slate-100">{fmtPesoAbs(devSelectedYearAudit.coaDebit)}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-[10px] font-sans font-bold uppercase text-slate-400">Year COA Cr</div>
+                    <div className="font-bold text-slate-800 dark:text-slate-100">{fmtPesoAbs(devSelectedYearAudit.coaCredit)}</div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-[10px] font-sans font-bold uppercase text-slate-400">Opening Net</div>
+                    <div className={cn('font-bold', Math.abs(devSelectedYearAudit.openingSignedNet) < 0.01 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400')}>
+                      {fmtPesoSigned(devSelectedYearAudit.openingSignedNet)}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-slate-50 dark:bg-slate-800/60">
+                    <div className="text-[10px] font-sans font-bold uppercase text-slate-400">Ending TB Net</div>
+                    <div className={cn('font-black', Math.abs(devSelectedYearAudit.endingTrialBalanceNet) < 0.01 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400')}>
+                      {fmtPesoSigned(devSelectedYearAudit.endingTrialBalanceNet)}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 pt-0.5">
+                  <div>
+                    <strong>Active Months:</strong>{' '}
+                    {devSelectedYearAudit.activeMonths.length > 0
+                      ? devSelectedYearAudit.activeMonths.map((m) => MONTHS[m - 1].slice(0, 3)).join(', ')
+                      : 'None'}
+                  </div>
+                  <div>
+                    <strong>Months Needing Attention:</strong>{' '}
+                    {devSelectedYearAudit.unbalancedMonths.length > 0 ? (
+                      <span className="font-bold text-rose-600 dark:text-rose-400">
+                        {devSelectedYearAudit.unbalancedMonths.map((m) => MONTHS[m - 1]).join(', ')}
+                      </span>
+                    ) : (
+                      <span className="font-bold text-emerald-600 dark:text-emerald-400">None — all 12 months clean</span>
+                    )}
+                  </div>
+                  <div>
+                    <strong>Year Suspense / Row Anomalies:</strong>{' '}
+                    <span className="font-mono">
+                      {devSelectedYearAudit.suspenseCount} suspense leg(s) · {devSelectedYearAudit.rowIssueCount} history row warning(s)
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
       <div className="flex-1 w-full">
       <div className="flex flex-col">
         {/* Content Area - intentionally borderless; this is the page workspace, not a card/modal. */}
@@ -1114,18 +1542,26 @@ export function History() {
                       onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
                       className="text-[11px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500/50 min-w-[90px] text-slate-700 dark:text-slate-200"
                     >
-                      {MONTHS.map((m, idx) => (
-                        <option key={m} value={idx + 1}>{m}</option>
-                      ))}
+                      {MONTHS.map((m, idx) => {
+                        const mb = isAdmin ? devBalanceAudit?.monthsForSelectedYear[idx] : undefined;
+                        const prefix = mb ? devStatusMark(mb.status) : '';
+                        return (
+                          <option key={m} value={idx + 1}>{prefix}{m}</option>
+                        );
+                      })}
                     </select>
                     <select 
                       value={selectedYear} 
                       onChange={(e) => setSelectedYear(parseInt(e.target.value))}
                       className="text-[11px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500/50 text-slate-700 dark:text-slate-200"
                     >
-                      {years.map(y => (
-                        <option key={y} value={y}>{y}</option>
-                      ))}
+                      {years.map(y => {
+                        const ys = isAdmin ? devBalanceAudit?.yearsByNumber[y] : undefined;
+                        const prefix = ys ? devStatusMark(ys.status) : '';
+                        return (
+                          <option key={y} value={y}>{prefix}{y}</option>
+                        );
+                      })}
                     </select>
                     <button 
                       onClick={handleLoadPeriod}
@@ -1452,18 +1888,34 @@ export function History() {
 
                         <div className="bg-amber-500/5 dark:bg-amber-500/10 p-3 rounded-xl border border-amber-500/20 flex flex-col gap-1.5 mt-1">
                           <div className="flex justify-between items-center text-xs">
-                            <span className="text-slate-500">Net Amount:</span>
-                            <span className="font-bold text-slate-800 dark:text-slate-100">₱{p.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                            <span className="text-slate-500">Net / Base Amount:</span>
+                            <span className="font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">
+                              ₱{(Number(p.netAmount ?? p.amount ?? 0) + Number(p.exemptAmount || 0) + Number(p.zeroRatedAmount || 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
                           </div>
                           <div className="flex justify-between items-center text-xs">
                             <span className="text-slate-500">Input Tax (12%):</span>
-                            <span className="font-mono text-blue-600 dark:text-blue-400">₱{(p.inputTax || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                            <span className="font-mono tabular-nums text-blue-600 dark:text-blue-400">₱{(p.inputTax || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
                           </div>
+                          {Number(p.whtAmount || 0) > 0 && (
+                            <div className="flex justify-between items-center text-xs">
+                              <span className="text-slate-500">Less WHT{p.atcCode ? ` (${p.atcCode})` : ''}:</span>
+                              <span className="font-mono tabular-nums text-orange-600 dark:text-orange-400">-₱{Number(p.whtAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                            </div>
+                          )}
                           <div className="flex justify-between items-center text-xs pt-1.5 border-t border-dashed border-amber-500/30">
                             <span className="font-bold text-slate-700 dark:text-slate-300">Gross Total:</span>
-                            <span className="font-extrabold text-amber-600 dark:text-amber-400">₱{(p.amount + (p.inputTax || 0)).toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                            <span className="font-extrabold font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                              ₱{(Number(p.amount || 0) + Number(p.exemptAmount || 0) + Number(p.zeroRatedAmount || 0) + Number(p.inputTax || 0)).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
                           </div>
                         </div>
+
+                        {isAdmin && devPurchaseIssuesById.has(String(p.id)) && (
+                          <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300 font-semibold">
+                            DEV: {devPurchaseIssuesById.get(String(p.id))!.join(' · ')}
+                          </div>
+                        )}
 
                         <div className="flex justify-end gap-2 pt-1">
                           {p.attachment && (
@@ -1514,7 +1966,7 @@ export function History() {
                             <div className="font-bold text-slate-800 dark:text-slate-200">{s.buyerName || s.customerName}</div>
                             <div className="text-slate-500 font-mono">TIN: {s.buyerTin || '—'}</div>
                             <div className="text-slate-400 truncate" title={s.buyerAddress}>{s.buyerAddress || '—'}</div>
-                            {s.desc && <div className="text-slate-500 italic mt-1">"{s.desc}"</div>}
+                            {(s.desc || s.description) && <div className="text-slate-500 italic mt-1">"{s.desc || s.description}"</div>}
                           </div>
                         </div>
 
@@ -1566,6 +2018,12 @@ export function History() {
                             <span className="font-extrabold text-emerald-600 dark:text-emerald-400">₱{s.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                           </div>
                         </div>
+
+                        {isAdmin && devSaleIssuesById.has(String(s.id)) && (
+                          <div className="rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-2.5 py-1.5 text-[11px] text-rose-700 dark:text-rose-300 font-semibold">
+                            DEV: {devSaleIssuesById.get(String(s.id))!.join(' · ')}
+                          </div>
+                        )}
 
                         <div className="flex justify-end pt-2 border-t border-slate-200/60 dark:border-slate-800 mt-1 gap-2">
                           {canSalesAction('edit') && <button
@@ -1668,8 +2126,10 @@ export function History() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {activeTab === 'expenses' ? (
-                        filteredPurchases.map((p) => (
-                          <tr key={p.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors group ${selectedPurchaseIds.has(String(p.id)) ? 'bg-blue-50/60 dark:bg-blue-900/15' : ''}`}>
+                        filteredPurchases.map((p) => {
+                          const devIssues = isAdmin ? devPurchaseIssuesById.get(String(p.id)) : undefined;
+                          return (
+                          <tr key={p.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors group ${selectedPurchaseIds.has(String(p.id)) ? 'bg-blue-50/60 dark:bg-blue-900/15' : devIssues ? 'bg-rose-50/40 dark:bg-rose-950/15' : ''}`}>
                             <td className="px-2 py-3 text-center align-top sticky left-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800/50 z-10 border-r border-slate-100 dark:border-slate-800">
                               <input
                                 type="checkbox"
@@ -1679,7 +2139,7 @@ export function History() {
                                 className="w-4 h-4 accent-blue-600 cursor-pointer align-middle"
                               />
                             </td>
-                            {visibleExpenseColumns.map(key => (
+                            {visibleExpenseColumns.map((key, colIdx) => (
                               <td key={key} data-col-key={key} style={{ minWidth: getExpenseColWidth(key) }} className={`px-3 py-3 text-xs align-top whitespace-nowrap ${key === 'transactionNo' ? 'text-center' : ['amount','netAmount','inputTax','exemptAmount','zeroRatedAmount','whtAmount'].includes(key) ? 'text-right font-semibold' : ''}`}>
                                 {key === 'attachment' && p.attachment ? (
                                   <span className="inline-flex items-center gap-0.5">
@@ -1694,42 +2154,61 @@ export function History() {
                                         <span className="tabular-nums text-slate-600 dark:text-slate-300">{formatSplitAmount(e.amount)}</span>
                                       </div>
                                     ))}
+                                    {devIssues && (
+                                      <span className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 whitespace-normal max-w-[220px]">
+                                        DEV: {devIssues.join(' · ')}
+                                      </span>
+                                    )}
                                   </div>
                                 ) : key === 'accountTitle' ? (
-                                  editingAccountId === String(p.id) ? (
-                                    <input
-                                      autoFocus
-                                      type="text"
-                                      value={accountDraft}
-                                      onChange={e => setAccountDraft(e.target.value)}
-                                      onBlur={e => handleSaveAccountTitle(p.id, e.target.value)}
-                                      onKeyDown={e => {
-                                        if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); }
-                                        if (e.key === 'Escape') { cancelEditRef.current = true; setEditingAccountId(null); }
-                                      }}
-                                      onFocus={e => e.target.select()}
-                                      list="expense-account-title-suggestions"
-                                      placeholder="Choose or type account…"
-                                      className="w-full min-w-[140px] px-2 py-1 text-xs font-bold text-blue-800 dark:text-blue-200 bg-blue-50 dark:bg-blue-900/20 border border-blue-300 dark:border-blue-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 dark:focus:ring-blue-500"
-                                    />
-                                  ) : (
-                                    canPurchaseAction('edit') ? <button
-                                      type="button"
-                                      onClick={() => startEditingAccountTitle(p)}
-                                      disabled={savingAccountId === String(p.id)}
-                                      title="Click to edit account title"
-                                      className="group/acc inline-flex items-center gap-1.5 font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/20 px-2 py-1 rounded-lg transition-colors max-w-full disabled:opacity-60"
-                                    >
-                                      <span className="truncate max-w-[180px]">{p.accountTitle || '—'}</span>
-                                      {savingAccountId === String(p.id) ? (
-                                        <span className="inline-block w-3 h-3 border-2 border-blue-400 border-t-transparent rounded-full animate-spin shrink-0" />
-                                      ) : (
-                                        <Pencil className="w-3 h-3 opacity-0 group-hover/acc:opacity-60 shrink-0" />
-                                      )}
-                                    </button> : <span className="font-bold text-blue-700 dark:text-blue-300 px-2 py-1">{p.accountTitle || '—'}</span>
-                                  )
+                                  <div className="flex flex-col items-start gap-0.5">
+                                    {editingAccountId === String(p.id) ? (
+                                      <input
+                                        autoFocus
+                                        type="text"
+                                        value={accountDraft}
+                                        onChange={e => setAccountDraft(e.target.value)}
+                                        onBlur={e => handleSaveAccountTitle(p.id, e.target.value)}
+                                        onKeyDown={e => {
+                                          if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); }
+                                          if (e.key === 'Escape') { cancelEditRef.current = true; setEditingAccountId(null); }
+                                        }}
+                                        onFocus={e => e.target.select()}
+                                        list="expense-account-title-suggestions"
+                                        placeholder="Choose or type account…"
+                                        className="w-full min-w-[140px] px-2 py-1 text-xs font-bold text-blue-800 dark:text-blue-200 bg-blue-50 dark:bg-blue-900/20 border border-blue-300 dark:border-blue-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 dark:focus:ring-blue-500"
+                                      />
+                                    ) : (
+                                      canPurchaseAction('edit') ? <button
+                                        type="button"
+                                        onClick={() => startEditingAccountTitle(p)}
+                                        disabled={savingAccountId === String(p.id)}
+                                        title="Click to edit account title"
+                                        className="group/acc inline-flex items-center gap-1.5 font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-900/20 px-2 py-1 rounded-lg transition-colors max-w-full disabled:opacity-60"
+                                      >
+                                        <span className="truncate max-w-[180px]">{p.accountTitle || '—'}</span>
+                                        {savingAccountId === String(p.id) ? (
+                                          <span className="inline-block w-3 h-3 border-2 border-blue-400 border-t-transparent rounded-full animate-spin shrink-0" />
+                                        ) : (
+                                          <Pencil className="w-3 h-3 opacity-0 group-hover/acc:opacity-60 shrink-0" />
+                                        )}
+                                      </button> : <span className="font-bold text-blue-700 dark:text-blue-300 px-2 py-1">{p.accountTitle || '—'}</span>
+                                    )}
+                                    {devIssues && (
+                                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 whitespace-normal max-w-[220px]">
+                                        DEV: {devIssues.join(' · ')}
+                                      </span>
+                                    )}
+                                  </div>
                                 ) : (
-                                  <span className={key === 'transactionNo' ? 'font-mono text-slate-400 dark:text-slate-500' : key === 'accountTitle' ? 'font-bold text-blue-700 dark:text-blue-300' : 'text-slate-700 dark:text-slate-300'}>{formatExpenseColumnValue(p, key)}</span>
+                                  <div className="inline-flex flex-col">
+                                    <span className={key === 'transactionNo' ? 'font-mono text-slate-400 dark:text-slate-500' : key === 'accountTitle' ? 'font-bold text-blue-700 dark:text-blue-300' : 'text-slate-700 dark:text-slate-300'}>{formatExpenseColumnValue(p, key)}</span>
+                                    {devIssues && !visibleExpenseColumns.includes('accountTitle') && colIdx === 0 && (
+                                      <span className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-bold bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300">
+                                        DEV: {devIssues[0]}
+                                      </span>
+                                    )}
+                                  </div>
                                 )}
                               </td>
                             ))}
@@ -1746,29 +2225,99 @@ export function History() {
                               </div>
                             </td>
                           </tr>
-                        ))
+                          );
+                        })
                       ) : (
-                        filteredSales.map((s) => (
-                          <tr key={s.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors group">
+                        filteredSales.map((s) => {
+                          const devIssues = isAdmin ? devSaleIssuesById.get(String(s.id)) : undefined;
+                          const saleNote = s.desc || s.description;
+                          return (
+                          <tr key={s.id} className={`hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors group ${devIssues ? 'bg-rose-50/40 dark:bg-rose-950/15' : ''}`}>
                             <td className="px-3 py-3 text-sm text-slate-600 dark:text-slate-400 align-top whitespace-nowrap">{s.date}</td>
                             <td className="px-3 py-3 text-sm font-medium text-slate-800 dark:text-slate-200 align-top whitespace-nowrap">{s.ref || s.invoiceNo || '—'}</td>
                             <td className="px-3 py-3 text-xs align-top"><div className="flex flex-col gap-0.5"><span className="font-bold text-slate-800 dark:text-slate-200">{s.buyerName || s.customerName}</span><span className="text-slate-500 font-mono text-[10px]">TIN: {s.buyerTin || '—'}</span><span className="text-slate-400 text-[10px] truncate max-w-[180px]" title={s.buyerAddress}>{s.buyerAddress || '—'}</span></div></td>
                             <td className="px-3 py-3 text-xs align-top"><span className="inline-block px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-medium">{s.paymentType || '—'}</span></td>
-                            <td className="px-3 py-3 text-xs align-top"><div className="flex flex-wrap items-center gap-1"><span className="px-1.5 py-0.5 rounded text-[9px] bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400 font-semibold uppercase">{s.vatType || '—'}</span><span className="px-1.5 py-0.5 rounded text-[9px] bg-cyan-50 text-cyan-600 dark:bg-cyan-900/30 dark:text-cyan-400 font-semibold uppercase">{s.incomeType || '—'}</span></div>{s.desc && <div className="text-[10px] text-slate-400 italic mt-1 truncate max-w-[160px]" title={s.desc}>"{s.desc}"</div>}</td>
-                            <td className="px-3 py-3 text-sm font-bold text-emerald-700 dark:text-emerald-400 text-right align-top whitespace-nowrap bg-emerald-50/30 dark:bg-emerald-900/10">₱{s.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
-                            <td className="px-3 py-3 text-sm text-slate-900 dark:text-white text-right align-top whitespace-nowrap">₱{getSaleVatBreakdown(s).netOfVat.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
-                            <td className="px-3 py-3 text-sm text-blue-600 dark:text-blue-400 text-right align-top whitespace-nowrap">₱{getSaleVatBreakdown(s).outputTax.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
-                            <td className="px-3 py-3 text-sm text-slate-500 dark:text-slate-400 text-right align-top whitespace-nowrap">{Number(s.exemptAmount || 0) ? `₱${Number(s.exemptAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '—'}</td>
-                            <td className="px-3 py-3 text-sm text-slate-500 dark:text-slate-400 text-right align-top whitespace-nowrap">{Number(s.zeroRatedAmount || 0) ? `₱${Number(s.zeroRatedAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '—'}</td>
-                            <td className="px-3 py-3 text-sm text-orange-600 dark:text-orange-400 text-right align-top whitespace-nowrap" title={s.atcCode ? `ATC: ${s.atcCode}` : undefined}>{Number(s.whtAmount || 0) ? `₱${Number(s.whtAmount).toLocaleString(undefined, { minimumFractionDigits: 2 })}` : '—'}</td>
+                            <td className="px-3 py-3 text-xs align-top">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="px-1.5 py-0.5 rounded text-[9px] bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400 font-semibold uppercase">{s.vatType || '—'}</span>
+                                <span className="px-1.5 py-0.5 rounded text-[9px] bg-cyan-50 text-cyan-600 dark:bg-cyan-900/30 dark:text-cyan-400 font-semibold uppercase">{s.incomeType || '—'}</span>
+                              </div>
+                              {saleNote && <div className="text-[10px] text-slate-400 italic mt-1 truncate max-w-[160px]" title={saleNote}>"{saleNote}"</div>}
+                              {devIssues && (
+                                <div className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 dark:bg-rose-900/40 text-rose-700 dark:text-rose-300 max-w-[220px]">
+                                  DEV: {devIssues.join(' · ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 text-sm font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400 text-right align-top whitespace-nowrap bg-emerald-50/30 dark:bg-emerald-900/10">₱{s.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            <td className="px-3 py-3 text-sm font-mono tabular-nums text-slate-900 dark:text-white text-right align-top whitespace-nowrap">₱{getSaleVatBreakdown(s).netOfVat.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            <td className="px-3 py-3 text-sm font-mono tabular-nums text-blue-600 dark:text-blue-400 text-right align-top whitespace-nowrap">₱{getSaleVatBreakdown(s).outputTax.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                            <td className="px-3 py-3 text-sm font-mono tabular-nums text-slate-500 dark:text-slate-400 text-right align-top whitespace-nowrap">{Number(s.exemptAmount || 0) ? `₱${Number(s.exemptAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</td>
+                            <td className="px-3 py-3 text-sm font-mono tabular-nums text-slate-500 dark:text-slate-400 text-right align-top whitespace-nowrap">{Number(s.zeroRatedAmount || 0) ? `₱${Number(s.zeroRatedAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</td>
+                            <td className="px-3 py-3 text-sm font-mono tabular-nums text-orange-600 dark:text-orange-400 text-right align-top whitespace-nowrap" title={s.atcCode ? `ATC: ${s.atcCode}` : undefined}>{Number(s.whtAmount || 0) ? `₱${Number(s.whtAmount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : '—'}</td>
                             <td className="px-3 py-3 text-center align-top sticky right-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800/50 z-10 border-l border-slate-100 dark:border-slate-800"><div className="flex items-center justify-center gap-1">{s.attachment && <button onClick={() => setViewingAttachment(s.attachment)} className="p-1.5 text-slate-300 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-lg transition-all" title="View income attachment"><Eye className="w-4 h-4" /></button>}{s.attachment && <button onClick={() => handleDownloadAttachment(s.attachment)} className="p-1.5 text-slate-300 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-lg transition-all" title="Download income attachment"><Download className="w-4 h-4" /></button>}{canSalesAction('edit') && <button onClick={() => handleEditSale(s)} className="p-1.5 text-slate-300 hover:text-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded-lg transition-all mr-1" title="Edit Entry"><Pencil className="w-4 h-4" /></button>}{canSalesAction('delete') && <button onClick={() => handleDeleteIncome(s.id)} className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-all" title="Delete Entry"><Trash2 className="w-4 h-4" /></button>}</div></td>
                           </tr>
-                        ))
+                          );
+                        })
                       )}
                       {((activeTab === 'expenses' && filteredPurchases.length === 0) || (activeTab === 'income' && filteredSales.length === 0)) && (
                         <tr><td colSpan={(activeTab === 'expenses' ? visibleExpenseColumns.length + 2 : 12)} className="px-4 py-12 text-center text-slate-500 dark:text-slate-400"><HistoryIcon className="w-8 h-8 mx-auto mb-3 opacity-20" /><p className="font-medium">No {activeTab} found for this period.</p><p className="text-xs">Adjust your search or change the month/year filter.</p></td></tr>
                       )}
                     </tbody>
+                    {activeTab === 'expenses' && filteredPurchases.length > 0 && (
+                      <tfoot className="bg-slate-50 dark:bg-slate-800/70 border-t-2 border-slate-200 dark:border-slate-700 text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                        <tr>
+                          <td className="px-2 py-3 sticky left-0 bg-slate-50 dark:bg-slate-800 z-10" />
+                          {visibleExpenseColumns.map((key, idx) => {
+                            const sumCol = (fn: (p: any) => number) =>
+                              `₱${filteredPurchases.reduce((acc, p) => acc + fn(p), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+                            let cell = '';
+                            if (idx === 0) cell = `TOTAL (${filteredPurchases.length})`;
+                            if (key === 'amount') cell = sumCol(p => Number(p.amount || 0) + Number(p.inputTax || 0) + Number(p.exemptAmount || 0) + Number(p.zeroRatedAmount || 0));
+                            else if (key === 'netAmount') cell = sumCol(p => Number(p.netAmount ?? p.amount ?? 0));
+                            else if (key === 'inputTax') cell = sumCol(p => Number(p.inputTax || 0));
+                            else if (key === 'exemptAmount') cell = sumCol(p => computeSlpBreakdown(p).exemptVal);
+                            else if (key === 'zeroRatedAmount') cell = sumCol(p => computeSlpBreakdown(p).zeroRatedVal);
+                            else if (key === 'whtAmount') cell = sumCol(p => Number(p.whtAmount || 0));
+                            const isMoney = ['amount', 'netAmount', 'inputTax', 'exemptAmount', 'zeroRatedAmount', 'whtAmount'].includes(key);
+                            return (
+                              <td key={key} className={cn('px-3 py-3 whitespace-nowrap', isMoney ? 'text-right font-mono tabular-nums' : '')}>
+                                {cell}
+                              </td>
+                            );
+                          })}
+                          <td className="px-3 py-3 sticky right-0 bg-slate-50 dark:bg-slate-800 z-10" />
+                        </tr>
+                      </tfoot>
+                    )}
+                    {activeTab === 'income' && filteredSales.length > 0 && (
+                      <tfoot className="bg-slate-50 dark:bg-slate-800/70 border-t-2 border-slate-200 dark:border-slate-700 text-xs font-extrabold text-slate-800 dark:text-slate-100">
+                        <tr>
+                          <td colSpan={5} className="px-3 py-3 text-right uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                            Period Totals ({filteredSales.length}):
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                            ₱{filteredSales.reduce((s, r) => s + Number(r.amount || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums">
+                            ₱{filteredSales.reduce((s, r) => s + Number(getSaleVatBreakdown(r).netOfVat || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums text-blue-600 dark:text-blue-400">
+                            ₱{filteredSales.reduce((s, r) => s + Number(getSaleVatBreakdown(r).outputTax || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums">
+                            ₱{filteredSales.reduce((s, r) => s + Number(r.exemptAmount || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums">
+                            ₱{filteredSales.reduce((s, r) => s + Number(r.zeroRatedAmount || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-3 py-3 text-right font-mono tabular-nums text-orange-600 dark:text-orange-400">
+                            ₱{filteredSales.reduce((s, r) => s + Number(r.whtAmount || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="px-3 py-3 sticky right-0 bg-slate-50 dark:bg-slate-800 z-10" />
+                        </tr>
+                      </tfoot>
+                    )}
                   </table>
                 </div>
               )}
@@ -1787,18 +2336,26 @@ export function History() {
                       onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
                       className="text-[11px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-cyan-500/50 min-w-[100px]"
                     >
-                      {MONTHS.map((m, idx) => (
-                        <option key={m} value={idx + 1}>{m}</option>
-                      ))}
+                      {MONTHS.map((m, idx) => {
+                        const mb = isAdmin ? devBalanceAudit?.monthsForSelectedYear[idx] : undefined;
+                        const prefix = mb ? devStatusMark(mb.status) : '';
+                        return (
+                          <option key={m} value={idx + 1}>{prefix}{m}</option>
+                        );
+                      })}
                     </select>
                     <select 
                       value={selectedYear} 
                       onChange={(e) => setSelectedYear(parseInt(e.target.value))}
                       className="text-[11px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-cyan-500/50"
                     >
-                      {years.map(y => (
-                        <option key={y} value={y}>{y}</option>
-                      ))}
+                      {years.map(y => {
+                        const ys = isAdmin ? devBalanceAudit?.yearsByNumber[y] : undefined;
+                        const prefix = ys ? devStatusMark(ys.status) : '';
+                        return (
+                          <option key={y} value={y}>{prefix}{y}</option>
+                        );
+                      })}
                     </select>
                     <button 
                       onClick={handleLoadPeriod}
@@ -1846,12 +2403,8 @@ export function History() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                       {purchases.map((p) => {
-                        const isVat = p.vatType === 'vat';
-                        const isNonVat = p.vatType === 'non-vat';
-                        const isZeroRated = p.vatType === 'zero-rated';
-
                         const monthNum = String(selectedMonth).padStart(2, '0');
-                        const grossTotal = p.amount + (p.inputTax || 0);
+                        const { exemptVal, zeroRatedVal, taxableVal, inputTaxVal, grossTotal, grossTaxable } = computeSlpBreakdown(p);
 
                         return (
                           <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors">
@@ -1860,23 +2413,23 @@ export function History() {
                             <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-slate-400 italic">—</td>
                             <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 font-medium">{p.supplierName}</td>
                             <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-[9px] max-w-[200px] truncate">{p.supplierAddress}</td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-bold">
-                              {grossTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-bold font-mono tabular-nums">
+                              {grossTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-slate-500">
-                              {isNonVat ? p.amount.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '0.00'}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-slate-500">
+                              {exemptVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-slate-500">
-                              {isZeroRated ? p.amount.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '0.00'}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-slate-500">
+                              {zeroRatedVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-slate-500">
-                              {isVat ? p.amount.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '0.00'}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-slate-500">
+                              {taxableVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-indigo-600 font-bold">
-                              {(p.inputTax || 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-indigo-600 font-bold">
+                              {inputTaxVal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 text-right bg-slate-50 dark:bg-slate-800/20 font-black">
-                              {isVat ? grossTotal.toLocaleString(undefined, { minimumFractionDigits: 2 }) : '0.00'}
+                            <td className="px-2 py-2 text-right bg-slate-50 dark:bg-slate-800/20 font-black font-mono tabular-nums">
+                              {grossTaxable.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
                           </tr>
                         );
@@ -1885,23 +2438,23 @@ export function History() {
                     <tfoot className="bg-slate-50 dark:bg-slate-800/50 font-black text-slate-700 dark:text-slate-200 border-t-2 border-slate-200 dark:border-slate-700">
                       <tr>
                         <td colSpan={5} className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right">TOTAL PERIOD SUMMARY:</td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right">
-                          ₱{purchases.reduce((s, p) => s + p.amount + (p.inputTax || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-mono tabular-nums">
+                          ₱{purchases.reduce((s, p) => s + computeSlpBreakdown(p).grossTotal, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal">
-                          {purchases.filter(p => p.vatType === 'non-vat').reduce((s, p) => s + p.amount, 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal font-mono tabular-nums">
+                          {purchases.reduce((s, p) => s + computeSlpBreakdown(p).exemptVal, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal">
-                          {purchases.filter(p => p.vatType === 'zero-rated').reduce((s, p) => s + p.amount, 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal font-mono tabular-nums">
+                          {purchases.reduce((s, p) => s + computeSlpBreakdown(p).zeroRatedVal, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal">
-                          {purchases.filter(p => p.vatType === 'vat').reduce((s, p) => s + p.amount, 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal font-mono tabular-nums">
+                          {purchases.reduce((s, p) => s + computeSlpBreakdown(p).taxableVal, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right text-indigo-600">
-                          {purchases.reduce((s, p) => s + (p.inputTax || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right text-indigo-600 font-mono tabular-nums">
+                          {purchases.reduce((s, p) => s + computeSlpBreakdown(p).inputTaxVal, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 text-right text-indigo-700">
-                          {purchases.filter(p => p.vatType === 'vat').reduce((s, p) => s + p.amount + (p.inputTax || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 text-right text-indigo-700 font-mono tabular-nums">
+                          {purchases.reduce((s, p) => s + computeSlpBreakdown(p).grossTaxable, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
                       </tr>
                     </tfoot>
@@ -1923,18 +2476,26 @@ export function History() {
                       onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
                       className="text-[11px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500/50 min-w-[100px]"
                     >
-                      {MONTHS.map((m, idx) => (
-                        <option key={m} value={idx + 1}>{m}</option>
-                      ))}
+                      {MONTHS.map((m, idx) => {
+                        const mb = isAdmin ? devBalanceAudit?.monthsForSelectedYear[idx] : undefined;
+                        const prefix = mb ? devStatusMark(mb.status) : '';
+                        return (
+                          <option key={m} value={idx + 1}>{prefix}{m}</option>
+                        );
+                      })}
                     </select>
                     <select 
                       value={selectedYear} 
                       onChange={(e) => setSelectedYear(parseInt(e.target.value))}
                       className="text-[11px] font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-1 focus:ring-indigo-500/50"
                     >
-                      {years.map(y => (
-                        <option key={y} value={y}>{y}</option>
-                      ))}
+                      {years.map(y => {
+                        const ys = isAdmin ? devBalanceAudit?.yearsByNumber[y] : undefined;
+                        const prefix = ys ? devStatusMark(ys.status) : '';
+                        return (
+                          <option key={y} value={y}>{prefix}{y}</option>
+                        );
+                      })}
                     </select>
                     <button 
                       onClick={handleLoadPeriod}
@@ -1987,6 +2548,7 @@ export function History() {
                         const isExempt = s.vatType === 'VAT Exempt';
                         const isZeroRated = s.vatType === 'Zero-Rated';
                         const taxableAmount = (isExempt || isZeroRated) ? 0 : netOfVat;
+                        const grossTaxable = (isExempt || isZeroRated) ? 0 : grossTotal;
                         const monthNum = String(selectedMonth).padStart(2, '0');
 
                         return (
@@ -1996,23 +2558,23 @@ export function History() {
                             <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-slate-400 italic">—</td>
                             <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 font-medium">{s.buyerName || s.customerName}</td>
                             <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-[9px] max-w-[200px] truncate">{s.buyerAddress || s.customerAddress || '—'}</td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-bold">
-                              {grossTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-bold font-mono tabular-nums">
+                              {grossTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-slate-500">
-                              {(isExempt ? grossTotal : 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-slate-500">
+                              {(isExempt ? grossTotal : 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-slate-500">
-                              {(isZeroRated ? grossTotal : 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-slate-500">
+                              {(isZeroRated ? grossTotal : 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-slate-500">
-                              {taxableAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-slate-500">
+                              {taxableAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right text-indigo-600 font-bold">
-                              {outputTax.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 border-r border-slate-100 dark:border-slate-800 text-right font-mono tabular-nums text-indigo-600 font-bold">
+                              {outputTax.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
-                            <td className="px-2 py-2 text-right bg-slate-50 dark:bg-slate-800/20 font-black">
-                              {grossTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            <td className="px-2 py-2 text-right bg-slate-50 dark:bg-slate-800/20 font-black font-mono tabular-nums">
+                              {grossTaxable.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                             </td>
                           </tr>
                         );
@@ -2021,23 +2583,23 @@ export function History() {
                     <tfoot className="bg-slate-50 dark:bg-slate-800/50 font-black text-slate-700 dark:text-slate-200 border-t-2 border-slate-200 dark:border-slate-700">
                       <tr>
                         <td colSpan={5} className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right">TOTAL PERIOD SUMMARY:</td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right">
-                          ₱{sales.reduce((sum, s) => sum + (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-mono tabular-nums">
+                          ₱{slsSales.reduce((sum, s) => sum + (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal">
-                          {sales.reduce((sum, s) => sum + (s.vatType === 'VAT Exempt' ? (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax) : 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal font-mono tabular-nums">
+                          {slsSales.reduce((sum, s) => sum + (s.vatType === 'VAT Exempt' ? (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax) : 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal">
-                          {sales.reduce((sum, s) => sum + (s.vatType === 'Zero-Rated' ? (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax) : 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal font-mono tabular-nums">
+                          {slsSales.reduce((sum, s) => sum + (s.vatType === 'Zero-Rated' ? (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax) : 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal">
-                          {sales.reduce((sum, s) => sum + ((s.vatType === 'VAT Exempt' || s.vatType === 'Zero-Rated') ? 0 : getSaleVatBreakdown(s).netOfVat), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right font-normal font-mono tabular-nums">
+                          {slsSales.reduce((sum, s) => sum + ((s.vatType === 'VAT Exempt' || s.vatType === 'Zero-Rated') ? 0 : getSaleVatBreakdown(s).netOfVat), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right text-indigo-600">
-                          {sales.reduce((sum, s) => sum + getSaleVatBreakdown(s).outputTax, 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 border-r border-slate-200 dark:border-slate-700 text-right text-indigo-600 font-mono tabular-nums">
+                          {slsSales.reduce((sum, s) => sum + getSaleVatBreakdown(s).outputTax, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
-                        <td className="px-2 py-3 text-right text-indigo-700">
-                          {sales.reduce((sum, s) => sum + (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax), 0).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                        <td className="px-2 py-3 text-right text-indigo-700 font-mono tabular-nums">
+                          {slsSales.reduce((sum, s) => sum + ((s.vatType === 'VAT Exempt' || s.vatType === 'Zero-Rated') ? 0 : (s.outputTax !== undefined ? s.amount : s.amount + getSaleVatBreakdown(s).outputTax)), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
                       </tr>
                     </tfoot>
@@ -2050,16 +2612,22 @@ export function History() {
 
         {/* Footer Summary */}
         {!['slp', 'sls'].includes(activeTab) && activeTab === 'income' && (
-          <div className="grid gap-4 grid-cols-1 sm:grid-cols-2">
+          <div className="p-4 grid gap-4 grid-cols-1 sm:grid-cols-2">
             <div className="bg-emerald-50 dark:bg-emerald-900/20 p-4 rounded-xl border border-emerald-100 dark:border-emerald-800/50">
-              <span className="block text-xs uppercase font-bold text-emerald-600 dark:text-emerald-400 mb-1">Period Net Revenue (Net of VAT)</span>
-              <span className="text-xl font-black text-emerald-700 dark:text-emerald-300">
-                ₱{sales.reduce((sum, s) => sum + (Number(s.netOfVat) || Number(s.amount) || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              <span className="block text-xs uppercase font-bold text-emerald-600 dark:text-emerald-400 mb-1">Period Net Revenue (Excl. VAT &amp; Advances)</span>
+              <span className="text-xl font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                ₱{slsSales.reduce((sum, s) => {
+                  const { netOfVat, outputTax } = getSaleVatBreakdown(s);
+                  const exempt = Number(s.exemptAmount || 0);
+                  const zero = Number(s.zeroRatedAmount || 0);
+                  if (exempt > 0 || zero > 0) return sum + netOfVat + exempt + zero;
+                  return sum + (netOfVat || Math.max(0, Number(s.amount || 0) - outputTax));
+                }, 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
             <div className="bg-slate-50 dark:bg-slate-800/60 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
               <span className="block text-xs uppercase font-bold text-slate-500 dark:text-slate-400 mb-1">Period Gross Receipts (VAT-Incl.)</span>
-              <span className="text-xl font-black text-slate-800 dark:text-slate-200">
+              <span className="text-xl font-black font-mono tabular-nums text-slate-800 dark:text-slate-200">
                 ₱{sales.reduce((sum, s) => sum + (Number(s.amount) || 0), 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
               </span>
             </div>
