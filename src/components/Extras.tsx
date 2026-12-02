@@ -15,6 +15,7 @@ import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldo
 import { syncGeneralLedger } from '../lib/glPosting';
 import { DEFAULT_INDUSTRY, INDUSTRY_OPTIONS, getDefaultAccountsForIndustry } from '../lib/journalDefaults';
 import { INDUSTRY_FORMAT_LABELS, buildSeededPlData } from '../lib/incomeStatementTemplates';
+import { buildSeededBsData } from '../lib/balanceSheetTemplates';
 import { buildCleanTrialBalance, diagnoseTrialBalance, getAvailableTrialBalanceYears, type TbFixActionTarget } from '../lib/trialBalanceDiagnostics';
 import { parseBirCorDocument, BirCorExtractionResult } from '../lib/birCorParser';
 import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
@@ -334,6 +335,7 @@ export function Extras() {
     const draft: Client = {
       ...draftBase,
       plData: buildSeededPlData(draftBase),
+      bsData: buildSeededBsData(draftBase),
     } as Client;
 
     setEditingClient(draft);
@@ -724,26 +726,30 @@ export function Extras() {
                   value={editingClient.industry || DEFAULT_INDUSTRY}
                   onChange={e => {
                     const industry = e.target.value as ClientIndustry;
-                    const hadCustomLayout = Boolean(editingClient.plData?.layout?.customized);
+                    const hadCustomPl = Boolean(editingClient.plData?.layout?.customized);
+                    const hadCustomBs = Boolean(editingClient.bsData?.layout?.customized);
+                    const hadCustomLayout = hadCustomPl || hadCustomBs;
                     const resetCustomLayout =
                       !isNewClient && hadCustomLayout
                         ? window.confirm(
-                            `Switch this client's Income Statement format to the ${INDUSTRY_FORMAT_LABELS[industry]} default? Click Cancel to keep their customized format.`
+                            `Switch this client's financial statement format(s) to the ${INDUSTRY_FORMAT_LABELS[industry]} default? Click Cancel to keep their customized format(s).`
                           )
                         : true;
                     setEditingClient(current => {
                       if (!current) return current;
                       const next = { ...current, industry };
-                      // During creation the selected industry determines the starter COA
-                      // and default Income Statement format.
+                      // During creation the selected industry determines the starter COA,
+                      // default Income Statement format, and default Balance Sheet format.
                       if (isNewClient) {
                         next.accounts = getDefaultAccountsForIndustry(
                           industry,
                           next.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
                         );
                         next.plData = buildSeededPlData(next, { existing: current.plData, forceReset: true });
+                        next.bsData = buildSeededBsData(next, { existing: current.bsData, forceReset: true });
                       } else if (resetCustomLayout) {
                         next.plData = buildSeededPlData(next, { existing: current.plData, forceReset: true });
+                        next.bsData = buildSeededBsData(next, { existing: current.bsData, forceReset: true });
                       }
                       return next;
                     });
@@ -756,7 +762,7 @@ export function Extras() {
                   ))}
                 </select>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Sets the starter Chart of Accounts and default Income Statement format ({editingClient.industry === 'retail' ? 'Sales & Cost of Sales' : editingClient.industry === 'manufacturing' ? 'Sales & Cost of Goods Manufactured and Sold' : editingClient.industry === 'construction' ? 'Contract Revenue & Cost of Contracts' : 'Service Revenue & Cost of Services'}). Users can customize the Income Statement layout anytime on the Income Statement page.
+                  Sets the starter Chart of Accounts, default Income Statement ({editingClient.industry === 'retail' ? 'Sales & Cost of Sales' : editingClient.industry === 'manufacturing' ? 'Sales & Cost of Goods Manufactured and Sold' : editingClient.industry === 'construction' ? 'Contract Revenue & Cost of Contracts' : 'Service Revenue & Cost of Services'}), and default Balance Sheet ({editingClient.industry === 'retail' ? 'Merchandise Inventory & Current/Non-Current' : editingClient.industry === 'manufacturing' ? 'Raw Materials, WIP & Finished Goods' : editingClient.industry === 'construction' ? 'Contract Assets, Retentions & Subcontractor Payables' : 'Service Receivables, Equipment & Payables'}). Users can customize both layouts anytime on their respective report pages.
                 </p>
               </div>
 

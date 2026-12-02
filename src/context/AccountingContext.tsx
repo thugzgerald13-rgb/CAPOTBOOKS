@@ -9,6 +9,7 @@ import { handleSupabaseError, OperationType } from '../lib/supabaseUtils';
 import { syncGeneralLedger, syncCashDisbursementsJournal, syncSalesJournal, syncCashReceiptsJournal, syncPurchasesJournal } from '../lib/glPosting';
 import { DEFAULT_INDUSTRY, getDefaultAccountsForIndustry, sortAccountsChronologically } from '../lib/journalDefaults';
 import { buildSeededPlData, normalizeIndustry } from '../lib/incomeStatementTemplates';
+import { buildSeededBsData } from '../lib/balanceSheetTemplates';
 import {
   getCachedCursor, setCachedCursor, clearCachedCursor, putCachedRows, getCachedRows,
   applyCachedRowDelta, clearCachedRows, queueDirtyWrite, flushDirtyQueue,
@@ -211,6 +212,7 @@ const buildMatchingClient = (profileData: BusinessProfile, existing: Client | un
   return {
     ...base,
     plData: buildSeededPlData(base, { existing: existing?.plData }),
+    bsData: buildSeededBsData(base, { existing: existing?.bsData }),
   } as unknown as Client;
 };
 
@@ -2016,6 +2018,7 @@ export function AccountingProvider({
     const updatedClient: Client = {
       ...baseClient,
       plData: buildSeededPlData(baseClient, { existing: clientData.plData ?? previousClient?.plData }),
+      bsData: buildSeededBsData(baseClient, { existing: clientData.bsData ?? previousClient?.bsData }),
     };
 
     try {
@@ -2041,6 +2044,22 @@ export function AccountingProvider({
             { onConflict: 'id' }
           );
           if (snapError) throw snapError;
+        }
+        if (
+          updatedClient.bsData &&
+          JSON.stringify(updatedClient.bsData.layout) !== JSON.stringify(previousClient.bsData?.layout)
+        ) {
+          const { error: bsSnapError } = await supabase.from('financial_report_snapshots').upsert(
+            {
+              id: `${id}:bs`,
+              client_id: id,
+              report_type: 'Balance Sheet',
+              period_key: updatedClient.bsData.asOfDate || 'current',
+              data: updatedClient.bsData,
+            },
+            { onConflict: 'id' }
+          );
+          if (bsSnapError) throw bsSnapError;
         }
       } else {
         await persistNormalizedClient(updatedClient, dataOwnerId, { initialCreate: true });
@@ -2257,6 +2276,7 @@ export function AccountingProvider({
     const newClient: Client = {
       ...baseNew,
       plData: buildSeededPlData(baseNew),
+      bsData: buildSeededBsData(baseNew),
     } as Client;
 
     try {
@@ -2354,6 +2374,22 @@ export function AccountingProvider({
               { onConflict: 'id' }
             );
             if (snapError) throw snapError;
+          }
+          if (
+            matchingClient.bsData &&
+            JSON.stringify(matchingClient.bsData.layout) !== JSON.stringify(existing.bsData?.layout)
+          ) {
+            const { error: bsSnapError } = await supabase.from('financial_report_snapshots').upsert(
+              {
+                id: `${ownerId}:bs`,
+                client_id: ownerId,
+                report_type: 'Balance Sheet',
+                period_key: matchingClient.bsData.asOfDate || 'current',
+                data: matchingClient.bsData,
+              },
+              { onConflict: 'id' }
+            );
+            if (bsSnapError) throw bsSnapError;
           }
         } else {
           await persistNormalizedClient(matchingClient, dataOwnerId, { initialCreate: !existing });

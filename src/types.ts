@@ -583,6 +583,13 @@ export interface BalanceSheetData {
   capital: BalanceSheetLine[];
   certifiedBy: string;
   notes?: string;
+  /**
+   * Client-specific Balance Sheet format (sections, line groups, account
+   * mapping, subtotals). Seeded from the client's industry default and
+   * editable by the user. Stored inside the Balance Sheet snapshot JSON — see
+   * src/lib/balanceSheetTemplates.ts.
+   */
+  layout?: import('./lib/balanceSheetTemplates').BalanceSheetTemplate;
 }
 
 export interface CashFlowLine {
