@@ -444,6 +444,10 @@ export interface AssetLapsingEntry {
   cost: number;
   usefulLifeYears: number;
   salvageValue: number;
+  method?: import('./lib/depreciation').DepreciationMethod;
+  disposed?: boolean;
+  disposalDate?: string;
+  disposalProceeds?: number;
 }
 
 export interface InventoryMovement {

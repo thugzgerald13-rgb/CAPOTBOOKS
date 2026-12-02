@@ -1,9 +1,10 @@
 // Fixed-asset depreciation helpers (Run 018 / T018): three depreciation methods,
-// disposal gain/loss, and auto-JE builder for depreciation expense.
+// disposal gain/loss, lapsing schedule row math, and auto-JE builder for depreciation expense.
 // Compliant with PAS 16 / PFRS for SMEs Sec. 17:
+// - Timezone-safe calendar-day math (UTC-based so Manila UTC+8 and US timezones match identically)
 // - Day-accurate pro-rata monthly proration (no +1 full-month overstatement)
 // - DDB with automatic switch to straight-line so assets depreciate cleanly to salvage value
-// - Stops depreciation at disposalDate for disposed assets
+// - Stops depreciation at disposalDate and derecognizes NBV on or after disposalDate
 
 export type DepreciationMethod = 'straight-line' | 'declining-balance' | 'sum-of-years';
 
@@ -19,18 +20,54 @@ export interface DepreciableAsset {
   disposalProceeds?: number;
 }
 
-function daysInMonth(year: number, monthIndex: number): number {
-  return new Date(year, monthIndex + 1, 0).getDate();
+interface Ymd {
+  y: number;
+  m: number; // 1-12
+  d: number; // 1-31
 }
 
-/** Exact pro-rata months elapsed between two dates (fractional for partial months). */
-function exactMonthsBetween(start: Date, end: Date): number {
-  if (end <= start) return 0;
-  let months = (end.getFullYear() - start.getFullYear()) * 12 + (end.getMonth() - start.getMonth());
-  const startDim = daysInMonth(start.getFullYear(), start.getMonth());
-  const endDim = daysInMonth(end.getFullYear(), end.getMonth());
-  const startFrac = (start.getDate() - 1) / startDim;
-  const endFrac = end.getDate() / endDim;
+function parseIsoYmd(iso?: string): Ymd | null {
+  const m = String(iso || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (!y || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  return { y, m: mo, d };
+}
+
+function toUtcMs(ymd: Ymd): number {
+  return Date.UTC(ymd.y, ymd.m - 1, ymd.d);
+}
+
+function daysInMonthUtc(year: number, month1To12: number): number {
+  return new Date(Date.UTC(year, month1To12, 0)).getUTCDate();
+}
+
+/** Returns local calendar YYYY-MM-DD without UTC date-shift. */
+export function getLocalTodayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Returns December 31 of the year preceding `asOfISO` (e.g., 2026-06-30 -> 2025-12-31). */
+export function priorYearEndISO(asOfISO: string): string {
+  const parsed = parseIsoYmd(asOfISO);
+  const year = parsed ? parsed.y : new Date().getFullYear();
+  return `${year - 1}-12-31`;
+}
+
+/** Exact pro-rata months elapsed between two calendar dates (fractional for partial months). */
+function exactMonthsBetween(start: Ymd, end: Ymd): number {
+  if (toUtcMs(end) <= toUtcMs(start)) return 0;
+  let months = (end.y - start.y) * 12 + (end.m - start.m);
+  const startDim = daysInMonthUtc(start.y, start.m);
+  const endDim = daysInMonthUtc(end.y, end.m);
+  const startFrac = (start.d - 1) / startDim;
+  const endFrac = end.d / endDim;
   months += endFrac - startFrac;
   return Math.max(0, months);
 }
@@ -42,8 +79,8 @@ function exactMonthsBetween(start: Date, end: Date): number {
  * asset reaches salvage value by the end of its useful life.
  */
 export function annualDepreciation(asset: DepreciableAsset, yearIndex: number): number {
-  const cost = Number(asset.cost) || 0;
-  const salvage = Math.max(0, Number(asset.salvageValue) || 0);
+  const cost = Math.max(0, Number(asset.cost) || 0);
+  const salvage = Math.min(cost, Math.max(0, Number(asset.salvageValue) || 0));
   const life = Number(asset.usefulLifeYears) || 0;
   if (life <= 0 || yearIndex < 0 || yearIndex >= life) return 0;
   const base = Math.max(0, cost - salvage);
@@ -73,22 +110,22 @@ export function annualDepreciation(asset: DepreciableAsset, yearIndex: number): 
 
 /** Accumulated depreciation as of a date (pro-rata by exact days/months, capped at depreciable base and disposal date). */
 export function accumulatedDepreciation(asset: DepreciableAsset, asOfISO: string): number {
-  const cost = Number(asset.cost) || 0;
-  const salvage = Math.max(0, Number(asset.salvageValue) || 0);
+  const cost = Math.max(0, Number(asset.cost) || 0);
+  const salvage = Math.min(cost, Math.max(0, Number(asset.salvageValue) || 0));
   const life = Number(asset.usefulLifeYears) || 0;
   if (life <= 0 || !asset.datePurchased) return 0;
 
-  const purchase = new Date(asset.datePurchased + 'T00:00:00');
-  let effectiveEnd = new Date(asOfISO + 'T00:00:00');
-  if (isNaN(purchase.getTime()) || isNaN(effectiveEnd.getTime())) return 0;
+  const purchase = parseIsoYmd(asset.datePurchased);
+  let effectiveEnd = parseIsoYmd(asOfISO);
+  if (!purchase || !effectiveEnd) return 0;
 
   if (asset.disposed && asset.disposalDate) {
-    const disp = new Date(asset.disposalDate + 'T00:00:00');
-    if (!isNaN(disp.getTime()) && disp < effectiveEnd) {
+    const disp = parseIsoYmd(asset.disposalDate);
+    if (disp && toUtcMs(disp) < toUtcMs(effectiveEnd)) {
       effectiveEnd = disp;
     }
   }
-  if (effectiveEnd <= purchase) return 0;
+  if (toUtcMs(effectiveEnd) <= toUtcMs(purchase)) return 0;
 
   const totalMonths = Math.min(exactMonthsBetween(purchase, effectiveEnd), life * 12);
   const fullMonths = Math.floor(totalMonths);
@@ -106,14 +143,76 @@ export function accumulatedDepreciation(asset: DepreciableAsset, asOfISO: string
   return Math.min(Math.round(acc * 100) / 100, Math.max(0, cost - salvage));
 }
 
-/** Net book value as of a date. */
+/** Net book value as of a date (before derecognition on disposal). */
 export function netBookValue(asset: DepreciableAsset, asOfISO: string): number {
-  return (Number(asset.cost) || 0) - accumulatedDepreciation(asset, asOfISO);
+  const cost = Math.max(0, Number(asset.cost) || 0);
+  return Math.round((cost - accumulatedDepreciation(asset, asOfISO)) * 100) / 100;
 }
 
 /** Gain (positive) or loss (negative) on disposal: proceeds − net book value at disposal date. */
 export function disposalGainLoss(asset: DepreciableAsset, disposalDateISO: string, proceeds: number): number {
-  return proceeds - netBookValue(asset, disposalDateISO);
+  return Math.round(((Number(proceeds) || 0) - netBookValue(asset, disposalDateISO)) * 100) / 100;
+}
+
+export interface AssetLapsingRowSummary {
+  priorAccumulated: number;
+  currentYearDepreciation: number;
+  endingAccumulated: number;
+  /** Carrying value on the Balance Sheet as of `asOfISO` (0 if derecognized/disposed on or before `asOfISO`). */
+  netCarryingValue: number;
+  /** Net book value immediately prior to disposal (useful for gain/loss reporting). */
+  nbvAtDisposal: number;
+  disposalGain: number;
+  isDisposedAsOf: boolean;
+  isFullyDepreciated: boolean;
+}
+
+/**
+ * Computes full PAS 16 / BIR Lapsing Schedule figures for a single asset as of `asOfISO`.
+ * Guarantees `endingAccumulated = priorAccumulated + currentYearDepreciation` and matches
+ * `buildDepreciationJE` to the exact centavo (including mid-year disposals).
+ */
+export function computeAssetLapsingRow(asset: DepreciableAsset, asOfISO: string): AssetLapsingRowSummary {
+  const cost = Math.max(0, Number(asset.cost) || 0);
+  const salvage = Math.min(cost, Math.max(0, Number(asset.salvageValue) || 0));
+  const priorEnd = priorYearEndISO(asOfISO);
+
+  const asOfParsed = parseIsoYmd(asOfISO);
+  const dispParsed = asset.disposed && asset.disposalDate ? parseIsoYmd(asset.disposalDate) : null;
+  const isDisposedAsOf = Boolean(
+    asset.disposed && (!dispParsed || !asOfParsed || toUtcMs(dispParsed) <= toUtcMs(asOfParsed))
+  );
+  const disposedBeforeYear = Boolean(
+    asset.disposed && asset.disposalDate && asset.disposalDate <= priorEnd
+  );
+
+  const priorAccumulated = accumulatedDepreciation(asset, priorEnd);
+  const accAsOf = accumulatedDepreciation(asset, asOfISO);
+  const currentYearDepreciation = disposedBeforeYear
+    ? 0
+    : Math.max(0, Math.round((accAsOf - priorAccumulated) * 100) / 100);
+  const endingAccumulated = Math.round((priorAccumulated + currentYearDepreciation) * 100) / 100;
+
+  const nbvAtDisposal = isDisposedAsOf
+    ? netBookValue(asset, asset.disposalDate || asOfISO)
+    : Math.round((cost - endingAccumulated) * 100) / 100;
+  const netCarryingValue = isDisposedAsOf ? 0 : Math.max(0, Math.round((cost - endingAccumulated) * 100) / 100);
+  const disposalGain = isDisposedAsOf
+    ? disposalGainLoss(asset, asset.disposalDate || asOfISO, Number(asset.disposalProceeds) || 0)
+    : 0;
+  const depreciableBase = Math.max(0, cost - salvage);
+  const isFullyDepreciated = !isDisposedAsOf && depreciableBase > 0 && endingAccumulated >= depreciableBase - 0.005;
+
+  return {
+    priorAccumulated,
+    currentYearDepreciation,
+    endingAccumulated,
+    netCarryingValue,
+    nbvAtDisposal,
+    disposalGain,
+    isDisposedAsOf,
+    isFullyDepreciated,
+  };
 }
 
 export interface JournalLine { accountName: string; debit: number; credit: number; }
@@ -121,17 +220,8 @@ export interface JournalLine { accountName: string; debit: number; credit: numbe
 /** Build the auto-JE for period depreciation: Dr Depreciation Expense / Cr Accumulated Depreciation. */
 export function buildDepreciationJE(assets: DepreciableAsset[], asOfISO: string): JournalLine[] {
   let total = 0;
-  const yearMatch = String(asOfISO || '').match(/^(\d{4})/);
-  const priorYearEndISO = yearMatch
-    ? `${Number(yearMatch[1]) - 1}-12-31`
-    : `${new Date(asOfISO + 'T00:00:00').getFullYear() - 1}-12-31`;
   for (const a of assets) {
-    // Include assets disposed during the current year up to their disposalDate;
-    // skip assets already disposed in a prior year.
-    if (a.disposed && a.disposalDate && a.disposalDate <= priorYearEndISO) continue;
-    const accNow = accumulatedDepreciation(a, asOfISO);
-    const accPrior = accumulatedDepreciation(a, priorYearEndISO);
-    total += Math.max(0, accNow - accPrior);
+    total += computeAssetLapsingRow(a, asOfISO).currentYearDepreciation;
   }
   total = Math.round(total * 100) / 100;
   if (total <= 0) return [];
