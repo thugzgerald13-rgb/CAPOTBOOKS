@@ -235,13 +235,14 @@ function AppLayout() {
             <Route path="/sales" element={<Swappable slot="page.sales" Universal={Sales} />} />
             <Route path="/billing" element={<Swappable slot="page.billing" Universal={Billing} />} />
             <Route path="/journal-voucher" element={<Swappable slot="page.journal-voucher" Universal={JournalVoucher} />} />
-            {/* Purchases has three sub-workspaces (Invoiced, Other Payments,
-                AP), each with its own URL so they're bookmarkable and work
-                with browser back/forward, same pattern as Extras below. */}
+            {/* Purchases has two sub-workspaces (Invoiced and Other Payments),
+                each with its own URL so they're bookmarkable and work with
+                browser back/forward. AP bills use Invoiced → On Account (A/P),
+                and AP Aging lives under Books → A/R & A/P Aging Reports. */}
             <Route path="/purchases" element={<Navigate to="/purchases/invoiced" replace />} />
             <Route path="/purchases/invoiced" element={<Swappable slot="page.purchases" Universal={Purchases} />} />
             <Route path="/purchases/other-payments" element={<Swappable slot="page.purchases" Universal={Purchases} />} />
-            <Route path="/purchases/ap" element={<Swappable slot="page.purchases" Universal={Purchases} />} />
+            <Route path="/purchases/ap" element={<Navigate to="/purchases/invoiced?payment=on-account" replace />} />
             <Route path="/tinlibrary" element={<Swappable slot="page.tinlibrary" Universal={TinLibrary} />} />
             <Route path="/history" element={<Swappable slot="page.history" Universal={History} />} />
             <Route path="/coa" element={<Swappable slot="page.coa" Universal={ChartOfAccounts} />} />
@@ -295,7 +296,7 @@ function AppLayout() {
             <Route path="/eis-center" element={<Swappable slot="page.eis-center" Universal={EisCenter} />} />
             <Route path="/payroll" element={<Swappable slot="page.payroll" Universal={UniversalPayroll} componentProps={{ company: payrollCompany, initialPage: 'dashboard' as const }} />} />
             <Route path="/payroll/settings" element={<Swappable slot="page.payroll-settings" Universal={UniversalPayroll} componentProps={{ company: payrollCompany, initialPage: 'settings' as const }} />} />
-            <Route path="/ap-workspace" element={<Navigate to="/purchases/ap" replace />} />
+            <Route path="/ap-workspace" element={<Navigate to="/purchases/invoiced?payment=on-account" replace />} />
             <Route path="/functions" element={<Navigate to="/account-settings" replace />} />
           </Routes>
           </RequirePermission>

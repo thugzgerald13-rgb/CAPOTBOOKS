@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Clock3, FileDown, Printer, Users } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
@@ -20,9 +21,24 @@ const money = (value: number): string => `₱${(value || 0).toLocaleString('en-P
 export function AgingReports() {
   const { currentClient, currentClientId } = useAccounting();
   const canExport = usePermission('export_data');
-  const [partyType, setPartyType] = useState<AgingPartyType>('customer');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const queryParty = searchParams.get('party');
+  const [partyType, setPartyType] = useState<AgingPartyType>(queryParty === 'supplier' ? 'supplier' : 'customer');
   const [asOfDate, setAsOfDate] = useState(todayLocal);
   const [partyFilter, setPartyFilter] = useState('');
+
+  useEffect(() => {
+    if (queryParty === 'supplier' || queryParty === 'customer') {
+      setPartyType(queryParty);
+    }
+  }, [queryParty]);
+
+  const handleSelectPartyType = (next: AgingPartyType) => {
+    setPartyType(next);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('party', next);
+    setSearchParams(nextParams, { replace: true });
+  };
 
   const report = useMemo(() => buildAgingReport(
     currentClient?.glAccounts || [],
@@ -111,12 +127,12 @@ export function AgingReports() {
           <div className="flex rounded-lg border border-slate-200 dark:border-slate-700 p-1 gap-1">
             <button
               type="button"
-              onClick={() => setPartyType('customer')}
+              onClick={() => handleSelectPartyType('customer')}
               className={`px-4 py-2 rounded-md text-xs font-bold transition-colors ${partyType === 'customer' ? 'bg-cyan-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
             >Accounts Receivable</button>
             <button
               type="button"
-              onClick={() => setPartyType('supplier')}
+              onClick={() => handleSelectPartyType('supplier')}
               className={`px-4 py-2 rounded-md text-xs font-bold transition-colors ${partyType === 'supplier' ? 'bg-cyan-600 text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}`}
             >Accounts Payable</button>
           </div>

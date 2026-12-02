@@ -3,7 +3,6 @@ import { toast } from './ui/Toast';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { PageHeader } from './ui/PageHeader';
 import { Modal } from './ui/Modal';
-import { computeApAging, formatMoney } from '../lib/apAging';
 import { Combobox } from './ui/Combobox';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS } from '../lib/utils';
@@ -154,8 +153,8 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const location = useLocation();
   const navigate = useNavigate();
   const isOtherPayments = embedded ? mode === 'other-payments' : location.pathname === '/purchases/other-payments';
-  const isAP = embedded ? false : location.pathname === '/purchases/ap';
-  const activePermissionModule = isAP ? 'purchases_ap' : isOtherPayments ? 'purchases_other_payments' : 'purchases_invoiced';
+  const requestedPaymentParam = useMemo(() => new URLSearchParams(location.search).get('payment'), [location.search]);
+  const activePermissionModule = isOtherPayments ? 'purchases_other_payments' : 'purchases_invoiced';
   const { canAction: canPurchaseSubmoduleAction } = useGranularPermissions(activePermissionModule);
   const { canAction: canParentPurchaseAction } = useGranularPermissions('purchases');
   const canPurchaseAction = (actionId: string) => canParentPurchaseAction(actionId) && canPurchaseSubmoduleAction(actionId);
@@ -163,7 +162,6 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const { hasPermission } = useAuth();
   const canViewInvoiced = hasPermission(modulePermissionKey('purchases')) && hasPermission(actionPermissionKey('purchases', 'view'));
   const canViewOtherPayments = hasPermission(modulePermissionKey('purchases')) && hasPermission(modulePermissionKey('purchases_other_payments')) && hasPermission(actionPermissionKey('purchases_other_payments', 'view'));
-  const canViewAP = hasPermission(modulePermissionKey('purchases')) && hasPermission(modulePermissionKey('purchases_ap')) && hasPermission(actionPermissionKey('purchases_ap', 'view'));
 
   const paymentMethodOptions = [
     { value: 'Cash', label: 'Cash', permission: 'cash' },
@@ -185,10 +183,14 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   ].filter((option) => canPurchaseDropdown('withholding', option.permission));
 
   const { currentClient, currentClientId, currentDat, savePurchase, deletePurchase, showToast, setHistoryTab, navigateToPage } = useAccounting();
-  const apAging = useMemo(() => isAP ? computeApAging(currentClient?.purchases || [], new Date().toISOString().split('T')[0]) : null, [currentClient?.purchases, isAP]);
 
   const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-  const [paymentMethod, setPaymentMethod] = useState(paymentMethodOptions[0]?.value || 'Cash');
+  const [paymentMethod, setPaymentMethod] = useState(() => {
+    if (!embedded && !isOtherPayments && requestedPaymentParam === 'on-account' && paymentMethodOptions.some(o => o.value === 'On Account')) {
+      return 'On Account';
+    }
+    return paymentMethodOptions[0]?.value || 'Cash';
+  });
   const [bankName, setBankName] = useState('');
   const [checkNumber, setCheckNumber] = useState('');
   const [invoiceNo, setInvoiceNo] = useState('');
@@ -370,7 +372,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
         ? `${dateParts[2]}-${dateParts[0].padStart(2, '0')}-${dateParts[1].padStart(2, '0')}`
         : rawDate
     );
-    setPaymentMethod(p.paymentMethod || (isAP ? 'On Account' : (paymentMethodOptions[0]?.value || 'Cash')));
+    setPaymentMethod(p.paymentMethod || (paymentMethodOptions[0]?.value || 'Cash'));
     setBankName(p.bankName || '');
     setCheckNumber(p.checkNumber || '');
     setInvoiceNo(p.invoiceNo || '');
@@ -459,7 +461,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const resetForm = () => {
     setEditingPurchaseId(null);
     setDate(new Date().toISOString().split('T')[0]);
-    setPaymentMethod(isAP ? 'On Account' : (paymentMethodOptions[0]?.value || 'Cash'));
+    setPaymentMethod(paymentMethodOptions[0]?.value || 'Cash');
     setBankName('');
     setCheckNumber('');
     setInvoiceNo('');
@@ -486,17 +488,19 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     setSequenceNumber(periodPurchases.length + 1);
   };
 
-  // Clear edit state & focus Transaction Date when switching between Invoiced / Other Payments / AP
+  // Clear edit state & focus Transaction Date when switching between Invoiced / Other Payments
   useEffect(() => {
     if (embedded) return;
     setEditingPurchaseId(null);
     setMultipleEntries(false);
     setWithholdingOption('w/o');
     setAtcCode('');
-    if (isAP) setPaymentMethod('On Account');
+    if (!isOtherPayments && requestedPaymentParam === 'on-account' && paymentMethodOptions.some(o => o.value === 'On Account')) {
+      setPaymentMethod('On Account');
+    }
     highlightTransactionMonth();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [embedded, isOtherPayments, isAP]);
+  }, [embedded, isOtherPayments, requestedPaymentParam]);
 
   // Re-compute input tax and net amount on amount / exemptAmount / vatType change
   useEffect(() => {
@@ -615,19 +619,19 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       showToast(`Your profile does not have permission to ${editingExisting ? 'edit' : 'add'} purchases.`);
       return;
     }
-    const effectivePaymentMethod = isAP ? 'On Account' : paymentMethod;
+    const effectivePaymentMethod = paymentMethod;
     const paymentPermission = paymentMethodOptions.find((option) => option.value === effectivePaymentMethod)?.permission;
-    if (!isAP && !isOtherPayments && (!paymentPermission || !canPurchaseDropdown('payment_method', paymentPermission))) {
+    if (!isOtherPayments && (!paymentPermission || !canPurchaseDropdown('payment_method', paymentPermission))) {
       showToast('The selected payment method is not permitted for your profile.');
       return;
     }
     const vatPermission = vatTypeOptions.find((option) => option.value === vatType)?.permission;
-    if (!isOtherPayments && !isAP && (!vatPermission || !canPurchaseDropdown('vat_type', vatPermission))) {
+    if (!isOtherPayments && (!vatPermission || !canPurchaseDropdown('vat_type', vatPermission))) {
       showToast('The selected VAT option is not permitted for your profile.');
       return;
     }
     const withholdingPermission = withholdingOptions.find((option) => option.value === withholdingOption)?.permission;
-    if (!isAP && (!withholdingPermission || !canPurchaseDropdown('withholding', withholdingPermission))) {
+    if (!withholdingPermission || !canPurchaseDropdown('withholding', withholdingPermission)) {
       showToast('The selected withholding option is not permitted for your profile.');
       return;
     }
@@ -708,7 +712,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       return;
     }
 
-    if (!isAP && !isOtherPayments && String(accountTitle || '').trim() !== ''
+    if (!isOtherPayments && String(accountTitle || '').trim() !== ''
       && !coaAccounts.some(account => account.name === accountTitle)) {
       toast.error('Payment for must be selected from the available Chart of Accounts list, or left blank.');
       return;
@@ -744,7 +748,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       return;
     }
 
-    if (!isAP && effectivePaymentMethod === 'Check' && (!bankName.trim() || !checkNumber.trim())) {
+    if (effectivePaymentMethod === 'Check' && (!bankName.trim() || !checkNumber.trim())) {
       toast.error('Bank Name and Check Number are required for Check payments.');
       return;
     }
@@ -819,7 +823,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
             : `${validOtherPaymentEntries[0]?.accountTitle || 'Multiple'} +${validOtherPaymentEntries.length - 1} more`)
         : accountTitle,
       transactionDetails,
-      entrySource: isOtherPayments ? 'other-payments' : (isAP ? 'ap' : 'invoiced'),
+      entrySource: isOtherPayments ? 'other-payments' : 'invoiced',
       paymentEntries: splitActive
         ? [
             { accountId: resolveCoaId(accountTitle), accountTitle, amount: primaryAccountAmount },
@@ -895,19 +899,16 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       {!embedded && (
         <PageHeader
           className="flex-wrap gap-y-3 gap-x-4"
-          title={currentDat ? 'Purchases (DAT)' : isAP ? 'Accounts Payable (Bills)' : isOtherPayments ? 'Other Payments & Vouchers' : 'Purchases (Invoiced)'}
+          title={currentDat ? 'Purchases (DAT)' : isOtherPayments ? 'Other Payments & Vouchers' : 'Purchases (Invoiced)'}
           icon={<ShoppingCart className="w-5 h-5 text-amber-500" />}
           actions={
-            (canViewInvoiced || canViewOtherPayments || canViewAP) ? (
+            (canViewInvoiced || canViewOtherPayments) ? (
               <div role="tablist" aria-label="Expense entry type" className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700">
                 {canViewInvoiced && (
-                  <button type="button" role="tab" aria-selected={!isOtherPayments && !isAP} onClick={() => navigate('/purchases/invoiced')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${!isOtherPayments && !isAP ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Invoiced</button>
+                  <button type="button" role="tab" aria-selected={!isOtherPayments} onClick={() => navigate('/purchases/invoiced')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${!isOtherPayments ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Invoiced</button>
                 )}
                 {canViewOtherPayments && (
                   <button type="button" role="tab" aria-selected={isOtherPayments} onClick={() => navigate('/purchases/other-payments')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${isOtherPayments ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Other Payments</button>
-                )}
-                {canViewAP && (
-                  <button type="button" role="tab" aria-selected={isAP} onClick={() => navigate('/purchases/ap')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${isAP ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Accounts Payable (AP)</button>
                 )}
               </div>
             ) : undefined
@@ -916,30 +917,6 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       )}
 
       <div className={embedded ? 'w-full' : 'p-4 md:p-6 flex-1 w-full max-w-6xl mx-auto'}>
-        {/* AP Aging KPI Summary */}
-        {isAP && apAging && (
-          <div className="mb-5">
-            <div className="flex items-center justify-between gap-2 mb-2">
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                AP Aging — {apAging.count} unpaid bill{apAging.count === 1 ? '' : 's'} · Total Net Payable{' '}
-                <span className="font-mono text-slate-800 dark:text-slate-100">{formatMoney(apAging.total)}</span>
-              </span>
-            </div>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-              {apAging.buckets.map((b, i) => (
-                <div key={b.label} className={`rounded-xl border p-3.5 ${i === 3 ? 'border-rose-200 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/20' : i === 2 ? 'border-amber-200 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/20' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/70'}`}>
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    {b.label} <span className="font-normal">({b.count})</span>
-                  </div>
-                  <div className={`text-base font-black font-mono tabular-nums mt-1 ${i === 3 ? 'text-rose-600 dark:text-rose-400' : i === 2 ? 'text-amber-700 dark:text-amber-300' : 'text-slate-800 dark:text-slate-100'}`}>
-                    {formatMoney(b.amount)}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Active Editing Banner (non-embedded) */}
         {!embedded && isEditing && (
           <div className="mb-4 px-4 py-2.5 rounded-xl bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -987,7 +964,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                 </div>
               </div>
               <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{isAP || paymentMethod === 'On Account' ? 'Net A/P Payable' : 'Net Cash Out'}</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">{paymentMethod === 'On Account' ? 'Net A/P Payable' : 'Net Cash Out'}</div>
                 <div className="text-sm font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400">₱{formatPeso(activeNetPayable)}</div>
               </div>
             </div>
@@ -1016,32 +993,40 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                 )}
               </div>
 
-              {!isAP ? (
-                <div className="md:col-span-2">
-                  <label className="form-label text-slate-700 dark:text-slate-200">Payment Method</label>
-                  <select
-                    value={paymentMethod}
-                    onChange={e => setPaymentMethod(e.target.value)}
-                    className="form-input"
-                    disabled={paymentMethodOptions.length === 0}
-                  >
-                    {paymentMethodOptions.map(option => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="md:col-span-2 flex items-end">
-                  <div className="w-full px-3.5 py-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                    <span>Recorded as <strong>On Account (Accounts Payable)</strong> and tracked automatically in the AP Aging buckets above.</span>
+              <div className="md:col-span-2">
+                <label className="form-label text-slate-700 dark:text-slate-200">Payment Method</label>
+                <select
+                  value={paymentMethod}
+                  onChange={e => setPaymentMethod(e.target.value)}
+                  className="form-input"
+                  disabled={paymentMethodOptions.length === 0}
+                >
+                  {paymentMethodOptions.map(option => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+                {paymentMethod === 'On Account' && (
+                  <div className="mt-2 px-3 py-2 rounded-xl bg-amber-50/70 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      <span>Posts to <strong>Accounts Payable</strong> and flows into <strong>Books → A/R &amp; A/P Aging Reports</strong>.</span>
+                    </span>
+                    {!embedded && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('/aging-reports?party=supplier')}
+                        className="font-bold text-amber-700 dark:text-amber-300 hover:underline whitespace-nowrap cursor-pointer"
+                      >
+                        Open AP Aging →
+                      </button>
+                    )}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
 
             {/* Check Details */}
-            {!isAP && paymentMethod === 'Check' && (
+            {paymentMethod === 'Check' && (
               <>
                 <div>
                   <label className="form-label text-slate-700 dark:text-slate-200">
@@ -1314,7 +1299,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                       onChange={setAccountTitle}
                       options={coaAccounts.map(a => ({ id: a.id, label: a.name }))}
                       placeholder="Type or choose an account…"
-                      selectionOnly={!isAP}
+                      selectionOnly={true}
                       inputClassName="form-input bg-blue-50 dark:bg-blue-900/10 border-blue-200 dark:border-blue-900/50 font-bold text-blue-800 dark:text-blue-300"
                     />
                     {extraAccounts.length > 0 && (
@@ -1342,7 +1327,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                                 onChange={v => updateExtraAccount(entry.id, 'accountTitle', v)}
                                 options={coaAccounts.map(a => ({ id: a.id, label: a.name }))}
                                 placeholder={`Additional account #${idx + 1}`}
-                                selectionOnly={!isAP}
+                                selectionOnly={true}
                                 inputClassName="form-input bg-blue-50 dark:bg-blue-900/10 border-blue-200 dark:border-blue-900/50 font-bold text-blue-800 dark:text-blue-300 !py-2 text-sm"
                               />
                             </div>
@@ -1648,7 +1633,9 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                           <td className="px-4 py-2.5 whitespace-nowrap">
                             <div className="flex items-center gap-1">
                               <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">{row.vatType || '—'}</span>
-                              <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">{row.paymentMethod || '—'}</span>
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                                {String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'On Account (A/P)' : (row.paymentMethod || '—')}
+                              </span>
                             </div>
                           </td>
                           <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 truncate max-w-[200px]">{row.accountTitle || '—'}</td>
