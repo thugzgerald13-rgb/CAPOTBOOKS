@@ -1194,14 +1194,27 @@ export function ChartOfAccounts() {
   const { canAction: canCoaAction, canDropdownOption: canCoaDropdown } = useGranularPermissions('coa');
   const coaTypeOptions = [
     { value: 'Asset', permission: 'asset' },
-    { value: 'Liability', permission: 'liability' },
+    { value: 'Liabilities', permission: 'liability' },
     { value: 'Equity', permission: 'equity' },
+    { value: 'Capital', permission: 'equity' },
     { value: 'Revenue', permission: 'income' },
-    { value: 'Cost of Sales', permission: 'expense' },
+    { value: 'Costs', permission: 'expense' },
     { value: 'Expense', permission: 'expense' },
     { value: 'Other Income', permission: 'income' },
     { value: 'Other Expense', permission: 'expense' },
   ].filter((option) => canCoaDropdown('account_type', option.permission));
+
+  const isTypeAllowed = (type: string) => {
+    const t = String(type || '').trim().toLowerCase();
+    const matched = coaTypeOptions.find((opt) => {
+      const ov = opt.value.toLowerCase();
+      if (ov === t) return true;
+      if (ov === 'liabilities' && t === 'liability') return true;
+      if (ov === 'costs' && (t === 'cost' || t === 'cost of sales')) return true;
+      return false;
+    });
+    return Boolean(matched);
+  };
 
   const { currentClient, currentClientId, saveCoaAccounts, saveCoaColumns, saveAssetLapsingSchedule, showToast } = useAccounting();
   const [isAdding, setIsAdding] = useState(false);
@@ -1215,6 +1228,8 @@ export function ChartOfAccounts() {
   const [newNormalSide, setNewNormalSide] = useState<'debit' | 'credit'>('debit');
   const [newParentId, setNewParentId] = useState('');
   const [newAccountKind, setNewAccountKind] = useState<'postable' | 'group'>('postable');
+  const [newOpeningBalance, setNewOpeningBalance] = useState('');
+  const [savingAdd, setSavingAdd] = useState(false);
 
   // Custom Columns / Category States
   const [showColumnManager, setShowColumnManager] = useState(false);
@@ -1243,19 +1258,6 @@ export function ChartOfAccounts() {
   const [reviewTypeFilter, setReviewTypeFilter] = useState('All');
   const [coaSearch, setCoaSearch] = useState('');
   const [showHiddenAccounts, setShowHiddenAccounts] = useState(false);
-
-  useEffect(() => {
-    if (!showUploadChoice) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !savingUpload) {
-        setShowUploadChoice(false);
-        setReviewSearch('');
-        setReviewTypeFilter('All');
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showUploadChoice, savingUpload]);
   const [templateClassification, setTemplateClassification] = useState<'Individual' | 'Non-Individual'>(isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual');
   const [templateBusinessType, setTemplateBusinessType] = useState<keyof typeof COA_TEMPLATE_GROUPS>(() => {
     const industry = String(currentClient?.industry || '').toLowerCase();
@@ -1268,6 +1270,24 @@ export function ChartOfAccounts() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editCode, setEditCode] = useState('');
   const [editName, setEditName] = useState('');
+
+  useEffect(() => {
+    if (!showUploadChoice && !isAdding && editingId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showUploadChoice && !savingUpload) {
+        setShowUploadChoice(false);
+        setReviewSearch('');
+        setReviewTypeFilter('All');
+      } else if (isAdding && !savingAdd) {
+        setIsAdding(false);
+      } else if (editingId !== null && !savingEdit) {
+        setEditingId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showUploadChoice, savingUpload, isAdding, savingAdd, editingId, savingEdit]);
   const [editType, setEditType] = useState('Asset');
   const [editNormalSide, setEditNormalSide] = useState<'debit' | 'credit'>('debit');
   const [editParentId, setEditParentId] = useState('');
@@ -1786,31 +1806,66 @@ export function ChartOfAccounts() {
         return;
       }
     }
-    const newDefaults = defaultAccountsFor(currentClient?.taxpayerClassification, format, currentClient?.industry);
+    const newDefaults = defaultAccountsFor(currentClient?.taxpayerClassification, format, currentClient?.industry, currentClient?.vatRegistrationType);
     handleSaveAccounts(newDefaults, format);
     setShowPresets(false);
   };
 
+  const suggestChildCode = (parentId: string, kind: 'postable' | 'group'): string => {
+    if (!parentId) return '';
+    const taken = new Set(accounts.map(a => String(a.id)));
+    if (/^\d{6}$/.test(parentId)) {
+      const pnum = Number(parentId);
+      const step = kind === 'group'
+        ? (pnum % 100000 === 0 ? 10000 : pnum % 10000 === 0 ? 1000 : 100)
+        : (pnum % 1000 === 0 ? 100 : pnum % 100 === 0 ? 10 : 1);
+      let next = pnum + step;
+      while (taken.has(String(next).padStart(6, '0'))) next += step;
+      return String(next).padStart(6, '0');
+    }
+    return nextAvailableCode(parentId, accounts.map(a => String(a.id)));
+  };
+
+  const resetAddForm = () => {
+    setNewCode('');
+    setNewName('');
+    setNewType('Asset');
+    setNewNormalSide('debit');
+    setNewParentId('');
+    setNewAccountKind('postable');
+    setNewOpeningBalance('');
+    setNewCustomValues({});
+  };
+
+  const openAddSubAccount = (parent: CoaAccount) => {
+    resetAddForm();
+    setNewParentId(parent.id);
+    setNewType(parent.type);
+    setNewNormalSide(parent.normalSide || inferNormalSide(parent.type, parent.name));
+    setNewAccountKind('postable');
+    setNewCode(suggestChildCode(parent.id, 'postable'));
+    setIsAdding(true);
+  };
+
   const handleAddAccount = async () => {
+    if (savingAdd) return;
     if (!canCoaAction('add')) { showToast('Your profile does not have permission to add accounts.'); return; }
-    const selectedTypePermission = coaTypeOptions.find((option) => option.value === newType)?.permission;
-    if (!selectedTypePermission || !canCoaDropdown('account_type', selectedTypePermission)) { showToast('This account type is not permitted for your profile.'); return; }
-    if (!newCode || !newName || !newType) {
-      alert("Please fill out Account Code and Name.");
+    if (!isTypeAllowed(newType)) { showToast('This account type is not permitted for your profile.'); return; }
+    const cleanCode = newCode.trim();
+    const cleanName = newName.trim();
+    if (!cleanCode || !cleanName || !newType) {
+      showToast('Please fill out Account Code, Account Title, and Account Type.');
       return;
     }
-    // If the requested code already exists, insert the new account at that exact
-    // position and move every following account in the same code sequence forward
-    // by one. This applies to any account code, not just 2001, and preserves all
-    // parent/sub-account relationships while the codes move.
+
     let workingAccounts = accounts;
     let resolvedParentId = newParentId || undefined;
-    const conflicting = accounts.find(a => a.id === newCode);
+    const conflicting = accounts.find(a => a.id === cleanCode);
     if (conflicting) {
-      const preview = shiftAccountsForInsertion(accounts, newCode, newType);
+      const preview = shiftAccountsForInsertion(accounts, cleanCode, newType);
       const proceed = confirm(
-        `Account code "${newCode}" is already used by "${conflicting.name}".\n\n` +
-        `Insert the new account at "${newCode}" and move ${preview.shiftedCount} existing account${preview.shiftedCount === 1 ? '' : 's'} forward by one code?`
+        `Account code "${cleanCode}" is already used by "${conflicting.name}".\n\n` +
+        `Insert the new account at "${cleanCode}" and move ${preview.shiftedCount} existing account${preview.shiftedCount === 1 ? '' : 's'} forward by one code?`
       );
       if (!proceed) return;
 
@@ -1818,45 +1873,48 @@ export function ChartOfAccounts() {
       if (resolvedParentId) resolvedParentId = preview.mapping.get(resolvedParentId) || resolvedParentId;
     }
 
-    // A hierarchy group (2nd / 3rd level) must sit under a 1st section or 2nd level.
     if (newAccountKind === 'group' && !resolvedParentId) {
-      alert('A hierarchy group must have a parent: pick a 1st-level section (to add a 2nd hierarchy) or a 2nd-level group (to add a 3rd hierarchy).');
+      showToast('A hierarchy group must have a parent: pick a 1st-level section or 2nd-level group.');
       return;
     }
-    // 2nd-level groups (under a 1st section) follow the default convention of being
-    // NO-AMOUNT headers; 3rd-level groups (under a 2nd level) show a rollup total.
     const isGroupHeader = newAccountKind === 'group' && resolvedParentId
       && /^\d{6}$/.test(String(resolvedParentId)) && Number(resolvedParentId) % 100000 === 0;
 
-    // Add custom fields
     const customFields: Record<string, any> = {};
     Object.keys(newCustomValues).forEach(key => {
       customFields[key] = newCustomValues[key];
     });
 
-    const updatedAccounts = [...workingAccounts, { 
-      id: newCode, 
-      name: newName, 
-      type: newType, 
+    const trimmedOpening = newOpeningBalance.trim();
+    const parsedOpening = parseFloat(trimmedOpening);
+    const openingBal = newAccountKind === 'postable' && trimmedOpening !== '' && Number.isFinite(parsedOpening)
+      ? parsedOpening
+      : undefined;
+
+    const updatedAccounts: CoaAccount[] = [...workingAccounts, {
+      id: cleanCode,
+      name: cleanName,
+      type: newType,
       normalSide: newNormalSide,
       parentId: resolvedParentId,
       ...(isGroupHeader ? { isHeader: true } : {}),
+      ...(openingBal !== undefined
+        ? (isNominalAccountType(newType)
+            ? { previousYearBalance: openingBal }
+            : { openingBalance: openingBal })
+        : {}),
       ...customFields
     }];
-    // Only close the dialog and clear the form once the account has actually
-    // been persisted — previously this happened unconditionally, so a failed
-    // save (network issue, auth not ready, RLS, etc.) looked like the account
-    // was added when nothing had actually been saved.
-    const saved = await handleSaveAccounts(updatedAccounts);
-    if (!saved) return;
-    setIsAdding(false);
-    setNewCode('');
-    setNewName('');
-    setNewType('Asset');
-    setNewNormalSide('debit');
-    setNewParentId('');
-    setNewAccountKind('postable');
-    setNewCustomValues({});
+
+    setSavingAdd(true);
+    try {
+      const saved = await handleSaveAccounts(updatedAccounts);
+      if (!saved) return;
+      setIsAdding(false);
+      resetAddForm();
+    } finally {
+      setSavingAdd(false);
+    }
   };
 
   const clearPendingUploadReview = () => {
@@ -2206,8 +2264,7 @@ export function ChartOfAccounts() {
     if (savingEdit) return;
     if (!canCoaAction('edit')) { showToast('Your profile does not have permission to edit accounts.'); return; }
     if (lockedHierarchyIds.has(oldId)) { showToast(FIXED_HIERARCHY_MESSAGE); return; }
-    const selectedTypePermission = coaTypeOptions.find((option) => option.value === editType)?.permission;
-    if (!selectedTypePermission || !canCoaDropdown('account_type', selectedTypePermission)) { showToast('This account type is not permitted for your profile.'); return; }
+    if (!isTypeAllowed(editType)) { showToast('This account type is not permitted for your profile.'); return; }
     const cleanCode = editCode.trim();
     const cleanName = editName.trim();
     if (!cleanCode || !cleanName) {
@@ -3113,63 +3170,67 @@ export function ChartOfAccounts() {
 
         {isAdding && (
           <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 dark:border-slate-700">
-              <div className="flex justify-between items-center mb-5">
-                <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">
-                  Add New Account
-                </h3>
-                <button 
-                  onClick={() => setIsAdding(false)}
-                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-400"
+            <div className="bg-white dark:bg-slate-800 rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center shrink-0">
+                <div>
+                  <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Add New Account</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Create a postable ledger account or hierarchy group</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingAdd}
+                  onClick={() => { setIsAdding(false); resetAddForm(); }}
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-400 disabled:opacity-40"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
-              
-              <div className="flex flex-col gap-4 mb-6 max-h-[50vh] overflow-y-auto pr-1">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Account Code</label>
-                  <input 
-                    type="text" 
-                    value={newCode} 
-                    onChange={e => setNewCode(e.target.value.replace(/[^0-9A-Za-z_-]/g, ''))} 
-                    className="w-full form-input font-mono"
-                    placeholder="e.g. 1000 or COH-1000"
-                  />
+
+              <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                      Account Kind
+                    </label>
+                    <select
+                      value={newAccountKind}
+                      onChange={e => {
+                        const kind = e.target.value as 'postable' | 'group';
+                        setNewAccountKind(kind);
+                        if (newParentId) setNewCode(suggestChildCode(newParentId, kind));
+                      }}
+                      className="w-full form-input text-xs"
+                    >
+                      <option value="postable">Postable (detail) account</option>
+                      <option value="group">Hierarchy group (2nd / 3rd level)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                      Account Type <span className="text-rose-500">*</span>
+                    </label>
+                    <select
+                      value={newType}
+                      onChange={e => {
+                        const nextType = e.target.value;
+                        setNewType(nextType);
+                        setNewNormalSide(inferNormalSide(nextType, newName));
+                      }}
+                      className="w-full form-input text-xs"
+                    >
+                      {coaTypeOptions
+                        .filter(opt => opt.value !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital'))
+                        .map(opt => (
+                          <option key={opt.value} value={opt.value}>{opt.value}</option>
+                        ))}
+                    </select>
+                  </div>
                 </div>
+
                 <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Account Title</label>
-                  <Combobox
-                    value={newName}
-                    onChange={(v: string) => {
-                      setNewName(v);
-                      const match = accounts.find(a => a.name === v);
-                      if (match) {
-                        setNewType(match.type);
-                        if (match.normalSide) setNewNormalSide(match.normalSide);
-                      }
-                    }}
-                    options={accounts.map(a => ({ id: a.id, label: displayCoaAccountName(a.name) }))}
-                    placeholder="Type or pick an account title..."
-                    inputClassName="w-full form-input"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Account Kind</label>
-                  <select
-                    value={newAccountKind}
-                    onChange={e => setNewAccountKind(e.target.value as 'postable' | 'group')}
-                    className="w-full form-input"
-                  >
-                    <option value="postable">Postable (detail) account</option>
-                    <option value="group">Hierarchy group (2nd / 3rd level heading)</option>
-                  </select>
-                  {newAccountKind === 'group' && (
-                    <p className="text-[10px] text-slate-400 mt-1">Pick a 1st-level section as parent to add a 2nd hierarchy, or a 2nd-level group to add a 3rd hierarchy. The next available group code is suggested automatically.</p>
-                  )}
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Parent Account {newAccountKind === 'group' ? '(Required)' : '(Optional)'}</label>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                    Parent Account {newAccountKind === 'group' ? <span className="text-rose-500">*</span> : '(Recommended)'}
+                  </label>
                   <select
                     value={newParentId}
                     onChange={e => {
@@ -3178,20 +3239,13 @@ export function ChartOfAccounts() {
                       const parent = accounts.find(a => a.id === pid);
                       if (parent) {
                         setNewType(parent.type);
-                        if (parent.normalSide) setNewNormalSide(parent.normalSide);
+                        setNewNormalSide(inferNormalSide(parent.type, newName || parent.name));
                       }
-                      // Auto-suggest the next hierarchy-group code (step 10000 under a
-                      // 1st section = 2nd level; step 1000 under a 2nd level = 3rd level).
-                      if (newAccountKind === 'group' && pid && /^\d{6}$/.test(pid)) {
-                        const pnum = Number(pid);
-                        const step = pnum % 100000 === 0 ? 10000 : (pnum % 10000 === 0 ? 1000 : 100);
-                        const taken = new Set(accounts.map(a => String(a.id)));
-                        let next = pnum + step;
-                        while (taken.has(String(next).padStart(6, '0'))) next += step;
-                        setNewCode(String(next).padStart(6, '0'));
+                      if (pid) {
+                        setNewCode(suggestChildCode(pid, newAccountKind));
                       }
                     }}
-                    className="w-full form-input"
+                    className="w-full form-input text-xs"
                   >
                     <option value="">{newAccountKind === 'group' ? '— Select a parent section/group —' : 'None (Top-Level Account)'}</option>
                     {(newAccountKind === 'group'
@@ -3203,77 +3257,141 @@ export function ChartOfAccounts() {
                   </select>
                 </div>
 
-                {coaColumns.some(col => col.id === 'normalSide') && (
+                <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Normal Entry</label>
-                    <select 
-                      value={newNormalSide} 
-                      onChange={e => setNewNormalSide(e.target.value as 'debit' | 'credit')} 
-                      className="w-full form-input capitalize"
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                      Account Code <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={newCode}
+                      onChange={e => setNewCode(e.target.value.replace(/[^0-9A-Za-z_-]/g, ''))}
+                      className="w-full form-input font-mono text-xs"
+                      placeholder="e.g. 111400"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                      Account Title <span className="text-rose-500">*</span>
+                    </label>
+                    <Combobox
+                      value={newName}
+                      onChange={(v: string) => {
+                        setNewName(v);
+                        const match = accounts.find(a => a.name === v);
+                        if (match) {
+                          setNewType(match.type);
+                          setNewNormalSide(match.normalSide || inferNormalSide(match.type, v));
+                        } else {
+                          setNewNormalSide(inferNormalSide(newType, v));
+                        }
+                      }}
+                      options={accounts.map(a => ({ id: a.id, label: displayCoaAccountName(a.name) }))}
+                      placeholder="e.g. Cash in Bank - BDO"
+                      inputClassName="w-full form-input text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                      Normal Entry
+                    </label>
+                    <select
+                      value={newNormalSide}
+                      onChange={e => setNewNormalSide(e.target.value as 'debit' | 'credit')}
+                      className="w-full form-input text-xs capitalize"
                     >
-                      <option value="debit">debit</option>
-                      <option value="credit">credit</option>
+                      <option value="debit">Debit</option>
+                      <option value="credit">Credit</option>
                     </select>
                   </div>
-                )}
+                  {newAccountKind === 'postable' && (
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                        {isNominalAccountType(newType) ? 'Prev. Year Balance (₱)' : 'Opening Balance (₱)'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={newOpeningBalance}
+                        onChange={e => setNewOpeningBalance(e.target.value)}
+                        className="w-full form-input font-mono tabular-nums text-right text-xs"
+                        placeholder="0.00 (optional)"
+                      />
+                    </div>
+                  )}
+                </div>
 
                 {/* Dynamically Render Custom Columns / Categories */}
                 {coaColumns.filter(col => !col.isSystem && col.id !== 'normalSide').map(col => (
                   <div key={col.id}>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">{col.name}</label>
-                    <input 
-                      type="text" 
-                      value={newCustomValues[col.id] || ''} 
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">{col.name}</label>
+                    <input
+                      type="text"
+                      value={newCustomValues[col.id] || ''}
                       onChange={e => setNewCustomValues({
                         ...newCustomValues,
                         [col.id]: e.target.value
-                      })} 
+                      })}
                       placeholder={`Enter ${col.name}`}
                       className="w-full form-input text-xs"
                     />
                   </div>
                 ))}
               </div>
-              
-              <div className="flex gap-3 justify-end pt-4 border-t border-slate-100 dark:border-slate-700">
-                <button 
-                  onClick={() => setIsAdding(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs transition-colors"
+
+              <div className="px-6 py-3.5 bg-slate-50/80 dark:bg-slate-900/50 border-t border-slate-100 dark:border-slate-700 flex gap-2.5 justify-end shrink-0">
+                <button
+                  type="button"
+                  disabled={savingAdd}
+                  onClick={() => { setIsAdding(false); resetAddForm(); }}
+                  className="px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs transition-colors disabled:opacity-50"
                 >
                   Cancel
                 </button>
-                <button 
+                <button
+                  type="button"
+                  disabled={savingAdd}
                   onClick={handleAddAccount}
-                  className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs transition-colors shadow-sm"
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors shadow-sm"
                 >
-                  Save Account
+                  {savingAdd ? 'Saving…' : 'Save Account'}
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {editingId !== null && (
+        {editingId !== null && (() => {
+          const editingAccount = accounts.find(a => a.id === editingId);
+          const isEditingRollupOrHeader = Boolean(editingAccount?.isHeader || (childrenByParent.get(editingId)?.length || 0) > 0);
+          return (
           <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl w-full max-w-md shadow-2xl border border-slate-200 dark:border-slate-700">
-              <div className="flex justify-between items-center mb-5">
-                <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">
-                  Edit Account Details
-                </h3>
-                <button 
+            <div className="bg-white dark:bg-slate-800 rounded-2xl w-full max-w-lg shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[90vh] flex flex-col overflow-hidden">
+              <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-700 flex justify-between items-center shrink-0">
+                <div>
+                  <h3 className="text-base font-bold text-slate-800 dark:text-slate-100">Edit Account Details</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">{editingId}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingEdit}
                   onClick={() => setEditingId(null)}
-                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-400"
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-400 disabled:opacity-40"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
               {/* Tabs */}
-              <div className="flex items-center gap-1 mb-4 border-b border-slate-200 dark:border-slate-700">
+              <div className="px-6 flex items-center gap-1 border-b border-slate-200 dark:border-slate-700 shrink-0">
                 <button
+                  type="button"
                   onClick={() => setEditModalTab('details')}
                   className={cn(
-                    "px-3 py-2 text-xs font-bold uppercase tracking-wide border-b-2 -mb-px transition-colors",
+                    "px-3 py-2.5 text-xs font-bold uppercase tracking-wide border-b-2 -mb-px transition-colors",
                     editModalTab === 'details'
                       ? "border-blue-500 text-blue-600 dark:text-blue-400"
                       : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
@@ -3281,112 +3399,159 @@ export function ChartOfAccounts() {
                 >
                   Details
                 </button>
-                {!accounts.find(a => a.id === editingId)?.isHeader && (
-                <button
-                  onClick={() => setEditModalTab('openingBalance')}
-                  className={cn(
-                    "px-3 py-2 text-xs font-bold uppercase tracking-wide border-b-2 -mb-px transition-colors",
-                    editModalTab === 'openingBalance'
-                      ? "border-blue-500 text-blue-600 dark:text-blue-400"
-                      : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                  )}
-                >
-                  {isNominalAccountType(editType) ? 'Previous Year Balance' : 'Opening Balance'}
-                </button>
-                )}
-              </div>
-              
-              {editModalTab === 'details' ? (
-              <div className="flex flex-col gap-4 mb-6 max-h-[50vh] overflow-y-auto pr-1">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Account Code</label>
-                  <input 
-                    type="text" 
-                    value={editCode} 
-                    onChange={e => setEditCode(e.target.value.replace(/[^0-9A-Za-z_-]/g, ''))} 
-                    className="w-full form-input font-mono"
-                    placeholder="e.g. 1000 or COH-1000"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Account Name</label>
-                  <input 
-                    type="text" 
-                    value={editName} 
-                    onChange={e => setEditName(e.target.value)} 
-                    className="w-full form-input"
-                    placeholder="e.g. Cash in Bank"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Parent Account (Optional)</label>
-                  <select
-                    value={editParentId}
-                    onChange={e => setEditParentId(e.target.value)}
-                    className="w-full form-input"
+                {!isEditingRollupOrHeader && (
+                  <button
+                    type="button"
+                    onClick={() => setEditModalTab('openingBalance')}
+                    className={cn(
+                      "px-3 py-2.5 text-xs font-bold uppercase tracking-wide border-b-2 -mb-px transition-colors",
+                      editModalTab === 'openingBalance'
+                        ? "border-blue-500 text-blue-600 dark:text-blue-400"
+                        : "border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                    )}
                   >
-                    <option value="">None (Top-Level Account)</option>
-                    {editParentCandidates.map(p => (
-                      <option key={p.id} value={p.id}>{displayCoaAccountName(p.name)} ({p.id})</option>
-                    ))}
-                  </select>
-                </div>
+                    {isNominalAccountType(editType) ? 'Previous Year Balance' : 'Opening Balance'}
+                  </button>
+                )}
+              </div>
 
-                {coaColumns.some(col => col.id === 'normalSide') && (
-                  <div>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">Normal Entry</label>
-                    <select 
-                      value={editNormalSide} 
-                      onChange={e => setEditNormalSide(e.target.value as 'debit' | 'credit')} 
-                      className="w-full form-input capitalize"
-                    >
-                      <option value="debit">debit</option>
-                      <option value="credit">credit</option>
-                    </select>
+              <div className="flex-1 overflow-y-auto px-6 py-4">
+                {editModalTab === 'details' ? (
+                  <div className="space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                          Account Code <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={editCode}
+                          onChange={e => setEditCode(e.target.value.replace(/[^0-9A-Za-z_-]/g, ''))}
+                          className="w-full form-input font-mono text-xs"
+                          placeholder="e.g. 111200"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                          Account Title <span className="text-rose-500">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={e => setEditName(e.target.value)}
+                          className="w-full form-input text-xs"
+                          placeholder="e.g. Cash in Bank"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                          Account Type <span className="text-rose-500">*</span>
+                        </label>
+                        <select
+                          value={editType}
+                          onChange={e => {
+                            const nextType = e.target.value;
+                            setEditType(nextType);
+                            setEditNormalSide(inferNormalSide(nextType, editName));
+                          }}
+                          className="w-full form-input text-xs"
+                        >
+                          {coaTypeOptions
+                            .filter(opt => opt.value === editType || opt.value !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital'))
+                            .map(opt => (
+                              <option key={opt.value} value={opt.value}>{opt.value}</option>
+                            ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                          Normal Entry
+                        </label>
+                        <select
+                          value={editNormalSide}
+                          onChange={e => setEditNormalSide(e.target.value as 'debit' | 'credit')}
+                          className="w-full form-input text-xs capitalize"
+                        >
+                          <option value="debit">Debit</option>
+                          <option value="credit">Credit</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                        Parent Account (Optional)
+                      </label>
+                      <select
+                        value={editParentId}
+                        onChange={e => {
+                          const pid = e.target.value;
+                          setEditParentId(pid);
+                          const parent = accounts.find(a => a.id === pid);
+                          if (parent && parent.type !== editType) {
+                            setEditType(parent.type);
+                            setEditNormalSide(inferNormalSide(parent.type, editName));
+                          }
+                        }}
+                        className="w-full form-input text-xs"
+                      >
+                        <option value="">None (Top-Level Account)</option>
+                        {editParentCandidates.map(p => (
+                          <option key={p.id} value={p.id}>{displayCoaAccountName(p.name)} ({p.id})</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {/* Dynamically Render Custom Columns / Categories */}
+                    {coaColumns.filter(col => !col.isSystem && col.id !== 'normalSide').map(col => (
+                      <div key={col.id}>
+                        <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">{col.name}</label>
+                        <input
+                          type="text"
+                          value={editCustomValues[col.id] || ''}
+                          onChange={e => setEditCustomValues({
+                            ...editCustomValues,
+                            [col.id]: e.target.value
+                          })}
+                          placeholder={`Enter ${col.name}`}
+                          className="w-full form-input text-xs"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wide mb-1.5">
+                        {isNominalAccountType(editType) ? 'Previous Year Balance (₱)' : 'Opening Balance (₱)'}
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={editOpeningBalance}
+                        onChange={e => setEditOpeningBalance(e.target.value)}
+                        className="w-full form-input font-mono tabular-nums text-right text-sm"
+                        placeholder="0.00"
+                      />
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
+                        {isNominalAccountType(editType)
+                          ? 'Income, Costs, and Expense accounts reset each fiscal year. This figure is stored as the comparative Prior Year Balance on the Income Statement.'
+                          : 'Starting balance as of the beginning of the accounting period. Flows into the General Ledger, Trial Balance, and Balance Sheet (total Opening Debits must equal Opening Credits).'}
+                      </p>
+                    </div>
                   </div>
                 )}
+              </div>
 
-                {/* Dynamically Render Custom Columns / Categories */}
-                {coaColumns.filter(col => !col.isSystem && col.id !== 'normalSide').map(col => (
-                  <div key={col.id}>
-                    <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">{col.name}</label>
-                    <input 
-                      type="text" 
-                      value={editCustomValues[col.id] || ''} 
-                      onChange={e => setEditCustomValues({
-                        ...editCustomValues,
-                        [col.id]: e.target.value
-                      })} 
-                      placeholder={`Enter ${col.name}`}
-                      className="w-full form-input text-xs"
-                    />
-                  </div>
-                ))}
-              </div>
-              ) : (
-              <div className="flex flex-col gap-4 mb-6 max-h-[50vh] overflow-y-auto pr-1">
-                <div>
-                  <label className="block text-xs font-bold text-slate-500 uppercase tracking-wide mb-1.5">{isNominalAccountType(editType) ? 'Previous Year Balance (₱)' : 'Opening Balance (₱)'}</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={editOpeningBalance}
-                    onChange={e => setEditOpeningBalance(e.target.value)}
-                    className="w-full form-input font-mono"
-                    placeholder="0.00"
-                  />
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed">
-                    {isNominalAccountType(editType)
-                      ? 'Income, Costs and Expense accounts start each year at zero. This is the prior year\'s balance, kept for reference only — it is not populated in the General Ledger.'
-                      : 'Sets the starting balance for this account as of the beginning of the accounting period. This value is stored with the account but is not shown on the Chart of Accounts page.'}
-                  </p>
-                </div>
-              </div>
-              )}
-              <div className="flex gap-3 justify-end pt-4 border-t border-slate-100 dark:border-slate-700">
-                <button 
+              <div className="px-6 py-3.5 bg-slate-50/80 dark:bg-slate-900/50 border-t border-slate-100 dark:border-slate-700 flex gap-2.5 justify-end shrink-0">
+                <button
+                  type="button"
+                  disabled={savingEdit}
                   onClick={() => setEditingId(null)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs transition-colors"
+                  className="px-4 py-2 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-xl text-xs transition-colors disabled:opacity-50"
                 >
                   Cancel
                 </button>
@@ -3394,14 +3559,15 @@ export function ChartOfAccounts() {
                   type="button"
                   disabled={savingEdit}
                   onClick={() => handleSaveEdit(editingId)}
-                  className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors shadow-sm"
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors shadow-sm"
                 >
                   {savingEdit ? 'Saving…' : 'Save Changes'}
                 </button>
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
 
         <div>
           {/* Main COA Filter, Search & Hierarchy Controls */}
@@ -3634,57 +3800,102 @@ export function ChartOfAccounts() {
                             )}
                             
                             <div
-                              className="relative ml-2 shrink-0"
+                              className="no-print relative ml-2 shrink-0"
                               ref={openActionMenuId === account.id ? actionMenuRef : undefined}
                             >
                               <button
+                                type="button"
                                 onClick={() => setOpenActionMenuId(openActionMenuId === account.id ? null : account.id)}
+                                aria-label={`Actions for ${displayCoaAccountName(account.name)}`}
+                                aria-expanded={openActionMenuId === account.id}
                                 className={cn(
-                                  "p-1.5 rounded-md transition-colors focus-visible:opacity-100",
+                                  "p-1.5 rounded-md transition-colors",
                                   openActionMenuId === account.id
-                                    ? "bg-surface-subtle text-text-primary"
-                                    : "md:opacity-0 md:group-hover:opacity-100 hover:bg-surface-subtle text-text-muted hover:text-text-primary"
+                                    ? "bg-surface-subtle text-text-primary ring-1 ring-border"
+                                    : "text-slate-400 hover:text-slate-700 dark:text-slate-500 dark:hover:text-slate-200 hover:bg-surface-subtle"
                                 )}
-                                title="Actions"
+                                title="Account actions"
                               >
                                 <MoreVertical className="w-4 h-4" />
                               </button>
 
                               {openActionMenuId === account.id && (
-                                <div className={cn("absolute right-0 w-44 bg-surface border border-border rounded-lg shadow-pop py-1 z-30 text-left font-sans", index >= displayRows.length - 2 && displayRows.length > 3 ? "bottom-full mb-1" : "top-full mt-1")}>
+                                <div className={cn("absolute right-0 w-48 bg-surface border border-border rounded-lg shadow-pop py-1 z-30 text-left font-sans", index >= displayRows.length - 2 && displayRows.length > 3 ? "bottom-full mb-1" : "top-full mt-1")}>
                                   {lockedHierarchyIds.has(account.id) ? (
                                     <>
                                     <div className="flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-500 dark:text-slate-400 cursor-default" title={FIXED_HIERARCHY_MESSAGE}>
-                                      <Lock className="w-3.5 h-3.5" />
+                                      <Lock className="w-3.5 h-3.5 shrink-0" />
                                       Fixed hierarchy
                                     </div>
+                                    {canCoaAction('create') && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openAddSubAccount(account)}
+                                        className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 transition-colors"
+                                      >
+                                        <Plus className="w-3.5 h-3.5 shrink-0" />
+                                        Add Sub-Account
+                                      </button>
+                                    )}
                                     {!undeletableHierarchyIds.has(account.id) && canCoaAction('delete') && (
                                       <>
                                         <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                                         <button
+                                          type="button"
                                           onClick={() => {
                                             handleDelete(account.id);
                                             setOpenActionMenuId(null);
                                           }}
                                           disabled={!canDelete}
-                                          title={canDelete ? 'Delete Account' : 'Delete Transactions permission not granted'}
-                                          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed"
+                                          title={
+                                            !canDelete
+                                              ? 'Delete Transactions permission not granted'
+                                              : postedAccountIds.has(String(account.id))
+                                              ? 'Account has posted transactions — clicking will archive/hide it to preserve audit trail'
+                                              : 'Delete Account'
+                                          }
+                                          className={cn(
+                                            "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed",
+                                            postedAccountIds.has(String(account.id))
+                                              ? "text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30"
+                                              : "text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30"
+                                          )}
                                         >
-                                          <Trash2 className="w-3.5 h-3.5" />
-                                          Delete Account
+                                          {postedAccountIds.has(String(account.id)) ? (
+                                            <>
+                                              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                                              Archive (Has Postings)
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                              Delete Account
+                                            </>
+                                          )}
                                         </button>
                                       </>
                                     )}
                                     </>
                                   ) : (
                                     <>
+                                    {canCoaAction('create') && (account.isHeader || hasChildren) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openAddSubAccount(account)}
+                                        className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 transition-colors"
+                                      >
+                                        <Plus className="w-3.5 h-3.5 shrink-0" />
+                                        Add Sub-Account
+                                      </button>
+                                    )}
                                     {canCoaAction('edit') && <button
+                                      type="button"
                                       onClick={() => {
                                         setEditingId(account.id);
                                         setEditCode(account.id);
                                         setEditName(displayCoaAccountName(account.name));
                                         setEditType(account.type);
-                                        setEditNormalSide(account.normalSide || getNormalSide(account.type));
+                                        setEditNormalSide(account.normalSide || inferNormalSide(account.type, account.name));
                                         setEditParentId(account.parentId || '');
                                         {
                                           const v = isNominalAccountType(account.type) ? (account.previousYearBalance ?? account.openingBalance) : account.openingBalance;
@@ -3704,54 +3915,108 @@ export function ChartOfAccounts() {
                                       }}
                                       className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 transition-colors"
                                     >
-                                      <Edit2 className="w-3.5 h-3.5" />
+                                      <Edit2 className="w-3.5 h-3.5 shrink-0" />
                                       Edit Account
                                     </button>}
-                                    <button
-                                      onClick={() => {
-                                        handleMoveUp(account.id);
-                                        setOpenActionMenuId(null);
-                                      }}
-                                      disabled={index === 0}
-                                      className={cn(
-                                        "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors",
-                                        index === 0
-                                          ? "text-slate-300 dark:text-slate-700 cursor-not-allowed"
-                                          : "text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
-                                      )}
-                                    >
-                                      <ArrowUp className="w-3.5 h-3.5" />
-                                      Move Up
-                                    </button>
-                                    <button
-                                      onClick={() => {
-                                        handleMoveDown(account.id);
-                                        setOpenActionMenuId(null);
-                                      }}
-                                      disabled={index === displayRows.length - 1}
-                                      className={cn(
-                                        "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors",
-                                        index === displayRows.length - 1
-                                          ? "text-slate-300 dark:text-slate-700 cursor-not-allowed"
-                                          : "text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
-                                      )}
-                                    >
-                                      <ArrowDown className="w-3.5 h-3.5" />
-                                      Move Down
-                                    </button>
-                                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-                                    {canCoaAction('delete') && <button
-                                      onClick={() => {
-                                        handleDelete(account.id);
-                                        setOpenActionMenuId(null);
-                                      }}
-                                      disabled={!canDelete}
-                                      title={canDelete ? 'Delete Account' : 'Delete Transactions permission not granted'}
-                                      className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30 transition-colors disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                      Delete Account
-                                    </button>}
+                                    {canCoaAction('edit') && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            handleMoveUp(account.id);
+                                            setOpenActionMenuId(null);
+                                          }}
+                                          disabled={index === 0}
+                                          className={cn(
+                                            "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors",
+                                            index === 0
+                                              ? "text-slate-300 dark:text-slate-700 cursor-not-allowed"
+                                              : "text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
+                                          )}
+                                        >
+                                          <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                                          Move Up
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            handleMoveDown(account.id);
+                                            setOpenActionMenuId(null);
+                                          }}
+                                          disabled={index === displayRows.length - 1}
+                                          className={cn(
+                                            "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors",
+                                            index === displayRows.length - 1
+                                              ? "text-slate-300 dark:text-slate-700 cursor-not-allowed"
+                                              : "text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
+                                          )}
+                                        >
+                                          <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                                          Move Down
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const nextHidden = !account.hidden;
+                                            const updated = accounts.map(a => (a.id === account.id ? { ...a, hidden: nextHidden } : a));
+                                            setOpenActionMenuId(null);
+                                            const ok = await handleSaveAccounts(updated);
+                                            if (ok) showToast(nextHidden ? `Hidden "${displayCoaAccountName(account.name)}"` : `Restored "${displayCoaAccountName(account.name)}"`);
+                                          }}
+                                          className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                                        >
+                                          {account.hidden ? (
+                                            <>
+                                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                                              Restore Account
+                                            </>
+                                          ) : (
+                                            <>
+                                              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                                              Hide Account
+                                            </>
+                                          )}
+                                        </button>
+                                      </>
+                                    )}
+                                    {canCoaAction('delete') && (
+                                      <>
+                                        <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            handleDelete(account.id);
+                                            setOpenActionMenuId(null);
+                                          }}
+                                          disabled={!canDelete}
+                                          title={
+                                            !canDelete
+                                              ? 'Delete Transactions permission not granted'
+                                              : postedAccountIds.has(String(account.id))
+                                              ? 'Account has posted transactions — clicking will archive/hide it to preserve audit trail'
+                                              : 'Delete Account'
+                                          }
+                                          className={cn(
+                                            "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed",
+                                            postedAccountIds.has(String(account.id))
+                                              ? "text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-900/30"
+                                              : "text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/30"
+                                          )}
+                                        >
+                                          {postedAccountIds.has(String(account.id)) ? (
+                                            <>
+                                              <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                                              Archive (Has Postings)
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                              Delete Account
+                                            </>
+                                          )}
+                                        </button>
+                                      </>
+                                    )}
                                     </>
                                   )}
                                 </div>
