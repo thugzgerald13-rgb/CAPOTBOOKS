@@ -95,16 +95,44 @@ export function JournalVoucher() {
       if (colIds.has('date')) values['date'] = voucher.date;
       if (colIds.has('particulars')) values['particulars'] = `${voucher.memo}${line.accountName ? ` - ${line.accountName}` : ''}`;
       if (colIds.has('ref_no')) values['ref_no'] = voucher.reference;
+      if (colIds.has('pr')) values['pr'] = line.accountId || '';
       if (colIds.has('debit')) values['debit'] = line.debit > 0 ? line.debit.toFixed(2) : '';
       if (colIds.has('credit')) values['credit'] = line.credit > 0 ? line.credit.toFixed(2) : '';
       return { id: crypto.randomUUID(), values };
     });
   };
 
+  // RR No. 9-2009 sequential gapless JV number suggestion (e.g. JV-2026-0001)
+  const nextSequentialJvRef = (() => {
+    const yr = (date || today).slice(0, 4);
+    const prefix = `JV-${yr}-`;
+    let maxSeq = 0;
+    for (const v of vouchers) {
+      const m = String(v.reference || '').match(/^JV-(\d{4})-(\d+)$/i) || String(v.reference || '').match(/^JV-?(\d+)$/i);
+      if (m) {
+        const seq = Number(m[m.length - 1]);
+        if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+      }
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+  })();
+
+  const effectiveReference = reference.trim() || nextSequentialJvRef;
+
   const handleSave = async () => {
     if (!canJournalVoucherAction('add')) { showToast('Your profile does not have permission to add journal vouchers.'); return; }
-    if (!date || !reference.trim()) {
+    if (!date || !effectiveReference) {
       alert('Date and Reference are required.');
+      return;
+    }
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+    if (isDateInLockedPeriod(currentClientId, date)) {
+      alert(`Posting blocked: ${date} falls within a locked accounting period (RR No. 9-2009). Re-open the period first if an authorized adjustment is required.`);
+      return;
+    }
+    const duplicate = vouchers.some(v => String(v.reference || '').trim().toLowerCase() === effectiveReference.toLowerCase());
+    if (duplicate) {
+      alert(`Duplicate JV Reference "${effectiveReference}". Under BIR RR No. 9-2009, voucher numbers must be unique and sequential.`);
       return;
     }
 
@@ -130,7 +158,7 @@ export function JournalVoucher() {
     const newVoucher = {
       id: crypto.randomUUID(),
       date,
-      reference,
+      reference: effectiveReference,
       memo,
       lines: finalLines,
       ...(isRecurring ? { isRecurring: true, recurrenceFrequency, nextDate: addIntervalISO(date, recurrenceFrequency) } : {}),
@@ -139,6 +167,16 @@ export function JournalVoucher() {
 
     try {
       await saveJournalVoucher(currentClientId, newVoucher, buildGjEntries(newVoucher));
+      const { logAudit } = await import('../lib/accessControl');
+      logAudit({
+        userEmail: 'accountant',
+        action: 'CREATE_JV',
+        entity: 'journal_voucher',
+        entityId: newVoucher.id,
+        clientId: currentClientId,
+        afterData: { reference: newVoucher.reference, date: newVoucher.date, memo: newVoucher.memo, totalDebit },
+        details: `Posted ${newVoucher.reference} (${newVoucher.date}) ₱${totalDebit.toFixed(2)}`,
+      });
     } catch {
       return;
     }
@@ -150,10 +188,73 @@ export function JournalVoucher() {
     setAttachments([]);
   };
 
+  const handleCreateReversal = async (orig: JournalVoucherType) => {
+    if (!canJournalVoucherAction('add')) { showToast('Your profile does not have permission to post reversing vouchers.'); return; }
+    const revDate = today;
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+    if (isDateInLockedPeriod(currentClientId, revDate)) {
+      alert(`Cannot post reversal on ${revDate}: period is locked.`);
+      return;
+    }
+    const revVoucher: JournalVoucherType = {
+      id: crypto.randomUUID(),
+      date: revDate,
+      reference: `${nextSequentialJvRef}`,
+      memo: `Reversal of ${orig.reference}${orig.memo ? ` (${orig.memo})` : ''}`,
+      lines: orig.lines.map(l => ({
+        id: crypto.randomUUID(),
+        accountId: l.accountId,
+        accountName: l.accountName,
+        debit: Number(l.credit) || 0,
+        credit: Number(l.debit) || 0,
+      })),
+    };
+    try {
+      await saveJournalVoucher(currentClientId, revVoucher, buildGjEntries(revVoucher));
+      const { logAudit } = await import('../lib/accessControl');
+      logAudit({
+        userEmail: 'accountant',
+        action: 'REVERSE_JV',
+        entity: 'journal_voucher',
+        entityId: revVoucher.id,
+        clientId: currentClientId,
+        beforeData: { reversedVoucherId: orig.id, reversedReference: orig.reference },
+        afterData: { reference: revVoucher.reference, date: revVoucher.date },
+        details: `Created BIR-compliant reversing voucher ${revVoucher.reference} for ${orig.reference}`,
+      });
+      showToast(`Reversing voucher ${revVoucher.reference} posted`);
+    } catch {
+      showToast('Failed to create reversing voucher');
+    }
+  };
+
   const handleDelete = async (id: string) => {
     if (!canJournalVoucherAction('delete')) { showToast('Your profile does not have permission to delete journal vouchers.'); return; }
+    const target = vouchers.find(v => v.id === id);
+    if (target) {
+      const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+      if (isDateInLockedPeriod(currentClientId, target.date)) {
+        alert(`Cannot delete ${target.reference}: period ${target.date.slice(0, 7)} is locked under RR No. 9-2009. Post a Reversing JV in an open period instead.`);
+        return;
+      }
+      if (!window.confirm(`BIR RR No. 9-2009 recommends reversing posted entries rather than deleting them.\n\nDelete ${target.reference} anyway? (This action will be recorded in the audit log.)`)) {
+        return;
+      }
+    }
     try {
       await deleteJournalVoucher(currentClientId, id);
+      if (target) {
+        const { logAudit } = await import('../lib/accessControl');
+        logAudit({
+          userEmail: 'accountant',
+          action: 'DELETE_JV',
+          entity: 'journal_voucher',
+          entityId: id,
+          clientId: currentClientId,
+          beforeData: { reference: target.reference, date: target.date, memo: target.memo },
+          details: `Deleted voucher ${target.reference} (${target.date})`,
+        });
+      }
     } catch {
       return;
     }
@@ -184,10 +285,10 @@ export function JournalVoucher() {
     showToast(`Template "${tpl.name}" applied`);
   };
   const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files) return;
+    const fileList: File[] = e.target.files ? Array.from(e.target.files) : [];
+    if (!fileList.length) return;
     const read: JVAttachment[] = [];
-    for (const f of Array.from(files)) {
+    for (const f of fileList) {
       try { read.push(await readJVAttachment(f)); } catch { /* skip unreadable */ }
     }
     setAttachments(prev => [...prev, ...read]);
@@ -199,6 +300,7 @@ export function JournalVoucher() {
     const generated: any = {
       ...v,
       id: crypto.randomUUID(),
+      reference: nextSequentialJvRef,
       date: v.nextDate,
       isRecurring: false,
       nextDate: undefined,
@@ -224,8 +326,8 @@ export function JournalVoucher() {
           <YearDropdownDateInput value={date} onChange={value => setDate(value)} className="form-input" />
         </div>
         <div>
-          <label className="form-label">Reference <span className="text-rose-500">*</span></label>
-          <input type="text" value={reference} onChange={e => setReference(e.target.value)} placeholder="JV-001" className="form-input" />
+          <label className="form-label">Reference (auto-sequential if blank)</label>
+          <input type="text" value={reference} onChange={e => setReference(e.target.value)} placeholder={nextSequentialJvRef} className="form-input font-mono" />
         </div>
         <div>
           <label className="form-label">Memo</label>
@@ -411,7 +513,17 @@ export function JournalVoucher() {
                   )}
                   {vAny.isRecurring && <span className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400">Recurring · {vAny.recurrenceFrequency}</span>}
                   {vAny.attachments?.length > 0 && <span className="text-[10px] text-slate-400 inline-flex items-center gap-0.5"><Paperclip className="w-3 h-3" />{vAny.attachments.length}</span>}
-                  {canJournalVoucherAction('delete') && <button onClick={(e) => { e.stopPropagation(); handleDelete(v.id); }} className="p-1 text-slate-300 hover:text-red-500 rounded transition">
+                  {canJournalVoucherAction('add') && (
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); void handleCreateReversal(v); }}
+                      title="Post a BIR-compliant reversing voucher (swaps Debits & Credits)"
+                      className="text-[10px] font-bold px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+                    >
+                      Reverse JV
+                    </button>
+                  )}
+                  {canJournalVoucherAction('delete') && <button onClick={(e) => { e.stopPropagation(); void handleDelete(v.id); }} className="p-1 text-slate-300 hover:text-red-500 rounded transition">
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>}
                   {isExpanded ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}

@@ -432,57 +432,73 @@ export function getNormalSide(type: string): 'debit' | 'credit' {
   }
   return 'credit';
 }
-// ---- Cash Receipts Journal (CashReceiptsJournal.tsx) ----
+// ---- Cash Receipts Journal (CashReceiptsJournal.tsx) — BIR RR 16-2005 / EOPT ----
 export const DEFAULT_CRJ_COLUMNS: JournalColumn[] = [
   { id: 'date', name: 'Date', type: 'text', category: 'None', isSystem: true },
-  { id: 'reference', name: 'Invoice No.', type: 'text', category: 'None', isSystem: true },
-  { id: 'payor', name: "Customer / Payor", type: 'text', category: 'None', isSystem: true },
-  { id: 'description', name: 'Account Credited / Description', type: 'text', category: 'None', isSystem: true },
-  { id: 'post_ref', name: 'PR', type: 'text', category: 'None', isSystem: true },
+  { id: 'reference', name: 'Invoice / OR No.', type: 'text', category: 'None', isSystem: true },
+  { id: 'payor', name: 'Customer / Payor', type: 'text', category: 'None', isSystem: true },
+  { id: 'post_ref', name: 'Customer TIN', type: 'text', category: 'None', isSystem: true },
+  { id: 'description', name: 'Particulars / Account', type: 'text', category: 'None', isSystem: true },
   { id: 'cash', name: 'Cash on Hand / Bank', type: 'number', category: 'Dr', isSystem: true },
-  { id: 'cwt', name: 'Creditable Withholding Tax', type: 'number', category: 'Dr', isSystem: true },
+  { id: 'cwt', name: 'Creditable WHT (2307)', type: 'number', category: 'Dr', isSystem: true },
   { id: 'sales_disc', name: 'Sales Discount', type: 'number', category: 'Dr', isSystem: true },
   { id: 'ar', name: 'Accounts Receivable', type: 'number', category: 'Cr', isSystem: true },
-  { id: 'sales', name: 'Sales', type: 'number', category: 'Cr', isSystem: true },
-  { id: 'sundry', name: 'Other Accounts / Sundry', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'sales', name: 'VATable Sales (Net)', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'vat_exempt_sales', name: 'VAT-Exempt Sales', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'zero_rated_sales', name: 'Zero-Rated Sales', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'output_vat', name: 'Output VAT (12%)', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'sundry', name: 'Other / Sundry (Cr)', type: 'number', category: 'Cr', isSystem: true },
 ];
-// ---- Cash Disbursements Journal (CashDisbursementsJournal.tsx) ----
+// ---- Cash Disbursements Journal (CashDisbursementsJournal.tsx) — BIR RR 9-2009 / RR 16-2005 ----
 export const CDJ_CASH_ON_HAND_BANK_ID = 'cash_on_hand_bank';
+export const CDJ_WHT_PAYABLE_ID = 'cdj_wht_payable';
 export const CDJ_SUNDRY_ACCOUNT_TITLE_ID = 'sundry_account_title';
+export const CDJ_SUNDRY_DEBIT_ID = 'sundry_debit';
+export const CDJ_SUNDRY_CREDIT_ID = 'sundry_credit';
+// Legacy combined sundry key kept exported so older persisted rows migrate & post cleanly
 export const CDJ_SUNDRY_AMOUNT_ID = 'sundry_amount';
 export const DEFAULT_CDJ_COLUMNS: JournalColumn[] = [
   { id: 'date', name: 'Date', type: 'text', category: 'None', isSystem: true },
-  { id: 'payee', name: 'Payee', type: 'text', category: 'None', isSystem: true },
-  { id: 'folio_f', name: 'Ref / Folio', type: 'text', category: 'None', isSystem: true },
-  { id: CDJ_CASH_ON_HAND_BANK_ID, name: 'Cash on Hand/Bank', type: 'number', category: 'Cr', isSystem: true },
-  { id: CDJ_SUNDRY_ACCOUNT_TITLE_ID, name: 'Account Title', type: 'text', category: 'None', isSystem: true },
-  { id: CDJ_SUNDRY_AMOUNT_ID, name: 'Amount Dr/Cr', type: 'number', category: 'None', isSystem: true },
+  { id: 'check_no', name: 'CV / Check No.', type: 'text', category: 'None', isSystem: true },
+  { id: 'folio_f', name: 'Invoice / Ref No.', type: 'text', category: 'None', isSystem: true },
+  { id: 'payee', name: 'Payee / Supplier', type: 'text', category: 'None', isSystem: true },
+  { id: 'payee_tin', name: 'Payee TIN', type: 'text', category: 'None', isSystem: true },
+  { id: CDJ_CASH_ON_HAND_BANK_ID, name: 'Cash on Hand / Bank', type: 'number', category: 'Cr', isSystem: true },
+  { id: CDJ_WHT_PAYABLE_ID, name: 'Expanded WHT Payable', type: 'number', category: 'Cr', isSystem: true },
+  { id: CDJ_SUNDRY_ACCOUNT_TITLE_ID, name: 'Sundry Account Title', type: 'text', category: 'None', isSystem: true },
+  { id: CDJ_SUNDRY_DEBIT_ID, name: 'Sundry Debit', type: 'number', category: 'Dr', isSystem: true },
+  { id: CDJ_SUNDRY_CREDIT_ID, name: 'Sundry Credit', type: 'number', category: 'Cr', isSystem: true },
 ];
-// ---- Purchases Journal (PurchasesJournal.tsx) ----
+// ---- Subsidiary Purchases Journal (PurchasesJournal.tsx) — BIR RR 16-2005 Sec. 4.113-3 ----
 export const DEFAULT_PJ_COLUMNS: JournalColumn[] = [
   { id: 'date', name: 'Date', type: 'text', category: 'None', isSystem: true },
+  { id: 'invoice_no', name: 'Supplier Invoice No.', type: 'text', category: 'None', isSystem: true },
   { id: 'supplier_name', name: "Supplier's Name", type: 'text', category: 'None', isSystem: true },
-  { id: 'supplier_tin', name: 'TIN', type: 'text', category: 'None', isSystem: true },
-  { id: 'invoice_no', name: 'Invoice', type: 'text', category: 'None', isSystem: true },
+  { id: 'supplier_tin', name: 'Supplier TIN', type: 'text', category: 'None', isSystem: true },
+  { id: 'supplier_address', name: "Supplier's Address", type: 'text', category: 'None', isSystem: true },
   { id: 'description', name: 'Nature of Purchase', type: 'text', category: 'None', isSystem: true },
-  { id: 'net_purchase', name: 'Net of VAT', type: 'number', category: 'Dr', isSystem: true },
-  { id: 'exempt_zero_rated', name: 'Exempt / 0-Rated', type: 'number', category: 'Dr', isSystem: true },
-  { id: 'input_tax', name: 'Input Tax', type: 'number', category: 'Dr', isSystem: true },
   { id: 'debit_account', name: 'Account Title', type: 'text', category: 'None', isSystem: true },
+  { id: 'net_purchase', name: 'VATable Purchases (Net)', type: 'number', category: 'Dr', isSystem: true },
+  { id: 'vat_exempt', name: 'VAT-Exempt Purchases', type: 'number', category: 'Dr', isSystem: true },
+  { id: 'zero_rated', name: 'Zero-Rated Purchases', type: 'number', category: 'Dr', isSystem: true },
+  { id: 'input_tax', name: 'Input VAT (12%)', type: 'number', category: 'Dr', isSystem: true },
   { id: 'accounts_payable', name: 'Accounts Payable', type: 'number', category: 'Cr', isSystem: true },
-  { id: 'withholding_tax', name: 'Withholding Tax', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'withholding_tax', name: 'Expanded WHT Payable', type: 'number', category: 'Cr', isSystem: true },
 ];
-// ---- Sales Journal (SalesJournal.tsx) ----
+// ---- Subsidiary Sales Journal (SalesJournal.tsx) — BIR RR 16-2005 Sec. 4.113-3 / EOPT ----
 export const DEFAULT_SJ_COLUMNS: JournalColumn[] = [
   { id: 'date', name: 'Date', type: 'text', category: 'None', isSystem: true },
-  { id: 'invoice_no', name: 'Invoice #', type: 'text', category: 'None', isSystem: true },
+  { id: 'invoice_no', name: 'Sales Invoice No.', type: 'text', category: 'None', isSystem: true },
   { id: 'customer_tin', name: 'Customer TIN', type: 'text', category: 'None', isSystem: true },
   { id: 'customer_name', name: 'Customer Name', type: 'text', category: 'None', isSystem: true },
   { id: 'customer_address', name: 'Customer Address', type: 'text', category: 'None', isSystem: true },
-  { id: 'net_of_vat', name: 'Net of VAT', type: 'number', category: 'Cr', isSystem: true },
-  { id: 'output_vat', name: 'Output VAT', type: 'number', category: 'Cr', isSystem: true },
-  { id: 'exempt_zero_rated', name: 'Exempt / 0-Rated', type: 'number', category: 'Cr', isSystem: true },
   { id: 'account_title', name: 'Account Title', type: 'text', category: 'None', isSystem: true },
   { id: 'accounts_receivable', name: 'Accounts Receivable', type: 'number', category: 'Dr', isSystem: true },
-  { id: 'credit_card', name: 'Credit Card', type: 'number', category: 'Dr', isSystem: true },
+  { id: 'credit_card', name: 'Credit Card Receivable', type: 'number', category: 'Dr', isSystem: true },
+  { id: 'cwt', name: 'Creditable WHT (2307)', type: 'number', category: 'Dr', isSystem: true },
+  { id: 'net_of_vat', name: 'VATable Sales (Net)', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'vat_exempt', name: 'VAT-Exempt Sales', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'zero_rated', name: 'Zero-Rated Sales', type: 'number', category: 'Cr', isSystem: true },
+  { id: 'output_vat', name: 'Output VAT (12%)', type: 'number', category: 'Cr', isSystem: true },
 ];
+

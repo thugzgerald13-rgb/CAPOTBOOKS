@@ -1,5 +1,5 @@
 import { Client, CoaAccount, GeneralLedgerAccount, GeneralLedgerEntry, JournalColumn, JournalEntry } from '../types';
-import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, getNormalSide, isNominalAccountType, DEFAULT_CRJ_COLUMNS, DEFAULT_CDJ_COLUMNS, CDJ_CASH_ON_HAND_BANK_ID, CDJ_SUNDRY_ACCOUNT_TITLE_ID, CDJ_SUNDRY_AMOUNT_ID, DEFAULT_PJ_COLUMNS, DEFAULT_SJ_COLUMNS } from './journalDefaults';
+import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, getNormalSide, isNominalAccountType, DEFAULT_CRJ_COLUMNS, DEFAULT_CDJ_COLUMNS, CDJ_CASH_ON_HAND_BANK_ID, CDJ_WHT_PAYABLE_ID, CDJ_SUNDRY_ACCOUNT_TITLE_ID, CDJ_SUNDRY_DEBIT_ID, CDJ_SUNDRY_CREDIT_ID, CDJ_SUNDRY_AMOUNT_ID, DEFAULT_PJ_COLUMNS, DEFAULT_SJ_COLUMNS } from './journalDefaults';
 import { getDefaultAccountsForIndustry } from './journalDefaults';
 import { normalizeIsoDate } from './accountingBalances';
 
@@ -172,17 +172,29 @@ function resolvePrimaryRevenueAccount(accounts: CoaAccount[]): CoaAccount | unde
 
 // Column ids whose account is resolved specially (not by fuzzy label match).
 const CASH_COLUMN_IDS = new Set(['cash', 'cash_on_hand_bank']);
-const SALES_COLUMN_IDS = new Set(['sales']);
+const SALES_COLUMN_IDS = new Set(['sales', 'vat_exempt_sales', 'zero_rated_sales']);
+const CDJ_SUNDRY_COL_IDS = new Set([CDJ_SUNDRY_DEBIT_ID, CDJ_SUNDRY_CREDIT_ID, CDJ_SUNDRY_AMOUNT_ID]);
 
 // Per-journal, per-column overrides for labels that don't literally match an
-// account title (e.g. the CDJ's generic "Amount Dr(Cr)" column, whose actual
-// account is typed into the companion "Account Title" field).
-const CRJ_LABEL_OVERRIDES: Record<string, string> = { sundry: 'Output Tax', cwt: 'Creditable Withholding Tax' };
-const CDJ_LABEL_OVERRIDES: Record<string, string> = { cash: 'Cash', cash_on_hand_bank: 'Cash', input_tax: 'Input Tax' };
-// PJ columns whose fixed account is known. "Net of VAT" and "Exempt / 0-Rated"
-// both debit the Purchases account.
+// account title (e.g. the CDJ's generic Sundry columns, whose actual
+// account is typed into the companion "Sundry Account Title" field).
+const CRJ_LABEL_OVERRIDES: Record<string, string> = {
+  output_vat: 'Output Tax',
+  sundry: 'Output Tax',
+  cwt: 'Creditable Withholding Tax',
+};
+const CDJ_LABEL_OVERRIDES: Record<string, string> = {
+  cash: 'Cash',
+  cash_on_hand_bank: 'Cash',
+  input_tax: 'Input Tax',
+  [CDJ_WHT_PAYABLE_ID]: 'Expanded Withholding Tax Payable',
+};
+// PJ columns whose fixed account is known. VATable, VAT-Exempt, and Zero-Rated
+// purchase columns debit Purchases when posted through the generic columnar helper.
 const PJ_LABEL_OVERRIDES: Record<string, string> = {
   net_purchase: 'Purchases',
+  vat_exempt: 'Purchases',
+  zero_rated: 'Purchases',
   exempt_zero_rated: 'Purchases',
   input_tax: 'Input Tax',
   accounts_payable: 'Accounts Payable',
@@ -248,23 +260,27 @@ function postColumnarJournal(
     const ref = opts.refCol ? String(values[opts.refCol] || '') : '';
 
     columns.filter(c => c.type === 'number' && c.category !== 'None').forEach(col => {
+      // CDJ Sundry Dr/Cr columns are posted via postCdjSundry using Sundry Account Title
+      if (opts.prefix === 'cdj' && CDJ_SUNDRY_COL_IDS.has(col.id)) return;
+
       const raw = String(values[col.id] ?? '').replace(/,/g, '');
       const amount = parseFloat(raw);
       if (!raw || isNaN(amount) || amount === 0) return;
 
       const label = opts.overrides?.[col.id] || col.name;
 
-      // Resolve the account for this column. Cash and primary-sales columns
-      // need deterministic resolution (see resolveCashAccount /
-      // resolvePrimaryRevenueAccount) because fuzzy matching ties and drops
-      // them. PJ WHT likewise needs an explicit resolver.
       let account: CoaAccount | undefined;
       if (CASH_COLUMN_IDS.has(col.id)) {
         account = resolveCashAccount(accounts);
       } else if (SALES_COLUMN_IDS.has(col.id)) {
         account = resolvePrimaryRevenueAccount(accounts);
-      } else if (opts.prefix === 'pj' && /^(withholding_tax|wht)$/i.test(col.id)) {
+      } else if (
+        col.id === CDJ_WHT_PAYABLE_ID ||
+        (opts.prefix === 'pj' && /^(withholding_tax|wht)$/i.test(col.id))
+      ) {
         account = findWithholdingTaxAccount(accounts);
+      } else if (col.id === 'output_vat') {
+        account = findAccountByLabel('Output Tax', accounts) || findAccountByLabel('Output VAT', accounts) || findAccountByLabel('Output VAT Payable', accounts);
       } else {
         account = findAccountByLabel(label, accounts);
       }
@@ -299,14 +315,9 @@ function postColumnarJournal(
 
 
 // ---------------------------------------------------------------------------
-// Source: Cash Disbursements Journal "Sundry" column pair — a free-text
-// Account Title plus a single Amount Dr/Cr column, used for accounts that
-// don't have their own dedicated CDJ column. Unlike every other CDJ column,
-// this pair's Dr/Cr side isn't fixed by a column category (its category is
-// 'None' precisely because either side is possible) — it's determined by the
-// sign of the amount instead, the same way the CDJ's own Dr/Cr column totals
-// are split. `postColumnarJournal` only posts columns with a fixed Dr/Cr
-// category, so this pair needs its own pass or it is silently dropped.
+// Source: Cash Disbursements Journal "Sundry" columns — a free-text
+// Sundry Account Title plus Sundry Debit (Dr) and Sundry Credit (Cr) columns
+// (with backward compatibility for legacy signed `sundry_amount`).
 // ---------------------------------------------------------------------------
 
 function postCdjSundry(entries: JournalEntry[], accounts: CoaAccount[]): Posting[] {
@@ -316,24 +327,45 @@ function postCdjSundry(entries: JournalEntry[], accounts: CoaAccount[]): Posting
     const values = entry.values || {};
     const date = String(values.date || '');
     const particulars = String(values.payee || '');
-    // Accept both the standard sundry column ids and the legacy keys used by
-    // older auto-generated CDJ rows (account_title / amount).
+    const ref = String(values.check_no || values.folio_f || '');
     const title = String(values[CDJ_SUNDRY_ACCOUNT_TITLE_ID] ?? values.account_title ?? '').trim();
-    const raw = String(values[CDJ_SUNDRY_AMOUNT_ID] ?? values.amount ?? '').replace(/,/g, '');
-    const amount = parseFloat(raw);
-    if (!title || !raw || isNaN(amount) || amount === 0) return;
+    if (!title) return;
+
+    const drRaw = parseFloat(String(values[CDJ_SUNDRY_DEBIT_ID] ?? '').replace(/,/g, ''));
+    const crRaw = parseFloat(String(values[CDJ_SUNDRY_CREDIT_ID] ?? '').replace(/,/g, ''));
+    const hasSplit = (Number.isFinite(drRaw) && drRaw > 0) || (Number.isFinite(crRaw) && crRaw > 0);
 
     const account = findAccountByLabel(title, accounts);
     if (!account) return;
-
-    const side: 'debit' | 'credit' = amount > 0 ? 'debit' : 'credit';
     const accountLabel = String(account.name || '').toLowerCase();
     const party = /payable|creditors?/.test(accountLabel) && particulars
       ? { name: particulars, type: 'supplier' as const }
       : undefined;
+
+    if (hasSplit) {
+      if (Number.isFinite(drRaw) && drRaw > 0) {
+        postings.push({
+          accountId: account.id,
+          entry: makeLeg(`cdj:${entry.id}:sundry-dr`, 'debit', Math.abs(drRaw), date, particulars, ref, 'Cash Disbursements Journal', party),
+        });
+      }
+      if (Number.isFinite(crRaw) && crRaw > 0) {
+        postings.push({
+          accountId: account.id,
+          entry: makeLeg(`cdj:${entry.id}:sundry-cr`, 'credit', Math.abs(crRaw), date, particulars, ref, 'Cash Disbursements Journal', party),
+        });
+      }
+      return;
+    }
+
+    const legacyRaw = String(values[CDJ_SUNDRY_AMOUNT_ID] ?? values.amount ?? '').replace(/,/g, '');
+    const amount = parseFloat(legacyRaw);
+    if (!legacyRaw || isNaN(amount) || amount === 0) return;
+
+    const side: 'debit' | 'credit' = amount > 0 ? 'debit' : 'credit';
     postings.push({
       accountId: account.id,
-      entry: makeLeg(`cdj:${entry.id}:sundry`, side, Math.abs(amount), date, particulars, '', 'Cash Disbursements Journal', party),
+      entry: makeLeg(`cdj:${entry.id}:sundry`, side, Math.abs(amount), date, particulars, ref, 'Cash Disbursements Journal', party),
     });
   });
 
@@ -375,18 +407,8 @@ function postCdjAutoInputTax(entries: JournalEntry[], accounts: CoaAccount[]): P
 
 
 // ---------------------------------------------------------------------------
-// CDJ value normalization for posting. Legacy CDJ rows (and source-derived
-// auto rows before the CDJ screen's normalization effect has persisted them)
-// store amounts under field names that don't match the current column ids:
-//   cash credit ........ cash / cashAmount / cash_amount  (now cash_on_hand_bank)
-//   sundry account title  account_title / accountTitle    (now sundry_account_title)
-//   sundry amount ...... amount / debitAmount / debit_amount (now sundry_amount)
-//   input tax .......... input_tax / inputTax             (now a per-account column)
-//   withholding tax .... wht / whtAmount                  (now a negative sundry credit)
-// postColumnarJournal reads only values[col.id], so without this mapping a
-// row recorded under `cash` is silently dropped from the cash credit side.
-// Map the legacy keys onto the standard column ids (without overwriting any
-// value already present under the standard id) before posting.
+// CDJ value normalization for posting (maps legacy keys onto standard BIR CDJ
+// column ids without clobbering values already stored under standard ids).
 // ---------------------------------------------------------------------------
 const CDJ_ACCOUNT_COLUMN_PREFIX = 'cdj_coa_';
 function normalizeCdjValuesForPosting(values: Record<string, any>, columns: JournalColumn[]): Record<string, any> {
@@ -406,19 +428,23 @@ function normalizeCdjValuesForPosting(values: Record<string, any>, columns: Jour
     const title = firstNonEmpty('account_title', 'accountTitle');
     if (title !== undefined) v[CDJ_SUNDRY_ACCOUNT_TITLE_ID] = title;
   }
-  if (v[CDJ_SUNDRY_AMOUNT_ID] === undefined || String(v[CDJ_SUNDRY_AMOUNT_ID]).trim() === '') {
-    const amt = firstNonEmpty('amount', 'debitAmount', 'debit_amount');
-    if (amt !== undefined) v[CDJ_SUNDRY_AMOUNT_ID] = amt;
+  const legacyAmt = firstNonEmpty(CDJ_SUNDRY_AMOUNT_ID, 'amount', 'debitAmount', 'debit_amount');
+  if (
+    legacyAmt !== undefined &&
+    String(v[CDJ_SUNDRY_DEBIT_ID] ?? '').trim() === '' &&
+    String(v[CDJ_SUNDRY_CREDIT_ID] ?? '').trim() === ''
+  ) {
+    const parsed = parseFloat(String(legacyAmt).replace(/,/g, ''));
+    if (Number.isFinite(parsed) && parsed !== 0) {
+      if (parsed > 0) v[CDJ_SUNDRY_DEBIT_ID] = String(parsed);
+      else v[CDJ_SUNDRY_CREDIT_ID] = String(Math.abs(parsed));
+    }
   }
-  // Input tax: copy the legacy input_tax value into whichever CDJ numeric
-  // column represents Input Tax (a per-account cdj_coa_* column, or a column
-  // whose name contains "Input" / "VAT"), if that column is currently empty.
   const inputTax = firstNonEmpty('input_tax', 'inputTax');
   if (inputTax !== undefined) {
     const inputTaxCol = columns.find(c => {
       if (c.type !== 'number') return false;
       if (c.id.startsWith(CDJ_ACCOUNT_COLUMN_PREFIX)) {
-        // Linked to a specific COA account; match by name keywords.
         return /input|vat/i.test(c.name);
       }
       return /input tax|input vat|vat input/i.test(c.name || '');
@@ -427,17 +453,12 @@ function normalizeCdjValuesForPosting(values: Record<string, any>, columns: Jour
       v[inputTaxCol.id] = inputTax;
     }
   }
-  // Withholding tax: recorded in the CDJ as a negative (credit) sundry amount.
-  // Only map it in when the sundry amount slot is empty, so we don't clobber a
-  // real debit already recorded there.
-  const wht = firstNonEmpty('wht', 'whtAmount');
-  if (wht !== undefined && (v[CDJ_SUNDRY_AMOUNT_ID] === undefined || String(v[CDJ_SUNDRY_AMOUNT_ID]).trim() === '')) {
+  // Withholding tax: map onto the dedicated Expanded WHT Payable credit column
+  const wht = firstNonEmpty(CDJ_WHT_PAYABLE_ID, 'wht', 'whtAmount', 'withholding_tax');
+  if (wht !== undefined && String(v[CDJ_WHT_PAYABLE_ID] ?? '').trim() === '') {
     const whtNum = parseFloat(String(wht).replace(/,/g, ''));
     if (Number.isFinite(whtNum) && whtNum > 0) {
-      v[CDJ_SUNDRY_AMOUNT_ID] = String(-whtNum);
-      if (v[CDJ_SUNDRY_ACCOUNT_TITLE_ID] === undefined || String(v[CDJ_SUNDRY_ACCOUNT_TITLE_ID]).trim() === '') {
-        v[CDJ_SUNDRY_ACCOUNT_TITLE_ID] = 'Expanded Withholding Tax Payable';
-      }
+      v[CDJ_WHT_PAYABLE_ID] = String(whtNum);
     }
   }
   return v;
@@ -445,12 +466,6 @@ function normalizeCdjValuesForPosting(values: Record<string, any>, columns: Jour
 
 // ---------------------------------------------------------------------------
 // Source: Income History (`client.sales`) -> CRJ / Sales Journal.
-//
-// Income History is the authoritative source for the Income workflow. The UI
-// derives CRJ/SJ rows from the same records, but those derived rows are not
-// necessarily persisted in `journal_entries`. The GL therefore derives the
-// same journal rows here instead of depending on the journal screen having
-// been opened or saved first.
 // ---------------------------------------------------------------------------
 
 function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
@@ -468,7 +483,9 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
         : 0;
       const netCash = Math.max(0, gross - wht);
       const vatType = String(sale.vatType ?? sale.vat_type ?? '');
-      const exemptOrZero = vatType === 'VAT Exempt' || vatType === 'Zero-Rated';
+      const isExempt = vatType === 'VAT Exempt' || vatType === 'Non-VAT';
+      const isZeroRated = vatType === 'Zero-Rated';
+      const isVatable = !isExempt && !isZeroRated;
 
       return {
         id: `income_${sale.id}`,
@@ -478,14 +495,17 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
           date: sale.date || '',
           reference: sale.ref || '',
           payor: sale.buyerName || sale.buyer_name || '',
-          description: sale.incomeType || sale.income_type || sale.desc || sale.description || 'Sales',
           post_ref: sale.buyerTin || sale.buyer_tin || '',
+          description: sale.incomeType || sale.income_type || sale.desc || sale.description || 'Sales',
           cash: netCash ? two(netCash) : '',
           cwt: wht > 0 ? two(wht) : '',
           sales_disc: '',
           ar: '',
-          sales: exemptOrZero ? two(gross) : (net ? two(net) : ''),
-          sundry: !exemptOrZero && vat > 0 ? two(vat) : '',
+          sales: isVatable && net > 0 ? two(net) : '',
+          vat_exempt_sales: isExempt && gross > 0 ? two(gross) : '',
+          zero_rated_sales: isZeroRated && gross > 0 ? two(gross) : '',
+          output_vat: isVatable && vat > 0 ? two(vat) : '',
+          sundry: '',
         },
       } as JournalEntry;
     });
@@ -493,6 +513,9 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
 
 function incomeSalesToSjEntries(client: Client): JournalEntry[] {
   const columns = useColumns(client.sjColumns, DEFAULT_SJ_COLUMNS);
+  // Ensure new BIR VAT & CWT system columns are always populated even if a client
+  // previously saved an older column list
+  const colIds = new Set([...columns.map(c => c.id), ...DEFAULT_SJ_COLUMNS.map(c => c.id)]);
 
   return (client.sales || [])
     .filter((sale: any) => {
@@ -504,33 +527,45 @@ function incomeSalesToSjEntries(client: Client): JournalEntry[] {
       const net = Number(sale.netOfVat ?? sale.net_of_vat ?? gross) || 0;
       const vat = Number(sale.outputTax ?? sale.output_tax ?? 0) || 0;
       const vatType = String(sale.vatType ?? sale.vat_type ?? '');
-      const exemptZero = vatType === 'VAT Exempt' || vatType === 'Zero-Rated' ? gross : 0;
+      const isExempt = vatType === 'VAT Exempt' || vatType === 'Non-VAT';
+      const isZeroRated = vatType === 'Zero-Rated';
+      const isVatable = !isExempt && !isZeroRated;
+      const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with')
+        ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0)
+        : 0;
+      const netReceivable = Math.max(0, gross - wht);
       const payment = String(sale.paymentType ?? sale.payment_type ?? '').trim().toLowerCase();
 
       const values: Record<string, any> = {};
-      columns.forEach(col => {
-        switch (col.id) {
+      colIds.forEach(colId => {
+        switch (colId) {
           case 'date': values.date = sale.date || ''; break;
           case 'invoice_no': values.invoice_no = sale.ref || ''; break;
           case 'customer_tin': values.customer_tin = sale.buyerTin || sale.buyer_tin || ''; break;
           case 'customer_name': values.customer_name = sale.buyerName || sale.buyer_name || ''; break;
           case 'customer_address': values.customer_address = sale.buyerAddress || sale.buyer_address || ''; break;
-          case 'net_of_vat': values.net_of_vat = net ? two(net) : ''; break;
-          case 'output_vat': values.output_vat = vat ? two(vat) : ''; break;
-          case 'exempt_zero_rated': values.exempt_zero_rated = exemptZero ? two(exemptZero) : ''; break;
           case 'account_title': values.account_title = sale.incomeType || sale.income_type || 'Sales'; break;
-          case 'accounts_receivable': {
-            const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with') ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0) : 0;
-            const netAr = Math.max(0, gross - wht);
-            values.accounts_receivable = payment === 'on account' && netAr ? two(netAr) : '';
+          case 'accounts_receivable':
+            values.accounts_receivable = payment === 'on account' && netReceivable > 0 ? two(netReceivable) : '';
             break;
-          }
-          case 'credit_card': {
-            const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with') ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0) : 0;
-            const netCc = Math.max(0, gross - wht);
-            values.credit_card = payment === 'credit card' && netCc ? two(netCc) : '';
+          case 'credit_card':
+            values.credit_card = payment === 'credit card' && netReceivable > 0 ? two(netReceivable) : '';
             break;
-          }
+          case 'cwt':
+            values.cwt = wht > 0 ? two(wht) : '';
+            break;
+          case 'net_of_vat':
+            values.net_of_vat = isVatable && net > 0 ? two(net) : '';
+            break;
+          case 'vat_exempt':
+            values.vat_exempt = isExempt && gross > 0 ? two(gross) : '';
+            break;
+          case 'zero_rated':
+            values.zero_rated = isZeroRated && gross > 0 ? two(gross) : '';
+            break;
+          case 'output_vat':
+            values.output_vat = isVatable && vat > 0 ? two(vat) : '';
+            break;
           default: break;
         }
       });
@@ -903,7 +938,8 @@ function postManualPurchasesJournal(entries: JournalEntry[], columns: JournalCol
     const particulars = String(v.supplier_name || v.description || '');
     const debitLabel = String(v.debit_account || '').trim() || 'Purchases';
     const debitAcct = findAccountByLabel(debitLabel, accounts);
-    const debitAmount = num('net_purchase', v) + num('exempt_zero_rated', v);
+    const splitExemptZero = num('vat_exempt', v) + num('zero_rated', v);
+    const debitAmount = num('net_purchase', v) + (splitExemptZero > 0 ? splitExemptZero : num('exempt_zero_rated', v));
     if (debitAcct && debitAmount > 0) {
       postings.push({
         accountId: debitAcct.id,
@@ -945,7 +981,7 @@ function postManualPurchasesJournal(entries: JournalEntry[], columns: JournalCol
     }
     // Any additional user-configured numeric PJ columns (not the system ones
     // handled above) post to their matching account by name.
-    const systemIds = new Set(DEFAULT_PJ_COLUMNS.map(c => c.id));
+    const systemIds = new Set([...DEFAULT_PJ_COLUMNS.map(c => c.id), 'exempt_zero_rated']);
     columns
       .filter(c => !systemIds.has(c.id) && c.type === 'number' && c.category !== 'None')
       .forEach(col => {
@@ -963,32 +999,21 @@ function postManualPurchasesJournal(entries: JournalEntry[], columns: JournalCol
 }
 
 // ---------------------------------------------------------------------------
-// Source: Cash Disbursements Journal auto-entries — every payment made in
-// cash/check elsewhere in the app (Purchases, Journal Vouchers, AP Check
-// Vouchers, and Miscellaneous Payments) is a cash disbursement, so it belongs
-// in the Cash Disbursements Journal even if nobody typed it there directly. These rows
-// are generated here and merged into `cdjEntries`; see
-// `syncCashDisbursementsJournal` below. They're excluded from
-// `postColumnarJournal`'s own CDJ pass (via the `cdjManualOnly` filter in
-// `computeAutoPostings`) because their source (Purchases / Journal Vouchers)
-// already posts straight to the General Ledger on its own — including them
-// again here would double-post the same cash-out to the ledger.
+// Source: Cash Disbursements Journal auto-entries
 // ---------------------------------------------------------------------------
 
 function cashPurchasesToCdjEntries(client: Client): JournalEntry[] {
+  const suppliers = client.tinLibrary?.suppliers || [];
+  const findSupplierTin = (name?: string, existingTin?: string) => {
+    if (existingTin && String(existingTin).trim()) return String(existingTin).trim();
+    if (!name) return '';
+    const hit = suppliers.find(s => String(s.name || '').trim().toLowerCase() === String(name).trim().toLowerCase());
+    return hit?.tin || '';
+  };
+
   return (client.purchases || [])
-    // Mirror the Cash Receipts Journal rule: every purchase paid by any
-    // cash-like method (Cash, Check, E-payments, …) is a cash disbursement.
-    // Only "On Account" (accounts payable — not yet paid) and the empty
-    // payment method used by the AP tab are excluded; those post to the CDJ
-    // later, when they are settled via a check voucher or journal voucher.
     .filter(p => !!p.paymentMethod && p.paymentMethod !== 'On Account')
     .map(p => {
-      // "Other Payments" stores its actual payment amount in exemptAmount
-      // (amount is intentionally 0 there). Zero-rated purchases likewise
-      // carry their value in zeroRatedAmount. The full purchase cost
-      // (excluding VAT) is the sum of all three — using only p.amount drops
-      // non-VAT and zero-rated cash disbursements from the CDJ entirely.
       const net = (Number(p.amount) || 0) + (Number(p.exemptAmount) || 0) + (Number(p.zeroRatedAmount) || 0);
       const tax = Number(p.inputTax) || 0;
       const total = net + tax;
@@ -996,10 +1021,7 @@ function cashPurchasesToCdjEntries(client: Client): JournalEntry[] {
       const cashDue = total - wht;
       if (cashDue <= 0) return null;
 
-      // One CDJ row per account title when the purchase was split across several
-      // "Payment for" accounts, so each account shows its own amount. The first
-      // row carries the cash paid, input tax and withholding for the whole
-      // voucher; the following rows only carry their account's amount.
+      const supplierTin = findSupplierTin(p.supplierName, p.supplierTin);
       const lines = purchaseAccountLines(p, net);
       return lines.map((line, i): JournalEntry => ({
         id: i === 0 ? `cdj-auto:purchase:${p.id}` : `cdj-auto:purchase:${p.id}:${i}`,
@@ -1007,13 +1029,17 @@ function cashPurchasesToCdjEntries(client: Client): JournalEntry[] {
         autoSource: 'Purchases',
         values: {
           date: p.date,
-          payee: p.supplierName,
+          check_no: p.checkNumber || p.paymentMethod || '',
           folio_f: p.invoiceNo || '',
+          payee: p.supplierName,
+          payee_tin: supplierTin,
           account_title: line.accountTitle || 'Expense',
           amount: line.amount > 0 ? two(line.amount) : '',
           cash: i === 0 ? two(cashDue) : '',
+          [CDJ_CASH_ON_HAND_BANK_ID]: i === 0 ? two(cashDue) : '',
           input_tax: i === 0 && tax > 0 ? two(tax) : '',
           wht: i === 0 && wht > 0 ? two(wht) : '',
+          [CDJ_WHT_PAYABLE_ID]: i === 0 && wht > 0 ? two(wht) : '',
         },
       }));
     })
@@ -1038,8 +1064,6 @@ function cashJournalVouchersToCdjEntries(client: Client, accounts: CoaAccount[])
     const creditLines = lines.filter(l => Number(l.credit) > 0);
     if (creditLines.length === 0) return;
 
-    // Match JournalVoucher.tsx's `isCashPaymentVoucher` rule: treat as a cash
-    // disbursement when every credit line is a Cash account (by ID or name).
     const isCashOnlyCredit = creditLines.every(l => isCashLine(l));
     if (!isCashOnlyCredit) return;
 
@@ -1051,13 +1075,16 @@ function cashJournalVouchersToCdjEntries(client: Client, accounts: CoaAccount[])
         autoSource: 'Journal Voucher',
         values: {
           date: v.date,
-          payee: v.memo || v.reference,
+          check_no: v.reference || '',
           folio_f: v.reference || '',
+          payee: v.memo || v.reference,
+          payee_tin: '',
           cash: two(amt),
           cash_on_hand_bank: two(amt),
           account_title: l.accountName,
           amount: two(amt),
           sundry_account_title: l.accountName,
+          sundry_debit: two(amt),
           sundry_amount: two(amt),
         },
       });
@@ -1067,24 +1094,32 @@ function cashJournalVouchersToCdjEntries(client: Client, accounts: CoaAccount[])
 }
 
 function cashCheckVouchersToCdjEntries(client: Client): JournalEntry[] {
+  const suppliers = client.tinLibrary?.suppliers || [];
   return (client.checkVouchers || [])
     .filter(v => v.status !== 'Reversed' && Number(v.amount) > 0)
-    .map(v => ({
-      id: `cdj-auto:check-voucher:${v.id}`,
-      auto: true,
-      autoSource: 'Check Voucher',
-      values: {
-        date: v.date,
-        payee: v.payeeName,
-        account_title: v.paymentType === 'Miscellaneous'
-          ? (v.miscDetails || 'Miscellaneous Expense')
-          : v.paymentType === 'Advance'
-            ? 'Supplier Advances'
-            : 'Accounts Payable',
-        amount: two(Number(v.amount) || 0),
-        cash: two(Number(v.amount) || 0),
-      },
-    }));
+    .map(v => {
+      const hit = suppliers.find(s => String(s.name || '').trim().toLowerCase() === String(v.payeeName || '').trim().toLowerCase());
+      return {
+        id: `cdj-auto:check-voucher:${v.id}`,
+        auto: true,
+        autoSource: 'Check Voucher',
+        values: {
+          date: v.date,
+          check_no: v.checkNumber || '',
+          folio_f: v.id || '',
+          payee: v.payeeName,
+          payee_tin: hit?.tin || '',
+          account_title: v.paymentType === 'Miscellaneous'
+            ? (v.miscDetails || 'Miscellaneous Expense')
+            : v.paymentType === 'Advance'
+              ? 'Supplier Advances'
+              : 'Accounts Payable',
+          amount: two(Number(v.amount) || 0),
+          cash: two(Number(v.amount) || 0),
+          [CDJ_CASH_ON_HAND_BANK_ID]: two(Number(v.amount) || 0),
+        },
+      };
+    });
 }
 
 function cashMiscellaneousPaymentsToCdjEntries(client: Client): JournalEntry[] {
@@ -1103,23 +1138,18 @@ function cashMiscellaneousPaymentsToCdjEntries(client: Client): JournalEntry[] {
       autoSource: 'Miscellaneous Payment',
       values: {
         date: m.date,
+        check_no: m.checkNumber || '',
+        folio_f: m.checkNumber || '',
         payee: m.payeeName,
+        payee_tin: '',
         account_title: m.expenseCategory || 'Expense',
         amount: two(Number(m.amount) || 0),
         cash: two(Number(m.amount) || 0),
+        [CDJ_CASH_ON_HAND_BANK_ID]: two(Number(m.amount) || 0),
       },
     }));
 }
 
-/**
- * Returns the client with its Cash Disbursements Journal (`cdjEntries`)
- * synced: every manually-typed row is kept untouched, plus a freshly
- * regenerated set of auto-posted rows for cash payments recorded elsewhere
- * (cash-basis Purchases, and Journal Vouchers that credit Cash). Safe to
- * call repeatedly — it's idempotent and cheap enough to run on every
- * save/read, and should run before `syncGeneralLedger` so the ledger picks
- * up these auto-posted rows too.
- */
 export function syncCashDisbursementsJournal(client: Client): Client {
   const accounts = getCoaAccounts(client);
   const autoEntries = [
@@ -1131,64 +1161,57 @@ export function syncCashDisbursementsJournal(client: Client): Client {
   const manualEntries = (client.cdjEntries || []).filter(e => !e.auto);
 
   if (autoEntries.length === 0 && manualEntries.length === (client.cdjEntries || []).length) {
-    return client; // nothing auto-generated, nothing to strip — avoid needless churn
+    return client;
   }
 
   return { ...client, cdjEntries: [...autoEntries, ...manualEntries] };
 }
 
-// Mirrors syncCashDisbursementsJournal: regenerate auto-posted Sales Journal
-// entries from credit/on-account sales, then merge with the user's manual
-// entries (auto entries never overwrite manual ones).
 export function syncSalesJournal(client: Client): Client {
   const autoEntries = incomeSalesToSjEntries(client);
   const manualEntries = (client.sjEntries || []).filter((e: any) => !e.auto);
 
   if (autoEntries.length === 0 && manualEntries.length === (client.sjEntries || []).length) {
-    return client; // nothing auto-generated, nothing to strip — avoid needless churn
+    return client;
   }
 
   return { ...client, sjEntries: [...autoEntries, ...manualEntries] };
 }
 
-// Mirrors syncSalesJournal for the Cash Receipts Journal: regenerate
-// auto-posted CRJ entries from cash-basis Income History sales (every sale
-// that is neither Credit Card nor On Account), then merge with the user's
-// manual CRJ entries (auto entries never overwrite manual ones). Without
-// this sync, cash receipts exist only on the CRJ screen — they never reach
-// client.crjEntries and therefore never post to the General Ledger.
 export function syncCashReceiptsJournal(client: Client): Client {
   const autoEntries = incomeSalesToCrjEntries(client);
   const manualEntries = (client.crjEntries || []).filter((e: any) => !e.auto);
 
   if (autoEntries.length === 0 && manualEntries.length === (client.crjEntries || []).length) {
-    return client; // nothing auto-generated, nothing to strip — avoid needless churn
+    return client;
   }
 
   return { ...client, crjEntries: [...autoEntries, ...manualEntries] };
 }
 
 // ---------------------------------------------------------------------------
-// Source: Purchases Journal auto-entries — every purchase made on account
-// (payment method other than Cash/Check, i.e. On Account or Accounts Payable)
-// is a credit purchase and belongs in the Purchases Journal. Cash/Check
-// purchases are posted to the CDJ via cashPurchasesToCdjEntries instead.
-// Auto PJ rows display in the journal but are excluded from GL posting below
-// (postPurchases already carries every purchase to the ledger), mirroring how
-// CDJ auto rows are handled.
+// Source: Purchases Journal auto-entries (RR 16-2005 Sec. 4.113-3 compliant)
 // ---------------------------------------------------------------------------
 
 function purchasesToPjEntries(client: Client): JournalEntry[] {
+  const suppliers = client.tinLibrary?.suppliers || [];
   return (client.purchases || [])
     .filter(p => !p.paymentMethod || p.paymentMethod === 'On Account')
     .map(p => {
       const net = Number(p.amount) || 0;
-      const exemptZero = (Number(p.exemptAmount) || 0) + (Number(p.zeroRatedAmount) || 0);
+      const exempt = Number(p.exemptAmount) || 0;
+      const zeroRated = Number(p.zeroRatedAmount) || 0;
       const tax = Number(p.inputTax) || 0;
       const wht = p.withholdingOption === 'with' ? (Number(p.whtAmount) || 0) : 0;
-      const totalOwed = net + exemptZero + tax;
+      const totalOwed = net + exempt + zeroRated + tax;
       if (totalOwed <= 0) return null;
       const accountsPayable = totalOwed - wht;
+      const supplierMatch = suppliers.find(
+        s =>
+          (p.supplierTin && String(s.tin || '').trim() === String(p.supplierTin).trim()) ||
+          String(s.name || '').trim().toLowerCase() === String(p.supplierName || '').trim().toLowerCase()
+      );
+      const supplierAddress = p.supplierAddress || supplierMatch?.address || '';
 
       const entry: JournalEntry = {
         id: `pj-auto:purchase:${p.id}`,
@@ -1196,14 +1219,16 @@ function purchasesToPjEntries(client: Client): JournalEntry[] {
         autoSource: 'Purchases',
         values: {
           date: p.date,
-          supplier_name: p.supplierName || '',
-          supplier_tin: p.supplierTin || '',
           invoice_no: p.invoiceNo || '',
+          supplier_name: p.supplierName || '',
+          supplier_tin: p.supplierTin || supplierMatch?.tin || '',
+          supplier_address: supplierAddress,
           description: p.transactionDetails || p.accountTitle || '',
-          net_purchase: net > 0 ? two(net) : '',
-          exempt_zero_rated: exemptZero > 0 ? two(exemptZero) : '',
-          input_tax: tax > 0 ? two(tax) : '',
           debit_account: p.accountTitle || 'Purchases',
+          net_purchase: net > 0 ? two(net) : '',
+          vat_exempt: exempt > 0 ? two(exempt) : '',
+          zero_rated: zeroRated > 0 ? two(zeroRated) : '',
+          input_tax: tax > 0 ? two(tax) : '',
           accounts_payable: accountsPayable > 0 ? two(accountsPayable) : '',
           withholding_tax: wht > 0 ? two(wht) : '',
         },
@@ -1213,24 +1238,16 @@ function purchasesToPjEntries(client: Client): JournalEntry[] {
     .filter((e): e is JournalEntry => e !== null);
 }
 
-// Purchases on account belong in the Purchases Journal. Regenerate auto-posted
-// rows from on-account purchases, then merge with the user's manual entries
-// (auto entries never overwrite manual ones).
 export function syncPurchasesJournal(client: Client): Client {
   const autoEntries = purchasesToPjEntries(client);
   const manualEntries = (client.pjEntries || []).filter((e: any) => !e.auto);
 
   if (autoEntries.length === 0 && manualEntries.length === (client.pjEntries || []).length) {
-    return client; // nothing auto-generated, nothing to strip — avoid needless churn
+    return client;
   }
 
   return { ...client, pjEntries: [...autoEntries, ...manualEntries] };
 }
-
-// ---------------------------------------------------------------------------
-// Merge: compute every auto-posting, group by account, and combine with the
-// user's manually-typed entries (auto entries never overwrite manual ones).
-// ---------------------------------------------------------------------------
 
 function dateSortKey(entry: GeneralLedgerEntry): number {
   const raw = entry.dateDr || entry.dateCr;
@@ -1246,19 +1263,14 @@ function dateSortKey(entry: GeneralLedgerEntry): number {
 export function computeAutoPostings(client: Client): Posting[] {
   const accounts = getCoaAccounts(client);
 
-  // The General Ledger must depend on the journals themselves. Income History
-  // is used to populate the CRJ/SJ screens, but it is NOT a direct GL source.
-  // Once a transaction is in the Cash Receipts Journal or Sales Journal, the
-  // GL posts that journal entry — exactly as it appears in the journal.
-  // Ensure `cwt` column is present even for clients with legacy saved crjColumns
+  // Merge required BIR CRJ system columns so legacy saved crjColumns still post
+  // vat_exempt_sales, zero_rated_sales, output_vat, and cwt accurately.
   const rawCrjCols = useColumns(client.crjColumns, DEFAULT_CRJ_COLUMNS);
-  const crjCols = rawCrjCols.some(c => c.id === 'cwt')
-    ? rawCrjCols
-    : [
-        ...rawCrjCols.slice(0, 6),
-        { id: 'cwt', name: 'Creditable Withholding Tax', type: 'number' as const, category: 'Dr' as const, isSystem: true },
-        ...rawCrjCols.slice(6),
-      ];
+  const existingCrjIds = new Set(rawCrjCols.map(c => c.id));
+  const crjCols: JournalColumn[] = [
+    ...rawCrjCols,
+    ...DEFAULT_CRJ_COLUMNS.filter(c => !existingCrjIds.has(c.id)),
+  ];
 
   const crj = postColumnarJournal(
     client.crjEntries || [],
@@ -1279,32 +1291,7 @@ export function computeAutoPostings(client: Client): Posting[] {
   const cwtAcct =
     findAccountByLabel('Creditable Withholding Tax', accounts) ||
     accounts.find(a => a.id === '112500' || (/creditable.*withholding/i.test(String(a.name || '')) && !/payable/i.test(String(a.name || ''))));
-  if (cwtAcct) {
-    const alreadyPostedCwtIds = new Set(
-      crj
-        .filter(p => p.accountId === cwtAcct.id)
-        .map(p => String(p.entry.id || ''))
-    );
-    (client.sales || []).forEach((sale: any) => {
-      const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with')
-        ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0)
-        : 0;
-      if (wht <= 0) return;
-      const crjLegId = `crj:income_${sale.id}:cwt`;
-      if (alreadyPostedCwtIds.has(crjLegId)) return;
-      const date = String(sale.date || '');
-      const ref = String(sale.ref || '');
-      const particulars = String(sale.buyerName || sale.buyer_name || sale.incomeType || 'Sales CWT (2307)');
-      crj.push({
-        accountId: cwtAcct.id,
-        entry: makeLeg(`sale:${sale.id}:cwt`, 'debit', wht, date, particulars, ref, 'Income History (CWT)'),
-      });
-    });
-  }
 
-  // Sales Journal has a system Account Title column, plus AR/Credit Card
-  // debit columns and Output VAT/Revenue credit columns. Post the actual
-  // journal rows rather than rebuilding them from Income History.
   const sjPostings: Posting[] = [];
   const sjColumns = useColumns(client.sjColumns, DEFAULT_SJ_COLUMNS);
 
@@ -1319,7 +1306,6 @@ export function computeAutoPostings(client: Client): Posting[] {
       return Number.isFinite(n) ? Math.abs(n) : 0;
     };
 
-    // Accounts Receivable / Credit Card are debit columns in the SJ.
     const ar = num('accounts_receivable');
     if (ar > 0) {
       const acct = findAccountByLabel('Accounts Receivable', accounts);
@@ -1335,7 +1321,8 @@ export function computeAutoPostings(client: Client): Posting[] {
     const cc = num('credit_card');
     if (cc > 0) {
       const acct = findAccountByLabel('Credit Card', accounts)
-        || findAccountByLabel('Credit Card Receivable', accounts);
+        || findAccountByLabel('Credit Card Receivable', accounts)
+        || findAccountByLabel('Accounts Receivable', accounts);
       if (acct) {
         sjPostings.push({
           accountId: acct.id,
@@ -1344,9 +1331,18 @@ export function computeAutoPostings(client: Client): Posting[] {
       }
     }
 
-    // Revenue is determined by the Account Title actually recorded in the SJ.
-    const revenueAmount = num('net_of_vat') + num('exempt_zero_rated');
-    const revenueAccount = findAccountByLabel(String(v.account_title || 'Sales'), accounts);
+    const sjCwt = num('cwt');
+    if (sjCwt > 0 && cwtAcct) {
+      sjPostings.push({
+        accountId: cwtAcct.id,
+        entry: makeLeg(`sj:${entry.id}:cwt`, 'debit', sjCwt, date, particulars, ref, 'Sales Journal'),
+      });
+    }
+
+    // Revenue = VATable Net + VAT-Exempt + Zero-Rated (with fallback to legacy exempt_zero_rated)
+    const splitExemptZero = num('vat_exempt') + num('zero_rated');
+    const revenueAmount = num('net_of_vat') + (splitExemptZero > 0 ? splitExemptZero : num('exempt_zero_rated'));
+    const revenueAccount = findAccountByLabel(String(v.account_title || 'Sales'), accounts) || resolvePrimaryRevenueAccount(accounts);
     if (revenueAccount && revenueAmount > 0) {
       sjPostings.push({
         accountId: revenueAccount.id,
@@ -1357,7 +1353,8 @@ export function computeAutoPostings(client: Client): Posting[] {
     const outputVat = num('output_vat');
     if (outputVat > 0) {
       const acct = findAccountByLabel('Output Tax', accounts)
-        || findAccountByLabel('Output VAT', accounts);
+        || findAccountByLabel('Output VAT', accounts)
+        || findAccountByLabel('Output VAT Payable', accounts);
       if (acct) {
         sjPostings.push({
           accountId: acct.id,
@@ -1366,9 +1363,7 @@ export function computeAutoPostings(client: Client): Posting[] {
       }
     }
 
-    // Any additional user-configured numeric SJ columns also post to their
-    // corresponding Chart of Accounts account.
-    const systemIds = new Set(DEFAULT_SJ_COLUMNS.map(c => c.id));
+    const systemIds = new Set([...DEFAULT_SJ_COLUMNS.map(c => c.id), 'exempt_zero_rated']);
     sjColumns
       .filter(c => !systemIds.has(c.id) && c.type === 'number' && c.category !== 'None')
       .forEach(col => {
@@ -1390,6 +1385,32 @@ export function computeAutoPostings(client: Client): Posting[] {
         });
       });
   });
+
+  if (cwtAcct) {
+    const alreadyPostedCwtIds = new Set(
+      [...crj, ...sjPostings]
+        .filter(p => p.accountId === cwtAcct.id)
+        .map(p => String(p.entry.id || ''))
+    );
+    (client.sales || []).forEach((sale: any) => {
+      const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with')
+        ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0)
+        : 0;
+      if (wht <= 0) return;
+      const payment = String(sale.paymentType ?? sale.payment_type ?? '').trim().toLowerCase();
+      const isCreditOrCard = payment === 'credit card' || payment === 'on account';
+      const legId = isCreditOrCard ? `sj:sale_${sale.id}:cwt` : `crj:income_${sale.id}:cwt`;
+      if (alreadyPostedCwtIds.has(legId)) return;
+      const date = String(sale.date || '');
+      const ref = String(sale.ref || '');
+      const particulars = String(sale.buyerName || sale.buyer_name || sale.incomeType || 'Sales CWT (2307)');
+      const target = isCreditOrCard ? sjPostings : crj;
+      target.push({
+        accountId: cwtAcct.id,
+        entry: makeLeg(legId, 'debit', wht, date, particulars, ref, isCreditOrCard ? 'Sales Journal' : 'Cash Receipts Journal'),
+      });
+    });
+  }
 
   // Only manually-typed CDJ rows post through the CDJ pass. Auto CDJ rows are
   // source-derived: cash-basis Purchases and cash Journal Vouchers already

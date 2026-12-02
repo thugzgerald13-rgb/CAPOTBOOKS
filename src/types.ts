@@ -225,6 +225,7 @@ export type DeductionMethod = 'itemized' | 'osd' | 'osd_40' | 'none' | 'none_8_p
 
 export interface Client {
   id: string;
+  userId?: string;
   name: string; // Display name
   proprietor?: string;
   tin?: string;
@@ -623,6 +624,9 @@ export interface GeneralLedgerEntry {
   // Human-readable label for where an auto-posted entry came from, e.g.
   // "Cash Receipts Journal". Undefined for manually-entered entries.
   autoSource?: string;
+  /** Counterparty tagged from A/R or A/P source journals for Subsidiary Ledger tracking. */
+  partyName?: string;
+  partyType?: 'customer' | 'supplier';
 }
 
 export interface GeneralLedgerAccount {
