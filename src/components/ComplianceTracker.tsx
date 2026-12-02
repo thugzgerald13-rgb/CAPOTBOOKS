@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { PageHeader } from './ui/PageHeader';
+import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
@@ -360,7 +361,10 @@ export function ComplianceTracker() {
 
   const handlePrint = () => {
     if (!canPrint) return;
-    window.print();
+    printReportPage('BIR Tax Declarations & Compliance Tracker', {
+      orientation: 'landscape',
+      subtitle: `FY ${selectedYear}`,
+    });
   };
 
   const yearsList = [2026, 2025, 2024, 2023];

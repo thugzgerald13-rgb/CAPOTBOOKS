@@ -262,29 +262,35 @@
   background-size: 400px 100%;
   animation: var(--animate-shimmer);
 }
-/* Accounting books print layout */
+/* Accounting books & report pages print layout */
 @media print {
   body * { visibility: hidden !important; }
-  .print-area, .print-area * { visibility: visible !important; }
-  .print-area {
-    position: absolute !important;
-    inset: 0 !important;
+  .print-area, .print-area *,
+  .transaction-page-content, .transaction-page-content * { visibility: visible !important; }
+  .print-area,
+  .transaction-page-content {
+    position: static !important;
     width: 100% !important;
     max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
     overflow: visible !important;
     background: white !important;
     color: black !important;
   }
-  .no-print { display: none !important; }
-  .print-area input, .print-area select {
+  .no-print, .print\:hidden, [data-print-hidden="true"],
+  aside, nav, .app-sidebar, .app-header { display: none !important; }
+  .print-area input, .print-area select,
+  .transaction-page-content input, .transaction-page-content select {
     border: 0 !important;
     background: transparent !important;
     color: black !important;
     box-shadow: none !important;
   }
-  .print-area table { width: 100% !important; min-width: 0 !important; }
-  .print-area th, .print-area td { color: black !important; border-color: #999 !important; }
-  .print-area button { display: none !important; }
+  .print-area table, .transaction-page-content table { width: 100% !important; min-width: 0 !important; border-collapse: collapse !important; }
+  .print-area th, .print-area td,
+  .transaction-page-content th, .transaction-page-content td { color: black !important; border-color: #999 !important; }
+  .print-area button, .transaction-page-content button { display: none !important; }
   .app-content div:has(> table > thead) { max-height: none !important; overflow: visible !important; }
   .app-content table > thead { position: static !important; }
   .sticky-page-title { position: static !important; }

@@ -935,15 +935,81 @@ export function inquiryAoa(rep: InquiryReport): (string | number)[][] {
 
 /** Prints an HTML document through a hidden iframe (no pop-up window needed). */
 export function printHtml(html: string): void {
+  // Reuse or clean up any stale hidden print iframe left behind from an earlier job
+  const prev = document.getElementById('capot-print-iframe');
+  if (prev && prev.parentNode) prev.parentNode.removeChild(prev);
+
   const frame = document.createElement('iframe');
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  frame.id = 'capot-print-iframe';
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none;';
   document.body.appendChild(frame);
-  const doc = frame.contentWindow!.document;
-  doc.open(); doc.write(html); doc.close();
-  const go = () => {
-    try { frame.contentWindow!.focus(); frame.contentWindow!.print(); } finally {
-      setTimeout(() => frame.parentNode && frame.parentNode.removeChild(frame), 1500);
+
+  const win = frame.contentWindow;
+  const doc = win?.document;
+  if (!win || !doc) {
+    if (frame.parentNode) frame.parentNode.removeChild(frame);
+    return;
+  }
+
+  doc.open();
+  doc.write(html);
+  doc.close();
+
+  let printed = false;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (frame.parentNode) frame.parentNode.removeChild(frame);
+  };
+
+  const triggerPrint = () => {
+    if (printed) return;
+    printed = true;
+    win.addEventListener('afterprint', cleanup, { once: true });
+    // Generous fallback cleanup (60s) in case a browser does not fire afterprint
+    window.setTimeout(cleanup, 60_000);
+    try {
+      win.focus();
+      win.print();
+    } catch {
+      cleanup();
     }
   };
-  if (doc.readyState === 'complete') setTimeout(go, 50); else frame.onload = () => setTimeout(go, 50);
+
+  // Wait for all cloned external stylesheets and fonts inside the iframe to finish
+  // loading (capped at 1800ms so an offline/slow stylesheet never blocks printing).
+  const waitForResourcesAndPrint = () => {
+    const links = Array.from(doc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'));
+    const pendingLinks = links.filter((link) => {
+      try {
+        return !link.sheet;
+      } catch {
+        return false;
+      }
+    });
+
+    const linkPromises = pendingLinks.map(
+      (link) =>
+        new Promise<void>((resolve) => {
+          link.addEventListener('load', () => resolve(), { once: true });
+          link.addEventListener('error', () => resolve(), { once: true });
+        })
+    );
+    const fontsReady: Promise<unknown> =
+      doc.fonts && typeof doc.fonts.ready?.then === 'function' ? doc.fonts.ready.catch(() => undefined) : Promise.resolve();
+
+    const safetyTimeout = new Promise<void>((resolve) => window.setTimeout(resolve, 1800));
+    Promise.race([Promise.all([...linkPromises, fontsReady]), safetyTimeout]).then(() => {
+      // Allow one animation frame for layout/paint after CSS applies
+      win.requestAnimationFrame(() => window.setTimeout(triggerPrint, 30));
+    });
+  };
+
+  if (doc.readyState === 'complete') {
+    waitForResourcesAndPrint();
+  } else {
+    frame.onload = () => waitForResourcesAndPrint();
+  }
 }
