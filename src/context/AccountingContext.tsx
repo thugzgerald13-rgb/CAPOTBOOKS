@@ -282,8 +282,8 @@ const purchasesToExpenses = (purchases: any[] = []) => purchases.map((p:any) => 
 // 19 tables on every single client load, which is pure wasted PostgREST
 // egress. Each list below is exactly the set of columns actually consumed
 // further down in this function.
-const PURCHASES_COLUMNS = 'id,dat_month_year,date,payment_method,check_number,bank_name,invoice_no,supplier_name,supplier_address,supplier_tin,amount,vat_type,account_title,transaction_details,input_tax,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,payment_entries,created_at';
-const SALES_COLUMNS = 'id,dat_month_year,date,ref,payment_type,buyer_tin,buyer_name,buyer_address,vat_type,amount,net_of_vat,output_tax,income_type,description,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount';
+const PURCHASES_COLUMNS = 'id,dat_month_year,date,payment_method,check_number,bank_name,invoice_no,supplier_name,supplier_address,supplier_tin,amount,vat_type,account_title,transaction_details,input_tax,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,entry_source,payment_entries,created_at';
+const SALES_COLUMNS = 'id,dat_month_year,date,ref,payment_type,buyer_tin,buyer_name,buyer_address,vat_type,amount,net_of_vat,output_tax,income_type,description,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount';
 const COA_COLUMNS_COLUMNS = 'id,name,is_system';
 const COA_ACCOUNTS_COLUMNS = 'id,name,type,normal_side,parent_id,hidden,opening_balance,custom_values';
 const JOURNAL_COLUMNS_COLUMNS = 'id,journal_type,name,type,category,is_system';
@@ -567,8 +567,8 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   jvlRows.forEach((r:any) => { const a=linesByVoucher.get(r.journal_voucher_id)||[]; a.push({ id:strId(r.id), accountId:r.account_id||'', accountName:r.account_name||'', debit:Number(r.debit||0), credit:Number(r.credit||0) }); linesByVoucher.set(r.journal_voucher_id,a); });
 
   const result: Partial<Client> = {
-    purchases: pRows.map((r:any) => ({ id:Number(r.id) || r.id, createdAt:r.created_at||undefined, datMonthYear:r.dat_month_year||'', date:rowDate(r.date), paymentMethod:r.payment_method||'', checkNumber:r.check_number, bankName:r.bank_name, invoiceNo:r.invoice_no||'', supplierName:r.supplier_name||'', supplierAddress:r.supplier_address||'', supplierTin:r.supplier_tin||'', amount:Number(r.amount||0), vatType:r.vat_type||'', accountTitle:r.account_title||'', transactionDetails:r.transaction_details, inputTax:Number(r.input_tax||0), exemptAmount:Number(r.exempt_amount||0), zeroRatedAmount:Number(r.zero_rated_amount||0), attachment:r.attachment_name ? { name:r.attachment_name, type:r.attachment_type||'', originalType:r.attachment_original_type||r.attachment_type||'', size:Number(r.attachment_size||0), originalSize:Number(r.attachment_original_size||r.attachment_size||0), compression:r.attachment_compression as any, content:'', storagePath:r.attachment_storage_path } : undefined, withholdingOption:r.withholding_option as any, atcCode:r.atc_code, whtRate:r.wht_rate == null ? null : Number(r.wht_rate), whtAmount:r.wht_amount == null ? undefined : Number(r.wht_amount), ...(Array.isArray(r.payment_entries) && r.payment_entries.length > 1 ? { paymentEntries:r.payment_entries, otherPaymentEntries:r.payment_entries } : {}) })),
-    sales: sRows.map((r:any) => ({ id:Number(r.id)||r.id, datMonthYear:r.dat_month_year||'', date:rowDate(r.date), ref:r.ref||'', paymentType:r.payment_type||'', buyerTin:r.buyer_tin||'', buyerName:r.buyer_name||'', buyerAddress:r.buyer_address||'', vatType:r.vat_type||'', amount:Number(r.amount||0), netOfVat:Number(r.net_of_vat||0), outputTax:Number(r.output_tax||0), incomeType:r.income_type||'', desc:r.description||'', attachment:r.attachment_name ? { name:r.attachment_name, type:r.attachment_type||'', originalType:r.attachment_original_type||r.attachment_type||'', size:Number(r.attachment_size||0), originalSize:Number(r.attachment_original_size||r.attachment_size||0), compression:r.attachment_compression||null, content:'', storagePath:r.attachment_storage_path } : undefined, withholdingOption:r.withholding_option as any, atcCode:r.atc_code || undefined, whtRate:r.wht_rate == null ? undefined : Number(r.wht_rate), whtAmount:r.wht_amount == null ? undefined : Number(r.wht_amount) })),
+    purchases: pRows.map((r:any) => ({ id:Number(r.id) || r.id, createdAt:r.created_at||undefined, datMonthYear:r.dat_month_year||'', date:rowDate(r.date), paymentMethod:r.payment_method||'', checkNumber:r.check_number, bankName:r.bank_name, invoiceNo:r.invoice_no||'', supplierName:r.supplier_name||'', supplierAddress:r.supplier_address||'', supplierTin:r.supplier_tin||'', amount:Number(r.amount||0), vatType:r.vat_type||'', accountTitle:r.account_title||'', transactionDetails:r.transaction_details, inputTax:Number(r.input_tax||0), exemptAmount:Number(r.exempt_amount||0), zeroRatedAmount:Number(r.zero_rated_amount||0), entrySource:r.entry_source||undefined, attachment:r.attachment_name ? { name:r.attachment_name, type:r.attachment_type||'', originalType:r.attachment_original_type||r.attachment_type||'', size:Number(r.attachment_size||0), originalSize:Number(r.attachment_original_size||r.attachment_size||0), compression:r.attachment_compression as any, content:'', storagePath:r.attachment_storage_path } : undefined, withholdingOption:r.withholding_option as any, atcCode:r.atc_code, whtRate:r.wht_rate == null ? null : Number(r.wht_rate), whtAmount:r.wht_amount == null ? undefined : Number(r.wht_amount), ...(Array.isArray(r.payment_entries) && r.payment_entries.length > 1 ? { paymentEntries:r.payment_entries, otherPaymentEntries:r.payment_entries } : {}) })),
+    sales: sRows.map((r:any) => ({ id:Number(r.id)||r.id, datMonthYear:r.dat_month_year||'', date:rowDate(r.date), ref:r.ref||'', paymentType:r.payment_type||'', buyerTin:r.buyer_tin||'', buyerName:r.buyer_name||'', buyerAddress:r.buyer_address||'', vatType:r.vat_type||'', amount:Number(r.amount||0), netOfVat:Number(r.net_of_vat||0), outputTax:Number(r.output_tax||0), exemptAmount:Number(r.exempt_amount||0), zeroRatedAmount:Number(r.zero_rated_amount||0), incomeType:r.income_type||'', desc:r.description||'', attachment:r.attachment_name ? { name:r.attachment_name, type:r.attachment_type||'', originalType:r.attachment_original_type||r.attachment_type||'', size:Number(r.attachment_size||0), originalSize:Number(r.attachment_original_size||r.attachment_size||0), compression:r.attachment_compression||null, content:'', storagePath:r.attachment_storage_path } : undefined, withholdingOption:r.withholding_option as any, atcCode:r.atc_code || undefined, whtRate:r.wht_rate == null ? undefined : Number(r.wht_rate), whtAmount:r.wht_amount == null ? undefined : Number(r.wht_amount) })),
      expenses: purchasesToExpenses(pRows),
     coaColumns: ccRows.map((r:any) => ({ id:strId(r.id), name:r.name, isSystem:!!r.is_system })),
     accounts: sortAccountsChronologically(caRows.map((r:any) => ({ id:strId(r.id), name:r.name, type:r.type, normalSide:r.normal_side, parentId:r.parent_id, hidden:!!r.hidden, openingBalance:Number(r.opening_balance||0), ...(r.custom_values||{}) }))),
@@ -2106,7 +2106,8 @@ export function AccountingProvider({
       if (cleanupError) console.warn('Previous purchase attachment cleanup failed', cleanupError);
     }
     const row = {
-      id: String(id), client_id: currentClientId, dat_month_year: purchase.datMonthYear || null,
+      id: String(id), client_id: currentClientId,
+      dat_month_year: purchase.datMonthYear || existingPurchase?.datMonthYear || null,
       date: (() => { const raw = String(purchase.date || ''); const m = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/); return m ? `${m[3]}-${m[1].padStart(2,'0')}-${m[2].padStart(2,'0')}` : (raw || null); })(),
       payment_method: purchase.paymentMethod || '', check_number: purchase.checkNumber || null,
       bank_name: purchase.bankName || null, invoice_no: purchase.invoiceNo || null,
@@ -2116,18 +2117,23 @@ export function AccountingProvider({
       account_title: purchase.accountTitle || null, transaction_details: purchase.transactionDetails || null,
       input_tax: Number(purchase.inputTax || 0), exempt_amount: Number(purchase.exemptAmount || 0), zero_rated_amount: Number(purchase.zeroRatedAmount || 0), attachment_name: purchase.attachment?.name || null,
       attachment_type: purchase.attachment?.type || null, attachment_original_type: purchase.attachment?.originalType || purchase.attachment?.type || null,
-      attachment_size: purchase.attachment?.size || null, attachment_original_size: purchase.attachment?.originalSize || purchase.attachment?.size || null,
+      attachment_size: purchase.attachment?.size ?? existingPurchase?.attachment?.size ?? null,
+      attachment_original_size: purchase.attachment?.originalSize ?? purchase.attachment?.size ?? existingPurchase?.attachment?.originalSize ?? null,
       attachment_compression: purchase.attachment?.encoding === 'gzip' ? 'gzip' : (purchase.attachment?.compression || null),
       attachment_storage_path: storagePath, withholding_option: purchase.withholdingOption || null,
       atc_code: purchase.atcCode || null, wht_rate: purchase.whtRate ?? null, wht_amount: purchase.whtAmount ?? null,
     } as Record<string, any>;
+    const resolvedEntrySource = purchase.entrySource ?? existingPurchase?.entrySource;
+    if (resolvedEntrySource !== undefined) {
+      row.entry_source = resolvedEntrySource || null;
+    }
     // Per-account breakdown (Payment for + additional accounts). Only written when
     // the purchase is split across accounts, or to clear a previously saved split,
     // so ordinary single-account saves never touch the payment_entries column.
-    const splitEntries = purchase.paymentEntries ?? purchase.otherPaymentEntries;
+    const splitEntries = purchase._clearSplit ? null : (purchase.paymentEntries ?? purchase.otherPaymentEntries);
     if (Array.isArray(splitEntries) && splitEntries.length > 1) {
       row.payment_entries = splitEntries.map((e: any) => ({ accountTitle: String(e.accountTitle || ''), amount: Number(e.amount) || 0 }));
-    } else if (Array.isArray(existingPurchase?.paymentEntries) && existingPurchase.paymentEntries.length > 1) {
+    } else if (purchase._clearSplit || (Array.isArray(existingPurchase?.paymentEntries) && existingPurchase.paymentEntries.length > 1)) {
       row.payment_entries = null;
     }
     const { error } = await supabase.from('purchases').upsert(row, { onConflict: 'id' });
@@ -2152,14 +2158,24 @@ export function AccountingProvider({
     }
     // ======================================================================
 
-    const hydrated = { ...purchase, createdAt: existingPurchase?.createdAt || purchase?.createdAt || new Date().toISOString(), attachment: purchase.attachment ? { ...purchase.attachment, storagePath, data: undefined } : undefined };
+    const cleanedPurchase = { ...purchase };
+    delete cleanedPurchase._clearSplit;
+    if (purchase._clearSplit) {
+      delete cleanedPurchase.paymentEntries;
+      delete cleanedPurchase.otherPaymentEntries;
+    }
+    const hydrated = { ...cleanedPurchase, createdAt: existingPurchase?.createdAt || purchase?.createdAt || new Date().toISOString(), attachment: purchase.attachment ? { ...purchase.attachment, storagePath, data: undefined } : undefined };
     setClients(prev => ({ ...prev, [currentClientId]: { ...prev[currentClientId], purchases: [...(prev[currentClientId]?.purchases || []).filter((p:any)=>String(p.id)!==String(id)), hydrated] } as Client }));
   };
 
   const deletePurchase = async (id: string) => {
     if (!user || !currentClientId) return;
     const existing = (clients[currentClientId]?.purchases || []).find((p:any) => String(p.id) === String(id));
-    const path = existing?.attachment?.storagePath;
+    let path = existing?.attachment?.storagePath || null;
+    if (!path) {
+      const { data: existingRow } = await supabase.from('purchases').select('attachment_storage_path').eq('client_id', currentClientId).eq('id', String(id)).maybeSingle();
+      path = existingRow?.attachment_storage_path || null;
+    }
     const { error } = await supabase.from('purchases').delete().eq('client_id', currentClientId).eq('id', String(id));
     if (error) throw error;
     invalidateQueries('purchases', currentClientId).catch(() => {});

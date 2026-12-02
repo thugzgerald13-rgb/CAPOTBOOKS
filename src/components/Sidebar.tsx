@@ -217,8 +217,10 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     { label: 'Income / Sales', pageId: 'sales', icon: Receipt, keywords: 'income sales revenue' },
     { label: 'Purchases / Bills', pageId: 'purchases', icon: ShoppingCart, keywords: 'purchases bills expenses payable' },
     { label: 'Journal Voucher', pageId: 'journal-voucher', icon: FileSignature, keywords: 'journal entry je voucher' },
-    { label: 'Expense History', pageId: 'history', historyTab: 'expenses', icon: ShoppingCart, keywords: 'expense history' },
-    { label: 'Income History', pageId: 'history', historyTab: 'income', icon: Receipt, keywords: 'income history' },
+    { label: 'Expense History', pageId: 'history', historyTab: 'expenses', icon: ShoppingCart, keywords: 'expense history purchases' },
+    { label: 'Income History', pageId: 'history', historyTab: 'income', icon: Receipt, keywords: 'income history sales' },
+    { label: 'Summary List of Purchases (SLP)', pageId: 'history', historyTab: 'slp', icon: FolderClock, keywords: 'slp summary list of purchases bir input vat' },
+    { label: 'Summary List of Sales (SLS)', pageId: 'history', historyTab: 'sls', icon: FolderClock, keywords: 'sls summary list of sales bir output vat' },
     { label: 'Compliance Tracker', pageId: 'compliance-tracker', icon: Shield, keywords: 'compliance filing deadline bir' },
     { label: 'BIR Forms', pageId: 'bir-forms', icon: FileText, keywords: 'bir forms tax 1701 2550 1601' },
     { label: 'BIR E-Invoicing (EIS)', pageId: 'eis-center', icon: FileSignature, keywords: 'eis einvoice e-invoicing bir invoice json pti certification transmit' },
@@ -567,6 +569,36 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                       </button>
                     );
                   })}
+                  {(isAdmin || featureAllows('history')) && canUsePage('history') && (
+                    <>
+                      {canUsePage('purchase-journal') && (
+                        <button
+                          disabled={!canUse('view_reports')}
+                          onClick={() => {
+                            handleNavClick('history', 'slp');
+                            setIsOpen(false);
+                          }}
+                          className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'history' && historyTab === 'slp' && activeIndigo)}
+                        >
+                          <FolderClock className="w-4 h-4" />
+                          Summary List of Purchases (SLP)
+                        </button>
+                      )}
+                      {canUsePage('sales-journal') && (
+                        <button
+                          disabled={!canUse('view_reports')}
+                          onClick={() => {
+                            handleNavClick('history', 'sls');
+                            setIsOpen(false);
+                          }}
+                          className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'history' && historyTab === 'sls' && activeIndigo)}
+                        >
+                          <FolderClock className="w-4 h-4" />
+                          Summary List of Sales (SLS)
+                        </button>
+                      )}
+                    </>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>

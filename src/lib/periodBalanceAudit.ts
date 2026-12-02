@@ -86,7 +86,7 @@ const parseMoney = (v: unknown): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
-function extractYearMonth(rawDate: unknown): { year: number; month: number } | null {
+export function extractYearMonth(rawDate: unknown): { year: number; month: number } | null {
   const s = String(rawDate ?? '').trim();
   if (!s) return null;
   const iso = s.match(/^(\d{4})-(\d{1,2})/);
@@ -217,13 +217,16 @@ export function auditSaleHistoryRow(s: any, coaAccounts: CoaAccount[]): string[]
   const exempt = Number(s.exemptAmount || 0);
   const zeroRated = Number(s.zeroRatedAmount || 0);
   const vtLower = String(s.vatType || '').toLowerCase();
+  const incLower = String(s.incomeType || '').toLowerCase();
+  const isAdvance =
+    vtLower.includes('advance') ||
+    (outputTax === 0 && /advance|reimburs|due from client/i.test(incLower));
   const isExemptOrZero =
-    vtLower.includes('exempt') || vtLower.includes('zero') || vtLower.includes('non-vat') || vtLower.includes('advance');
+    isAdvance || vtLower.includes('exempt') || vtLower.includes('zero') || vtLower.includes('non-vat');
 
-  if (hasBreakdown && gross > 0) {
+  if (hasBreakdown && Math.abs(gross) > 0) {
     const partsSum = round2(netOfVat + outputTax + exempt + zeroRated);
-    // Allow legacy rows where exempt/non-vat kept gross in `amount` with netOfVat == amount or 0
-    if (partsSum > 0 && !isExemptOrZero && Math.abs(gross - partsSum) >= 0.02) {
+    if (!isExemptOrZero && partsSum !== 0 && Math.abs(gross - partsSum) >= 0.02) {
       issues.push(
         `Gross ₱${gross.toLocaleString(undefined, { minimumFractionDigits: 2 })} ≠ Net + Output VAT ₱${partsSum.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
       );
@@ -231,8 +234,17 @@ export function auditSaleHistoryRow(s: any, coaAccounts: CoaAccount[]): string[]
   }
 
   const incomeLabel = String(s.incomeType || '').trim();
-  if (gross > 0) {
-    if (incomeLabel) {
+  if (Math.abs(gross) > 0) {
+    if (isAdvance) {
+      const hasAdvTarget =
+        (incomeLabel && Boolean(findAccountByLabel(incomeLabel, coaAccounts))) ||
+        Boolean(findAccountByLabel('Advances to Client', coaAccounts)) ||
+        Boolean(findAccountByLabel('Accounts Receivable', coaAccounts)) ||
+        coaAccounts.some((a) => /advance|receivable/i.test(String(a.name || '')));
+      if (!hasAdvTarget) {
+        issues.push(`Advance account "${incomeLabel || 'Advances to Client'}" not matched in COA`);
+      }
+    } else if (incomeLabel) {
       if (!findAccountByLabel(incomeLabel, coaAccounts) && !hasPrimaryRevenueFallback(coaAccounts)) {
         issues.push(`Income Type "${incomeLabel}" not matched in COA`);
       }
@@ -293,10 +305,12 @@ export function getAvailableHistoryYears(
  */
 export function auditClientMonthsAndYears(
   client: Client,
-  selectedYear: number
+  selectedYear: number,
+  overridePeriodRecords?: { year: number; month: number; purchases: any[]; sales: any[] }
 ): ClientBalanceAuditResult {
   const coaAccounts = getCoaAccounts(client);
-  const availableYears = getAvailableHistoryYears(client, new Date().getFullYear());
+  const currentCalendarYear = new Date().getFullYear();
+  const availableYears = getAvailableHistoryYears(client, currentCalendarYear);
   if (!availableYears.includes(selectedYear)) {
     availableYears.push(selectedYear);
     availableYears.sort((a, b) => a - b);
@@ -313,24 +327,39 @@ export function auditClientMonthsAndYears(
   );
 
   // Pre-bucket row-level issues by YYYY-MM
+  const overrideKey = overridePeriodRecords
+    ? `${overridePeriodRecords.year}-${String(overridePeriodRecords.month).padStart(2, '0')}`
+    : null;
   const rowIssuesByPeriod = new Map<string, number>();
   for (const p of client.purchases || []) {
     const ym = extractYearMonth(p.date);
     if (!ym) continue;
+    const k = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
+    if (k === overrideKey) continue;
     const errs = auditPurchaseHistoryRow(p, coaAccounts);
     if (errs.length > 0) {
-      const k = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
       rowIssuesByPeriod.set(k, (rowIssuesByPeriod.get(k) || 0) + 1);
     }
   }
   for (const s of client.sales || []) {
     const ym = extractYearMonth(s.date);
     if (!ym) continue;
+    const k = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
+    if (k === overrideKey) continue;
     const errs = auditSaleHistoryRow(s, coaAccounts);
     if (errs.length > 0) {
-      const k = `${ym.year}-${String(ym.month).padStart(2, '0')}`;
       rowIssuesByPeriod.set(k, (rowIssuesByPeriod.get(k) || 0) + 1);
     }
+  }
+  if (overridePeriodRecords && overrideKey) {
+    let overrideIssues = 0;
+    for (const p of overridePeriodRecords.purchases) {
+      if (auditPurchaseHistoryRow(p, coaAccounts).length > 0) overrideIssues += 1;
+    }
+    for (const s of overridePeriodRecords.sales) {
+      if (auditSaleHistoryRow(s, coaAccounts).length > 0) overrideIssues += 1;
+    }
+    if (overrideIssues > 0) rowIssuesByPeriod.set(overrideKey, overrideIssues);
   }
 
   // Initialize month buckets for every available year
@@ -409,6 +438,7 @@ export function auditClientMonthsAndYears(
   }
 
   // Finalize month rounding & status
+  let earliestYearWithActivity: number | null = null;
   for (const bucket of monthMap.values()) {
     bucket.coaDebit = round2(bucket.coaDebit);
     bucket.coaCredit = round2(bucket.coaCredit);
@@ -424,14 +454,21 @@ export function auditClientMonthsAndYears(
 
     if (bucket.entryCount === 0 && bucket.rowIssueCount === 0) {
       bucket.status = 'empty';
-    } else if (Math.abs(bucket.coaDiff) >= 0.01) {
-      bucket.status = 'unbalanced';
-    } else if (bucket.suspenseEntries.length > 0 || bucket.rowIssueCount > 0) {
-      bucket.status = 'suspense';
     } else {
-      bucket.status = 'balanced';
+      if (earliestYearWithActivity === null || bucket.year < earliestYearWithActivity) {
+        earliestYearWithActivity = bucket.year;
+      }
+      if (Math.abs(bucket.coaDiff) >= 0.01) {
+        bucket.status = 'unbalanced';
+      } else if (bucket.suspenseEntries.length > 0 || bucket.rowIssueCount > 0) {
+        bucket.status = 'suspense';
+      } else {
+        bucket.status = 'balanced';
+      }
     }
   }
+
+  const openingAppliesFromYear = earliestYearWithActivity ?? currentCalendarYear;
 
   // Aggregate per-year summaries
   const yearsByNumber: Record<number, YearBalanceSummary> = {};
@@ -462,10 +499,13 @@ export function auditClientMonthsAndYears(
     const rDr = round2(coaDebit);
     const rCr = round2(coaCredit);
     const rDiff = round2(rDr - rCr);
-    const endingNet = round2(openingSignedNet + rDiff);
+    const yearOpeningNet = y >= openingAppliesFromYear ? openingSignedNet : 0;
+    const endingNet = round2(yearOpeningNet + rDiff);
 
     let status: PeriodBalanceStatus = 'empty';
-    if (entryCount === 0 && rowIssueCount === 0 && Math.abs(openingSignedNet) < 0.01) {
+    if (entryCount === 0 && rowIssueCount === 0 && (y < openingAppliesFromYear || (y !== currentCalendarYear && Math.abs(yearOpeningNet) < 0.01) || (earliestYearWithActivity !== null && y !== earliestYearWithActivity && entryCount === 0))) {
+      status = 'empty';
+    } else if (entryCount === 0 && rowIssueCount === 0 && Math.abs(yearOpeningNet) < 0.01) {
       status = 'empty';
     } else if (Math.abs(rDiff) >= 0.01 || Math.abs(endingNet) >= 0.01) {
       status = 'unbalanced';
@@ -481,7 +521,7 @@ export function auditClientMonthsAndYears(
       coaDebit: rDr,
       coaCredit: rCr,
       coaDiff: rDiff,
-      openingSignedNet,
+      openingSignedNet: yearOpeningNet,
       endingTrialBalanceNet: endingNet,
       suspenseDebit: round2(suspenseDebit),
       suspenseCredit: round2(suspenseCredit),
