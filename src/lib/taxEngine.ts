@@ -828,7 +828,7 @@ export function resolveBusinessWorkflow(
     rawClass.toLowerCase().includes('partnership') ||
     rawClass.toLowerCase().includes('opc') ||
     (entity?.taxpayerSubClassification !== undefined &&
-      ['corporation_regular', 'corporation_msme', 'opc', 'partnership', 'gpp', 'cooperative'].includes(
+      ['corporation_regular', 'corporation_msme', 'domestic_corp', 'msme_corp', 'opc', 'partnership', 'gpp', 'cooperative'].includes(
         entity.taxpayerSubClassification,
       )) ||
     (entity?.incomeTaxRegime !== undefined && entity.incomeTaxRegime.startsWith('corp_'));
@@ -868,14 +868,17 @@ export function resolveBusinessWorkflow(
     } else {
       incomeTaxRegime = 'graduated_itemized';
     }
-    // 8% flat option is only allowed for Non-VAT taxpayers
-    if (incomeTaxRegime === '8_percent_flat' && vatRegistrationType === 'vat') {
+    // 8% flat option is only allowed for Non-VAT / Exempt taxpayers (not VAT or Zero-Rated)
+    if (incomeTaxRegime === '8_percent_flat' && (vatRegistrationType === 'vat' || vatRegistrationType === 'zero-rated')) {
       incomeTaxRegime =
         entity?.deductionMethod === 'osd_40' ? 'graduated_osd' : 'graduated_itemized';
     }
   } else {
-    if (subClassification === 'gpp' || subClassification === 'cooperative') {
+    if (subClassification === 'gpp') {
       incomeTaxRegime = 'corp_gpp_exempt';
+    } else if (subClassification === 'cooperative') {
+      incomeTaxRegime =
+        entity?.incomeTaxRegime === 'corp_special_5' ? 'corp_special_5' : 'corp_gpp_exempt';
     } else if (
       entity?.incomeTaxRegime &&
       [

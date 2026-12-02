@@ -138,10 +138,10 @@ export const PRIMARY_CATEGORY_TILES: CategoryTileDef[] = [
   {
     id: 'msme_corp',
     title: 'MSME Corporation (20%)',
-    badge: 'Non-Individual · CREATE Law',
+    badge: 'SEC · CREATE Law (20%)',
     subtitle: 'Domestic Corp (Net ≤ ₱5M & Assets ≤ ₱100M)',
     description:
-      'For small and medium domestic corporations qualifying for the lower 20% Corporate Income Tax rate under the CREATE Act.',
+      'For SEC-registered small and medium domestic corporations qualifying for the 20% Corporate Income Tax rate under CREATE, with AFS & GIS readiness.',
     icon: Building2,
     accentColor: 'emerald',
     userRole: 'owner',
@@ -151,15 +151,15 @@ export const PRIMARY_CATEGORY_TILES: CategoryTileDef[] = [
     defaultRegime: 'corp_20_msme',
     defaultIndustry: 'retail',
     defaultTier: 'small',
-    formsPreview: '1702Q · 1702-RT (20% MSME) · 2550Q + RELIEF',
+    formsPreview: '1702Q · 1702-RT (20%) · 2550Q · SEC AFS/GIS',
   },
   {
     id: 'domestic_corp',
     title: 'Regular Corporation (25%)',
-    badge: 'Non-Individual · Regular RCIT',
+    badge: 'SEC · Regular RCIT (25%)',
     subtitle: 'Medium & Large Domestic Corporation',
     description:
-      'For regular domestic corporations subject to 25% RCIT (with automatic MCIT comparison after Year 4), VAT/RELIEF, and EWT.',
+      'For SEC-registered domestic corporations subject to 25% RCIT (with automatic MCIT comparison after Year 4), VAT/RELIEF, EWT, and SEC eFAST AFS/GIS.',
     icon: Landmark,
     accentColor: 'violet',
     userRole: 'owner',
@@ -169,15 +169,15 @@ export const PRIMARY_CATEGORY_TILES: CategoryTileDef[] = [
     defaultRegime: 'corp_25_regular',
     defaultIndustry: 'manufacturing',
     defaultTier: 'medium',
-    formsPreview: '1702Q · 1702-RT (25% / MCIT) · 2550Q + RELIEF',
+    formsPreview: '1702Q · 1702-RT (25% / MCIT) · SEC AFS/GIS',
   },
   {
     id: 'opc',
     title: 'One Person Corporation (OPC)',
-    badge: 'Non-Individual · Single Stockholder',
-    subtitle: 'SEC-Registered OPC',
+    badge: 'SEC · Single Stockholder',
+    subtitle: 'SEC-Registered OPC (RA 11232)',
     description:
-      'For single-stockholder corporations enjoying limited liability with corporate tax workflows (20% MSME or 25% RCIT).',
+      'For single-stockholder corporations under the Revised Corporation Code with corporate tax workflows (20% MSME or 25% RCIT) and annual SEC AFS/GIS.',
     icon: ShieldCheck,
     accentColor: 'teal',
     userRole: 'owner',
@@ -187,15 +187,15 @@ export const PRIMARY_CATEGORY_TILES: CategoryTileDef[] = [
     defaultRegime: 'corp_20_msme',
     defaultIndustry: 'general-services',
     defaultTier: 'small',
-    formsPreview: '1702Q · 1702-RT · 2550Q / 2551Q',
+    formsPreview: '1702Q · 1702-RT · 2550Q · SEC OPC AFS/GIS',
   },
   {
     id: 'gpp',
     title: 'General Professional Partnership',
-    badge: 'Non-Individual · Tax-Exempt Entity',
+    badge: 'SEC · Tax-Exempt GPP',
     subtitle: 'Law, Accounting, Engineering & Medical Firms',
     description:
-      'For GPPs exempt from corporate income tax (Form 1702-EX) where net income is distributed to partners for individual taxation.',
+      'For SEC-recorded GPPs exempt from corporate income tax (Form 1702-EX) where net income is distributed to partners for individual taxation.',
     icon: Scale,
     accentColor: 'amber',
     userRole: 'owner',
@@ -205,25 +205,61 @@ export const PRIMARY_CATEGORY_TILES: CategoryTileDef[] = [
     defaultRegime: 'corp_gpp_exempt',
     defaultIndustry: 'general-services',
     defaultTier: 'small',
-    formsPreview: '1702-EX (0% Entity Tax) · 2550Q · 1601-EQ',
+    formsPreview: '1702-EX (0% Entity Tax) · 2550Q · SEC AFS',
+  },
+  {
+    id: 'partnership',
+    title: 'Business Partnership',
+    badge: 'SEC · Taxable Partnership',
+    subtitle: 'SEC-Registered Commercial Partnership',
+    description:
+      'For taxable general or limited partnerships (non-GPP) taxed as corporations under NIRC Sec. 22(B) (20% MSME or 25% RCIT) with SEC AFS & GIS.',
+    icon: Users,
+    accentColor: 'orange',
+    userRole: 'owner',
+    classification: 'Non-Individual',
+    subClassification: 'partnership',
+    defaultVat: 'vat',
+    defaultRegime: 'corp_20_msme',
+    defaultIndustry: 'general-services',
+    defaultTier: 'small',
+    formsPreview: '1702Q · 1702-RT (20%/25%) · SEC AFS/GIS',
   },
   {
     id: 'cooperative',
-    title: 'Partnership / Cooperative / Ecozone',
-    badge: 'Non-Individual · Special / Exempt / Mixed',
-    subtitle: 'CDA Cooperative, PEZA (5% GIE), or Joint Venture',
+    title: 'CDA Cooperative',
+    badge: 'CDA · Exempt / Mixed',
+    subtitle: 'CDA-Registered Cooperative (RA 9520)',
     description:
-      'For cooperatives, PEZA/Ecozone enterprises under 5% Special Gross Income Earned (1702-MX), or taxable business partnerships.',
-    icon: Factory,
-    accentColor: 'rose',
+      'For CDA-registered cooperatives with BIR Certificate of Tax Exemption (Form 1702-EX) or mixed member/non-member transactions (Form 1702-MX).',
+    icon: ShieldCheck,
+    accentColor: 'lime',
     userRole: 'owner',
     classification: 'Non-Individual',
     subClassification: 'cooperative',
     defaultVat: 'exempt',
+    defaultRegime: 'corp_gpp_exempt',
+    defaultIndustry: 'retail',
+    defaultTier: 'small',
+    formsPreview: '1702-EX / 1702-MX · VAT-Exempt / CDA',
+  },
+  {
+    id: 'ecozone',
+    title: 'PEZA / Ecozone Enterprise',
+    badge: 'SEC · Special 5% GIE / SCIT',
+    subtitle: 'PEZA, BOI, or Freeport RBE (CREATE / CREATE MORE)',
+    description:
+      'For SEC-registered Registered Business Enterprises under 5% Special Gross Income Earned / SCIT (1702-MX) and VAT Zero-Rated export workflows.',
+    icon: Factory,
+    accentColor: 'rose',
+    userRole: 'owner',
+    classification: 'Non-Individual',
+    subClassification: 'corporation_regular',
+    defaultVat: 'zero-rated',
     defaultRegime: 'corp_special_5',
     defaultIndustry: 'manufacturing',
     defaultTier: 'medium',
-    formsPreview: '1702-MX (5% GIE) / 1702-EX · Zero-Rated / Exempt',
+    formsPreview: '1702-MX (5% GIE) · 2550Q Zero-Rated · SEC AFS',
   },
   {
     id: 'accountant_firm',
@@ -260,7 +296,11 @@ const INDUSTRY_TILES: Array<{ value: ClientIndustry; label: string; desc: string
 ];
 
 const INDIVIDUAL_REGIME_TILES: Array<{ value: IncomeTaxRegime; label: string; desc: string }> = [
-  { value: '8_percent_flat', label: '8% Flat Income Tax', desc: '8% on Gross > ₱250k · No 2551Q Percentage Tax' },
+  {
+    value: '8_percent_flat',
+    label: '8% Flat Income Tax',
+    desc: '8% on Gross > ₱250k (or full business gross if Mixed-Income) · No 2551Q',
+  },
   { value: 'graduated_itemized', label: 'Graduated (0%–35%) + Itemized', desc: 'TRAIN Tax Table with Itemized Expenses' },
   { value: 'graduated_osd', label: 'Graduated (0%–35%) + 40% OSD', desc: '40% Optional Standard Deduction on Gross' },
 ];
@@ -352,16 +392,34 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
     setFirmEntityKind(nextKind);
     if (nextKind === 'gpp') setRegime('corp_gpp_exempt');
     else if (nextKind === 'corp') setRegime('corp_20_msme');
-    else setRegime(vatType === 'vat' ? 'graduated_osd' : '8_percent_flat');
+    else setRegime(vatType === 'vat' || vatType === 'zero-rated' || sizeTier !== 'micro' ? 'graduated_osd' : '8_percent_flat');
   };
 
   const handleVatChange = (nextVat: VatRegistrationType) => {
     setVatType(nextVat);
-    // VAT-registered individuals cannot elect 8% Flat Income Tax under TRAIN Law
-    if (nextVat === 'vat' && regime === '8_percent_flat') {
+    // VAT-registered and Zero-Rated individuals cannot elect 8% Flat Income Tax under TRAIN Law
+    if ((nextVat === 'vat' || nextVat === 'zero-rated') && regime === '8_percent_flat') {
       setRegime('graduated_itemized');
     }
   };
+
+  const handleSizeTierChange = (nextTier: TaxpayerSizeTier) => {
+    setSizeTier(nextTier);
+    // 8% Flat Income Tax is only available to Micro taxpayers (< ₱3M gross sales/receipts)
+    if (nextTier !== 'micro' && regime === '8_percent_flat') {
+      setRegime('graduated_itemized');
+    }
+  };
+
+  const isSecRegisteredEntity =
+    effectiveClassification === 'Non-Individual' && effectiveSubClassification !== 'cooperative';
+
+  const pfrsFrameworkLabel =
+    sizeTier === 'large'
+      ? 'Full PFRS'
+      : sizeTier === 'medium'
+        ? 'PFRS for SMEs'
+        : 'PFRS for Small Entities';
 
   const currentSelection: PreselectedOnboardingCategory = useMemo(
     () => ({
@@ -437,11 +495,11 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
                   CAPOTBOOKS
                 </span>
                 <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-cyan-50 text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-800">
-                  BIR &amp; EOPT Ready
+                  BIR · SEC · EOPT Ready
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block">
-                Philippine Accounting, Books of Accounts &amp; Multi-Workflow Tax Compliance
+                Philippine Accounting, Books of Accounts, BIR Tax &amp; SEC Compliance
               </p>
             </div>
           </div>
@@ -749,7 +807,23 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
               </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {availableRegimes.map((r) => {
-                  const disabled = vatType === 'vat' && r.value === '8_percent_flat';
+                  const is8PctIneligible =
+                    r.value === '8_percent_flat' &&
+                    (vatType === 'vat' || vatType === 'zero-rated' || sizeTier !== 'micro');
+                  const isGppLocked =
+                    effectiveSubClassification === 'gpp' && r.value !== 'corp_gpp_exempt';
+                  const isCoopLocked =
+                    effectiveSubClassification === 'cooperative' &&
+                    r.value !== 'corp_gpp_exempt' &&
+                    r.value !== 'corp_special_5';
+                  const disabled = is8PctIneligible || isGppLocked || isCoopLocked;
+                  const disabledReason = is8PctIneligible
+                    ? 'Requires Non-VAT / Exempt & Micro tier (< ₱3M gross)'
+                    : isGppLocked
+                      ? 'GPPs file Form 1702-EX (0% Entity Tax)'
+                      : isCoopLocked
+                        ? 'Cooperatives file Form 1702-EX (Exempt) or 1702-MX (Mixed)'
+                        : r.desc;
                   const active = regime === r.value;
                   return (
                     <button
@@ -770,7 +844,7 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
                         {active && <CheckCircle2 className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />}
                       </div>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        {disabled ? 'Unavailable for VAT-registered taxpayers' : r.desc}
+                        {disabledReason}
                       </p>
                     </button>
                   );
@@ -791,7 +865,7 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
                     <button
                       key={t.value}
                       type="button"
-                      onClick={() => setSizeTier(t.value)}
+                      onClick={() => handleSizeTierChange(t.value)}
                       className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                         active
                           ? 'border-cyan-600 bg-cyan-50/60 dark:bg-cyan-950/40 dark:border-cyan-400 ring-1 ring-cyan-500/30'
@@ -816,7 +890,7 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
                 >
                   <div className="text-[10px] font-bold uppercase text-slate-400">Counterparty</div>
                   <div className="font-extrabold text-slate-800 dark:text-slate-100 mt-0.5">
-                    {counterpartyCategory === 'government' ? 'Gov’t (5% FV + EWT)' : 'Private Commercial'}
+                    {counterpartyCategory === 'government' ? 'Gov’t (5% Creditable VAT + EWT)' : 'Private Commercial'}
                   </div>
                 </button>
 
@@ -828,10 +902,10 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
                       onChange={(e) => setPercentageTaxRate(parseFloat(e.target.value))}
                       className="w-full bg-transparent font-extrabold text-slate-800 dark:text-slate-100 mt-0.5 focus:outline-none"
                     >
-                      <option value="0.03">3% Regular (PT010)</option>
-                      <option value="0.01">1% Cooperative / Create</option>
-                      <option value="0.02">2% Financial / Other</option>
-                      <option value="0.05">5% Gross Receipts Tax</option>
+                      <option value="0.03">3% Regular (Sec. 116 / PT010)</option>
+                      <option value="0.02">2% Common Carrier / Special</option>
+                      <option value="0.05">5% Franchise / Gross Receipts</option>
+                      <option value="0.01">1% Special / Reduced Rate</option>
                     </select>
                   </div>
                 )}
@@ -872,16 +946,30 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
                     resolvedWorkflow.annualItrForm,
                     resolvedWorkflow.businessTaxForm,
                     resolvedWorkflow.isReliefApplicable ? 'RELIEF (SLSP)' : null,
-                    '1601-EQ / 0619-E',
-                    hasEmployees ? '1601-C / 1604-C' : null,
+                    counterpartyCategory === 'government' ? '1600-VT' : null,
+                    '1601-EQ / 0619-E / 1604-E / 2307',
+                    hasEmployees ? '1601-C / 1604-C / 2316' : null,
                   ]
                     .filter(Boolean)
                     .join(' · ')}
                 </span>
               </div>
+              {isSecRegisteredEntity && (
+                <div className="text-xs font-semibold text-emerald-300">
+                  SEC Compliance (RA 11232 / SRC Rule 68):{' '}
+                  <span className="text-white font-bold">
+                    {effectiveSubClassification === 'opc'
+                      ? 'Annual SEC OPC AFS & GIS (eFAST)'
+                      : effectiveSubClassification === 'gpp'
+                        ? 'Annual SEC AFS (eFAST)'
+                        : 'Annual SEC AFS & GIS (eFAST)'}
+                  </span>{' '}
+                  · Framework: <span className="text-white font-bold">{pfrsFrameworkLabel}</span>
+                </div>
+              )}
               <p className="text-xs text-slate-300">
                 Chart of Accounts Cost Structure: <strong>{resolvedWorkflow.costSectionLabel}</strong> · Primary Role:{' '}
-                <strong>{activeTile.userRole === 'accountant' ? 'Accountant / Bookkeeper' : 'Business Owner'}</strong>
+                <strong>{effectiveUserRole === 'accountant' ? 'Accountant / Bookkeeper' : 'Business Owner'}</strong>
               </p>
             </div>
 
@@ -905,6 +993,42 @@ export function LandingPage({ onNavigateAuth }: LandingPageProps) {
           </div>
         </section>
       </main>
+
+      {/* BIR, SEC & Data Privacy Compliance Footer */}
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-900/80 py-6 px-4 sm:px-6 lg:px-8">
+        <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-4 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+          <div>
+            <div className="font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+              BIR Books, EOPT &amp; eBIRForms Notice
+            </div>
+            <p>
+              CAPOTBOOKS generates BIR-aligned Books of Accounts, EOPT Invoice workflows (RA 11976 / RR 7-2024), and
+              eBIRForms / RELIEF / Alphalist exports. Taxpayers remain responsible for RDO Books of Accounts or CAS
+              Acknowledgement Certificate (RMO 9-2021), ATP/EIS registration, and official return filing.
+            </p>
+          </div>
+          <div>
+            <div className="font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+              SEC Statutory &amp; PFRS Notice
+            </div>
+            <p>
+              Financial statement templates follow SRC Rule 68 PFRS tiering (Full PFRS, PFRS for SMEs, PFRS for Small
+              Entities). Statutory SEC eFAST filings (AFS &amp; GIS under RA 11232) and tax returns require review and
+              sign-off by an authorized corporate officer and/or independent CPA where required by law.
+            </p>
+          </div>
+          <div>
+            <div className="font-extrabold text-slate-700 dark:text-slate-200 mb-1">
+              Data Privacy Act (RA 10173)
+            </div>
+            <p>
+              Taxpayer Identification Numbers (TIN), Certificate of Registration (BIR Form 2303), SEC records, and
+              accounting ledgers are processed strictly for bookkeeping and compliance workflows in accordance with the
+              Philippine Data Privacy Act of 2012.
+            </p>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }
