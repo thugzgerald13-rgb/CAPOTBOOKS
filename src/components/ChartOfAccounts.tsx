@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { BookOpen, Plus, Minus, Trash2, RefreshCcw, Edit2, ClipboardList, Check, X, Columns, Lock, ArrowUp, ArrowDown, Upload, MoreVertical, Printer, AlertTriangle, ShieldCheck, Search } from 'lucide-react';
+import { BookOpen, Plus, Minus, Trash2, RefreshCcw, Edit2, ClipboardList, Check, X, Columns, Lock, ArrowUp, ArrowDown, Upload, MoreVertical, Printer, AlertTriangle, ShieldCheck, Search, Download, Eye, EyeOff, ChevronsUpDown, ChevronsDownUp } from 'lucide-react';
 import { flattenCoaHierarchy } from '../lib/coaImport';
 import { PageHeader } from './ui/PageHeader';
 import { Combobox } from './ui/Combobox';
@@ -1240,6 +1240,22 @@ export function ChartOfAccounts() {
   const [savingUpload, setSavingUpload] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [reviewSearch, setReviewSearch] = useState('');
+  const [reviewTypeFilter, setReviewTypeFilter] = useState('All');
+  const [coaSearch, setCoaSearch] = useState('');
+  const [showHiddenAccounts, setShowHiddenAccounts] = useState(false);
+
+  useEffect(() => {
+    if (!showUploadChoice) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !savingUpload) {
+        setShowUploadChoice(false);
+        setReviewSearch('');
+        setReviewTypeFilter('All');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showUploadChoice, savingUpload]);
   const [templateClassification, setTemplateClassification] = useState<'Individual' | 'Non-Individual'>(isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual');
   const [templateBusinessType, setTemplateBusinessType] = useState<keyof typeof COA_TEMPLATE_GROUPS>(() => {
     const industry = String(currentClient?.industry || '').toLowerCase();
@@ -1475,15 +1491,21 @@ export function ChartOfAccounts() {
 
   if (!currentClient || !currentClientId) return null;
 
-  const filteredAccounts = typeFilter === 'All'
-    ? accounts
-    : accounts.filter(a => a.type.toLowerCase() === typeFilter.toLowerCase());
+  const hiddenAccountCount = accounts.filter(a => a.hidden).length;
+  const searchTerm = coaSearch.trim().toLowerCase();
+  const filteredAccounts = accounts.filter(a => {
+    if (!showHiddenAccounts && a.hidden) return false;
+    if (typeFilter !== 'All' && a.type.toLowerCase() !== typeFilter.toLowerCase()) return false;
+    if (searchTerm && !`${a.id} ${a.name} ${a.type}`.toLowerCase().includes(searchTerm)) return false;
+    return true;
+  });
 
   // Derive indentation and ancestor visibility from actual parent links.
   const accountById = new Map<string, CoaAccount>();
   accounts.forEach(account => accountById.set(account.id, account));
   const allDisplayRows = hierarchyMode ? flattenCoaHierarchy(filteredAccounts) : filteredAccounts;
   const isHiddenByCollapsedAncestor = (account: CoaAccount): boolean => {
+    if (searchTerm) return false; // Always expand matches while searching
     let parentId = account.parentId;
     const visited = new Set<string>([account.id]);
     while (parentId) {
@@ -1502,6 +1524,12 @@ export function ChartOfAccounts() {
       else next.add(accountId);
       return next;
     });
+  };
+  const allCollapsibleIds = Array.from(childrenByParent.keys());
+  const allParentsCollapsed = allCollapsibleIds.length > 0 && collapsedAccountIds.size >= allCollapsibleIds.length;
+  const toggleCollapseAll = () => {
+    if (allParentsCollapsed) setCollapsedAccountIds(new Set());
+    else setCollapsedAccountIds(new Set(allCollapsibleIds));
   };
 
   const getAccountDepth = (account: CoaAccount): number => {
@@ -2748,262 +2776,317 @@ export function ChartOfAccounts() {
         )}
 
         {showUploadChoice && pendingUploadAnalysis && (
-          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-            <div className="bg-white dark:bg-slate-800 p-6 rounded-2xl w-full max-w-7xl shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[90vh] overflow-y-auto">
-              <div className="flex justify-between items-start gap-4 mb-4">
-                <div>
-                  <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">Review Uploaded Chart of Accounts</h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{pendingUploadFileName || 'Uploaded file'}</p>
+          <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-3 sm:p-4">
+            <div className="bg-white dark:bg-slate-800 rounded-2xl w-full max-w-7xl shadow-2xl border border-slate-200 dark:border-slate-700 max-h-[92vh] flex flex-col overflow-hidden">
+              {/* Sticky Modal Header */}
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-700 flex justify-between items-center gap-4 shrink-0 bg-white dark:bg-slate-800">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base sm:text-lg font-bold text-slate-800 dark:text-slate-100">Review Uploaded Chart of Accounts</h3>
+                    <span className="inline-flex items-center rounded-full bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700 dark:text-indigo-300">
+                      {pendingReviewAccounts.length} postable row{pendingReviewAccounts.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">{pendingUploadFileName || 'Uploaded file'} · Press Esc to close</p>
                 </div>
                 <button
-                  onClick={clearPendingUploadReview}
-                  className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-400"
+                  type="button"
+                  disabled={savingUpload}
+                  onClick={() => { clearPendingUploadReview(); setReviewSearch(''); setReviewTypeFilter('All'); }}
+                  className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg text-slate-400 disabled:opacity-40"
                   aria-label="Close upload review"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5 mb-4">
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 bg-slate-50 dark:bg-slate-900/50"><div className="text-[10px] uppercase font-bold text-slate-400">Accounts found</div><div className="text-lg font-bold text-slate-800 dark:text-slate-100">{pendingUploadAnalysis.accounts.length}</div></div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 bg-slate-50 dark:bg-slate-900/50"><div className="text-[10px] uppercase font-bold text-slate-400">Types inferred</div><div className="text-lg font-bold text-amber-600">{pendingUploadAnalysis.inferredTypes}</div></div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 bg-slate-50 dark:bg-slate-900/50"><div className="text-[10px] uppercase font-bold text-slate-400">Codes generated</div><div className="text-lg font-bold text-indigo-600">{pendingUploadAnalysis.generatedCodes}</div></div>
-                <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 bg-slate-50 dark:bg-slate-900/50"><div className="text-[10px] uppercase font-bold text-slate-400">Opening balances</div><div className="text-lg font-bold text-emerald-600">{pendingUploadAnalysis.detectedOpeningBalances}</div></div>
-              </div>
-
-              <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 dark:border-blue-900/50 dark:bg-blue-950/20 p-3 text-xs text-blue-800 dark:text-blue-200">
-                <div className="font-bold mb-1">Smart import</div>
-                <div>{pendingUploadAnalysis.detectedColumns.join(' • ')}</div>
-                <div className="mt-1">The default hierarchy is fixed for this taxpayer classification and business type. Only postable/detail accounts from the uploaded file are added; each is assigned to the deepest matching default category, which you can change below. Uploaded headings and group rows do not replace the fixed format. PPE asset accounts automatically get an <b>Accumulated Depreciation</b> contra-account (except Land, which is nondepreciable), and their opening balances — together with the contra opening balance — automatically populate the asset lapsing schedule.</div>
-              </div>
-
-              <div className="mb-4 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50 dark:bg-indigo-950/20 p-3">
-                <div className="text-xs font-bold text-indigo-900 dark:text-indigo-200 mb-2">Fixed COA format templates</div>
-                <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.5fr_auto] gap-2 items-end">
-                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Taxpayer classification<select value={templateClassification} onChange={e => setTemplateClassification(e.target.value as 'Individual' | 'Non-Individual')} className="mt-1 w-full form-input text-xs py-2"><option value="Individual">Individual</option><option value="Non-Individual">Non-Individual</option></select></label>
-                  <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">Business type<select value={templateBusinessType} onChange={e => setTemplateBusinessType(e.target.value as keyof typeof COA_TEMPLATE_GROUPS)} className="mt-1 w-full form-input text-xs py-2">{Object.keys(COA_TEMPLATE_GROUPS).map(type => <option key={type} value={type}>{type}</option>)}</select></label>
-                  <button type="button" onClick={() => downloadFixedCoaTemplate(templateClassification, templateBusinessType)} className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 text-xs font-bold"><Upload className="w-3.5 h-3.5" /> Download format</button>
-                </div>
-                <p className="text-[10px] text-indigo-800 dark:text-indigo-300 mt-2">Use the template to map accounts to their hierarchy. Upload only posting/detail accounts; mark Postable as YES. Hierarchy rows are guidance and will not be imported when marked NO.</p>
-              </div>
-
-              {reviewOpeningEquilibrium.count > 0 && (
-                <div
-                  className={`mb-4 rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
-                    reviewOpeningEquilibrium.balanced
-                      ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-200'
-                      : 'border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 font-semibold">
-                    {reviewOpeningEquilibrium.balanced ? (
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                    )}
-                    <span>
-                      {reviewOpeningEquilibrium.balanced
-                        ? `Uploaded Opening Balances Balanced (${reviewOpeningEquilibrium.count} real accounts)`
-                        : `Uploaded Opening Balances Differ by ₱${Math.abs(reviewOpeningEquilibrium.diff).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — check Debit/Credit sides or balances below`}
-                    </span>
+              {/* Scrollable Modal Body */}
+              <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+                {/* Compact 4-Metric Summary Strip */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 bg-slate-50 dark:bg-slate-900/50 flex items-baseline justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-400">Accounts</span>
+                    <span className="text-base font-bold font-mono tabular-nums text-slate-800 dark:text-slate-100">{pendingReviewAccounts.length}</span>
                   </div>
-                  <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
-                    <span>Dr: <b>₱{reviewOpeningEquilibrium.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>
-                    <span>Cr: <b>₱{reviewOpeningEquilibrium.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 bg-slate-50 dark:bg-slate-900/50 flex items-baseline justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-400">Types inferred</span>
+                    <span className="text-base font-bold font-mono tabular-nums text-amber-600">{pendingUploadAnalysis.inferredTypes}</span>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 bg-slate-50 dark:bg-slate-900/50 flex items-baseline justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-400">Codes generated</span>
+                    <span className="text-base font-bold font-mono tabular-nums text-indigo-600">{pendingUploadAnalysis.generatedCodes}</span>
+                  </div>
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-2 bg-slate-50 dark:bg-slate-900/50 flex items-baseline justify-between">
+                    <span className="text-[10px] uppercase font-bold text-slate-400">Opening bals.</span>
+                    <span className="text-base font-bold font-mono tabular-nums text-emerald-600">{pendingUploadAnalysis.detectedOpeningBalances}</span>
                   </div>
                 </div>
-              )}
 
-              {pendingReviewAccounts.length > 0 && (
-                <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden mb-5">
-                  <div className="px-3 py-2 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <div className="text-[10px] uppercase font-bold tracking-wide text-slate-500">Edit before applying ({pendingReviewAccounts.length} rows)</div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Edit titles, types, Dr/Cr normal side (for contra accounts), hierarchy levels, or opening balances, or remove unwanted rows before applying.</div>
+                {/* Opening Balance Equilibrium Check */}
+                {reviewOpeningEquilibrium.count > 0 && (
+                  <div
+                    className={`rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                      reviewOpeningEquilibrium.balanced
+                        ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-200'
+                        : 'border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-semibold">
+                      {reviewOpeningEquilibrium.balanced ? (
+                        <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      )}
+                      <span>
+                        {reviewOpeningEquilibrium.balanced
+                          ? `Uploaded Opening Balances Balanced (${reviewOpeningEquilibrium.count} real accounts)`
+                          : `Uploaded Opening Balances Differ by ₱${Math.abs(reviewOpeningEquilibrium.diff).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — check Dr/Cr sides or balances below`}
+                      </span>
                     </div>
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={reviewSearch}
-                        onChange={e => setReviewSearch(e.target.value)}
-                        placeholder="Filter uploaded rows…"
-                        className="pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-indigo-500 w-48"
-                      />
+                    <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
+                      <span>Dr: <b>₱{reviewOpeningEquilibrium.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>
+                      <span>Cr: <b>₱{reviewOpeningEquilibrium.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>
                     </div>
                   </div>
-                  <div className="overflow-x-auto">
-                    <div className="min-w-[1060px]">
-                      <div className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500">
-                        <div>#</div><div>Code</div><div>Account Title</div><div>Type</div><div className="text-center">Side</div><div>1st Hierarchy</div><div>2nd Hierarchy</div><div>3rd Hierarchy</div><div className="text-right">Opening / Prev. Bal.</div><div className="text-center">Actions</div>
-                      </div>
-                      <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                        {pendingReviewAccounts.map((account, index) => {
-                          const q = reviewSearch.trim().toLowerCase();
-                          if (q && !`${account.id} ${account.name} ${account.type}`.toLowerCase().includes(q)) return null;
-                          const sameTypeIndexes = pendingReviewAccounts
-                            .map((item, itemIndex) => item.type === account.type ? itemIndex : -1)
-                            .filter(itemIndex => itemIndex >= 0);
-                          const positionInType = sameTypeIndexes.indexOf(index);
-                          const canMoveUp = positionInType > 0;
-                          const canMoveDown = positionInType >= 0 && positionInType < sameTypeIndexes.length - 1;
-                          const effectiveSide = account.normalSide || inferNormalSide(account.type, account.name);
-                          const nominal = isNominalAccountType(account.type);
-                          const balVal = nominal ? account.previousYearBalance : account.openingBalance;
-                          return (
-                            <div key={`${account.id}-${index}`} className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs">
-                              <div className="text-[10px] text-slate-400 font-mono">{index + 1}</div>
-                              <div className="font-mono font-bold text-indigo-700 dark:text-indigo-300" title="Automatically assigned under its hierarchy parent">{account.id}</div>
-                              <div>
-                                <input
-                                  type="text"
-                                  value={account.name}
-                                  onChange={e => updatePendingReviewField(account.id, { name: e.target.value })}
-                                  className="w-full form-input text-xs py-1 px-2 bg-white dark:bg-slate-800 font-semibold"
-                                  aria-label={`Account title row ${index + 1}`}
-                                />
-                              </div>
-                              <div>
-                                <select
-                                  value={account.type}
-                                  onChange={e => updatePendingReviewType(account.id, e.target.value)}
-                                  className="w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800"
-                                >
-                                  {ACCOUNT_TYPES.filter(type => type !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital')).map(type => (
-                                    <option key={type} value={type}>{type}</option>
-                                  ))}
-                                </select>
-                              </div>
-                              <div className="text-center">
-                                <button
-                                  type="button"
-                                  onClick={() => updatePendingReviewField(account.id, { normalSide: effectiveSide === 'debit' ? 'credit' : 'debit' })}
-                                  title="Click to toggle Debit / Credit normal side (useful for contra accounts)"
-                                  className={`px-2 py-1 rounded-md text-[10px] font-bold uppercase border transition-colors ${
-                                    effectiveSide === 'debit'
-                                      ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
-                                      : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-                                  }`}
-                                >
-                                  {effectiveSide === 'debit' ? 'Dr' : 'Cr'}
-                                </button>
-                              </div>
-                              {(() => {
-                                const section = reviewCategoryOptions.filter(option => categoryAcceptsType(option.type, account.type));
-                                const first = section.find(option => option.depth === 0);
-                                const selectedIndex = section.findIndex(option => option.id === account.parentId);
-                                const selected = selectedIndex >= 0 ? section[selectedIndex] : undefined;
-                                const secondOptions = section.filter(option => option.depth === 1);
-                                let second = selected && selected.depth === 1 ? selected : undefined;
-                                if (selected && selected.depth >= 2) {
-                                  for (let i = selectedIndex - 1; i >= 0; i--) { if (section[i].depth === 1) { second = section[i]; break; } }
-                                }
-                                const thirdOptions: typeof section = [];
-                                if (second) {
-                                  for (let i = section.indexOf(second) + 1; i < section.length && section[i].depth >= 2; i++) thirdOptions.push(section[i]);
-                                }
-                                const third = selected && selected.depth >= 2 ? selected : undefined;
-                                const selectClass = 'w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800 disabled:opacity-50';
-                                return (
-                                  <>
-                                    <div className="text-[10px] leading-4 font-semibold text-slate-600 dark:text-slate-300" title="Fixed — follows the account type">{first ? displayCoaAccountName(first.title) : '—'}</div>
-                                    <div>
-                                      <select
-                                        value={second?.id || ''}
-                                        disabled={secondOptions.length === 0}
-                                        onChange={e => updatePendingReviewCategory(account.id, e.target.value || first?.id || '')}
-                                        className={selectClass}
-                                        title="Choose the 2nd hierarchy level"
-                                      >
-                                        <option value="">{secondOptions.length === 0 ? '—' : '(none)'}</option>
-                                        {secondOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
-                                      </select>
-                                    </div>
-                                    <div>
-                                      <select
-                                        value={third?.id || ''}
-                                        disabled={thirdOptions.length === 0}
-                                        onChange={e => updatePendingReviewCategory(account.id, e.target.value || second?.id || first?.id || '')}
-                                        className={selectClass}
-                                        title="Choose the 3rd hierarchy level"
-                                      >
-                                        <option value="">{thirdOptions.length === 0 ? '—' : '(none)'}</option>
-                                        {thirdOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
-                                      </select>
-                                    </div>
-                                  </>
-                                );
-                              })()}
-                              <div>
-                                <input
-                                  type="number"
-                                  step="0.01"
-                                  value={balVal !== undefined ? balVal : ''}
-                                  placeholder="0.00"
-                                  onChange={e => {
-                                    const raw = e.target.value.trim();
-                                    const parsed = raw === '' ? undefined : (Number.isFinite(parseFloat(raw)) ? parseFloat(raw) : 0);
-                                    updatePendingReviewField(
-                                      account.id,
-                                      nominal
-                                        ? { previousYearBalance: parsed, openingBalance: undefined }
-                                        : { openingBalance: parsed, previousYearBalance: undefined }
-                                    );
-                                  }}
-                                  className="w-full form-input text-xs py-1 px-2 text-right font-mono tabular-nums bg-white dark:bg-slate-800"
-                                  title={nominal ? 'Previous Year Balance (Nominal)' : 'Opening Balance (Real)'}
-                                />
-                              </div>
-                              <div className="flex items-center justify-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => movePendingReviewAccount(account.id, -1)}
-                                  disabled={!canMoveUp}
-                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
-                                  title={canMoveUp ? 'Move up within account type' : 'Already first in this section'}
-                                >
-                                  <ArrowUp className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => movePendingReviewAccount(account.id, 1)}
-                                  disabled={!canMoveDown}
-                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
-                                  title={canMoveDown ? 'Move down within account type' : 'Already last in this section'}
-                                >
-                                  <ArrowDown className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => removePendingReviewAccount(account.id)}
-                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/30"
-                                  title="Exclude this row from upload"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                )}
+
+                {/* Collapsible Smart Import Notes & Template Downloader (keeps review table above the fold) */}
+                <details className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 px-3.5 py-2 text-xs">
+                  <summary className="cursor-pointer font-semibold text-slate-700 dark:text-slate-200 flex items-center justify-between gap-2">
+                    <span>Smart Import Details &amp; Download Blank COA Template ({pendingUploadAnalysis.detectedColumns.length} detected column{pendingUploadAnalysis.detectedColumns.length === 1 ? '' : 's'})</span>
+                  </summary>
+                  <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-700 space-y-3">
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <div className="font-semibold text-blue-700 dark:text-blue-300 mb-1">{pendingUploadAnalysis.detectedColumns.join(' • ')}</div>
+                      Only postable/detail accounts are added into the default hierarchy for your taxpayer classification and industry. PPE accounts automatically receive an <b>Accumulated Depreciation</b> contra-account (except Land) and populate the Asset Lapsing schedule.
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.5fr_auto] gap-2 items-end">
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Taxpayer classification
+                        <select value={templateClassification} onChange={e => setTemplateClassification(e.target.value as 'Individual' | 'Non-Individual')} className="mt-1 w-full form-input text-xs py-1.5">
+                          <option value="Individual">Individual</option>
+                          <option value="Non-Individual">Non-Individual</option>
+                        </select>
+                      </label>
+                      <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                        Business type
+                        <select value={templateBusinessType} onChange={e => setTemplateBusinessType(e.target.value as keyof typeof COA_TEMPLATE_GROUPS)} className="mt-1 w-full form-input text-xs py-1.5">
+                          {Object.keys(COA_TEMPLATE_GROUPS).map(type => <option key={type} value={type}>{type}</option>)}
+                        </select>
+                      </label>
+                      <button type="button" onClick={() => downloadFixedCoaTemplate(templateClassification, templateBusinessType)} className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-2 text-xs font-bold">
+                        <Download className="w-3.5 h-3.5" /> Download template
+                      </button>
                     </div>
                   </div>
-                </div>
-              )}
-
-              {pendingUploadAnalysis.warnings.length > 0 && (
-                <details className="mb-5 rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/20 p-3">
-                  <summary className="cursor-pointer text-xs font-bold text-amber-800 dark:text-amber-200">Show detection notes ({pendingUploadAnalysis.warnings.length})</summary>
-                  <div className="mt-2 space-y-1 text-[11px] text-amber-700 dark:text-amber-300">{pendingUploadAnalysis.warnings.map((warning, idx) => <div key={idx}>• {warning}</div>)}</div>
                 </details>
-              )}
 
-              <div className="flex flex-col sm:flex-row gap-2.5">
+                {/* Editable Review Table */}
+                {pendingReviewAccounts.length > 0 && (
+                  <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                    <div className="px-3 py-2.5 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(['All', ...Array.from(new Set(pendingReviewAccounts.map(a => a.type)))]).map(t => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setReviewTypeFilter(t)}
+                            className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors ${
+                              reviewTypeFilter === t
+                                ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={reviewSearch}
+                          onChange={e => setReviewSearch(e.target.value)}
+                          placeholder="Search code or title…"
+                          className="pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-indigo-500 w-52"
+                        />
+                      </div>
+                    </div>
+                    <div className="overflow-x-auto">
+                      <div className="min-w-[1060px]">
+                        <div className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                          <div>#</div><div>Code</div><div>Account Title</div><div>Type</div><div className="text-center">Side</div><div>1st Hierarchy</div><div>2nd Hierarchy</div><div>3rd Hierarchy</div><div className="text-right">Opening / Prev. Bal.</div><div className="text-center">Actions</div>
+                        </div>
+                        <div className="max-h-[42vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                          {pendingReviewAccounts.map((account, index) => {
+                            if (reviewTypeFilter !== 'All' && account.type !== reviewTypeFilter) return null;
+                            const q = reviewSearch.trim().toLowerCase();
+                            if (q && !`${account.id} ${account.name} ${account.type}`.toLowerCase().includes(q)) return null;
+                            const sameTypeIndexes = pendingReviewAccounts
+                              .map((item, itemIndex) => item.type === account.type ? itemIndex : -1)
+                              .filter(itemIndex => itemIndex >= 0);
+                            const positionInType = sameTypeIndexes.indexOf(index);
+                            const canMoveUp = positionInType > 0;
+                            const canMoveDown = positionInType >= 0 && positionInType < sameTypeIndexes.length - 1;
+                            const effectiveSide = account.normalSide || inferNormalSide(account.type, account.name);
+                            const nominal = isNominalAccountType(account.type);
+                            const balVal = nominal ? account.previousYearBalance : account.openingBalance;
+                            return (
+                              <div key={`${account.id}-${index}`} className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
+                                <div className="text-[10px] text-slate-400 font-mono">{index + 1}</div>
+                                <div className="font-mono font-bold text-indigo-700 dark:text-indigo-300" title="Automatically assigned under its hierarchy parent">{account.id}</div>
+                                <div>
+                                  <input
+                                    type="text"
+                                    value={account.name}
+                                    onChange={e => updatePendingReviewField(account.id, { name: e.target.value })}
+                                    className="w-full form-input text-xs py-1 px-2 bg-white dark:bg-slate-800 font-semibold"
+                                    aria-label={`Account title row ${index + 1}`}
+                                  />
+                                </div>
+                                <div>
+                                  <select
+                                    value={account.type}
+                                    onChange={e => updatePendingReviewType(account.id, e.target.value)}
+                                    className="w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800"
+                                  >
+                                    {ACCOUNT_TYPES.filter(type => type !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital')).map(type => (
+                                      <option key={type} value={type}>{type}</option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => updatePendingReviewField(account.id, { normalSide: effectiveSide === 'debit' ? 'credit' : 'debit' })}
+                                    title="Click to toggle Debit / Credit normal side (useful for contra accounts)"
+                                    className={`px-2 py-1 rounded-md text-[10px] font-bold uppercase border transition-colors ${
+                                      effectiveSide === 'debit'
+                                        ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
+                                        : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                    }`}
+                                  >
+                                    {effectiveSide === 'debit' ? 'Dr' : 'Cr'}
+                                  </button>
+                                </div>
+                                {(() => {
+                                  const section = reviewCategoryOptions.filter(option => categoryAcceptsType(option.type, account.type));
+                                  const first = section.find(option => option.depth === 0);
+                                  const selectedIndex = section.findIndex(option => option.id === account.parentId);
+                                  const selected = selectedIndex >= 0 ? section[selectedIndex] : undefined;
+                                  const secondOptions = section.filter(option => option.depth === 1);
+                                  let second = selected && selected.depth === 1 ? selected : undefined;
+                                  if (selected && selected.depth >= 2) {
+                                    for (let i = selectedIndex - 1; i >= 0; i--) { if (section[i].depth === 1) { second = section[i]; break; } }
+                                  }
+                                  const thirdOptions: typeof section = [];
+                                  if (second) {
+                                    for (let i = section.indexOf(second) + 1; i < section.length && section[i].depth >= 2; i++) thirdOptions.push(section[i]);
+                                  }
+                                  const third = selected && selected.depth >= 2 ? selected : undefined;
+                                  const selectClass = 'w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800 disabled:opacity-50';
+                                  return (
+                                    <>
+                                      <div className="text-[10px] leading-4 font-semibold text-slate-600 dark:text-slate-300" title="Fixed — follows the account type">{first ? displayCoaAccountName(first.title) : '—'}</div>
+                                      <div>
+                                        <select
+                                          value={second?.id || ''}
+                                          disabled={secondOptions.length === 0}
+                                          onChange={e => updatePendingReviewCategory(account.id, e.target.value || first?.id || '')}
+                                          className={selectClass}
+                                          title="Choose the 2nd hierarchy level"
+                                        >
+                                          <option value="">{secondOptions.length === 0 ? '—' : '(none)'}</option>
+                                          {secondOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
+                                        </select>
+                                      </div>
+                                      <div>
+                                        <select
+                                          value={third?.id || ''}
+                                          disabled={thirdOptions.length === 0}
+                                          onChange={e => updatePendingReviewCategory(account.id, e.target.value || second?.id || first?.id || '')}
+                                          className={selectClass}
+                                          title="Choose the 3rd hierarchy level"
+                                        >
+                                          <option value="">{thirdOptions.length === 0 ? '—' : '(none)'}</option>
+                                          {thirdOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
+                                        </select>
+                                      </div>
+                                    </>
+                                  );
+                                })()}
+                                <div>
+                                  <input
+                                    type="number"
+                                    step="0.01"
+                                    value={balVal !== undefined ? balVal : ''}
+                                    placeholder="0.00"
+                                    onChange={e => {
+                                      const raw = e.target.value.trim();
+                                      const parsed = raw === '' ? undefined : (Number.isFinite(parseFloat(raw)) ? parseFloat(raw) : 0);
+                                      updatePendingReviewField(
+                                        account.id,
+                                        nominal
+                                          ? { previousYearBalance: parsed, openingBalance: undefined }
+                                          : { openingBalance: parsed, previousYearBalance: undefined }
+                                      );
+                                    }}
+                                    className="w-full form-input text-xs py-1 px-2 text-right font-mono tabular-nums bg-white dark:bg-slate-800"
+                                    title={nominal ? 'Previous Year Balance (Nominal)' : 'Opening Balance (Real)'}
+                                  />
+                                </div>
+                                <div className="flex items-center justify-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => movePendingReviewAccount(account.id, -1)}
+                                    disabled={!canMoveUp}
+                                    className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
+                                    title={canMoveUp ? 'Move up within account type' : 'Already first in this section'}
+                                  >
+                                    <ArrowUp className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => movePendingReviewAccount(account.id, 1)}
+                                    disabled={!canMoveDown}
+                                    className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
+                                    title={canMoveDown ? 'Move down within account type' : 'Already last in this section'}
+                                  >
+                                    <ArrowDown className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removePendingReviewAccount(account.id)}
+                                    className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/30"
+                                    title="Exclude this row from upload"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {pendingUploadAnalysis.warnings.length > 0 && (
+                  <details className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/20 p-3">
+                    <summary className="cursor-pointer text-xs font-bold text-amber-800 dark:text-amber-200">Show detection notes ({pendingUploadAnalysis.warnings.length})</summary>
+                    <div className="mt-2 space-y-1 text-[11px] text-amber-700 dark:text-amber-300">{pendingUploadAnalysis.warnings.map((warning, idx) => <div key={idx}>• {warning}</div>)}</div>
+                  </details>
+                )}
+              </div>
+
+              {/* Sticky Modal Footer */}
+              <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-700 bg-slate-50/80 dark:bg-slate-900/60 shrink-0 flex flex-col sm:flex-row gap-2.5">
                 <button
                   type="button"
                   disabled={savingUpload || pendingReviewAccounts.length === 0}
                   onClick={() => applyPendingUpload(true)}
-                  className="sm:flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-lg transition-colors"
+                  className="sm:flex-1 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm px-4 py-2.5 rounded-lg transition-colors"
                 >
                   {savingUpload ? 'Saving Chart of Accounts…' : 'Override — Replace Current COA'}
                 </button>
@@ -3011,15 +3094,15 @@ export function ChartOfAccounts() {
                   type="button"
                   disabled={savingUpload || pendingReviewAccounts.length === 0}
                   onClick={() => applyPendingUpload(false)}
-                  className="sm:flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-lg transition-colors"
+                  className="sm:flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs sm:text-sm px-4 py-2.5 rounded-lg transition-colors"
                 >
                   {savingUpload ? 'Saving Chart of Accounts…' : 'Merge — Keep Existing + Add'}
                 </button>
                 <button
                   type="button"
                   disabled={savingUpload}
-                  onClick={() => { clearPendingUploadReview(); setReviewSearch(''); }}
-                  className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-600 dark:text-slate-200 font-bold text-sm px-4 py-2.5 rounded-lg transition-colors"
+                  onClick={() => { clearPendingUploadReview(); setReviewSearch(''); setReviewTypeFilter('All'); }}
+                  className="bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 font-bold text-xs sm:text-sm px-4 py-2.5 rounded-lg transition-colors"
                 >
                   Cancel
                 </button>
@@ -3321,7 +3404,88 @@ export function ChartOfAccounts() {
         )}
 
         <div>
-          <div className="overflow-x-auto">
+          {/* Main COA Filter, Search & Hierarchy Controls */}
+          <div className="no-print mb-3 flex flex-wrap items-center justify-between gap-2.5 px-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTypeFilter('All')}
+                className={cn(
+                  'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors border',
+                  typeFilter === 'All'
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                    : 'bg-surface text-text-secondary border-border hover:bg-surface-subtle'
+                )}
+              >
+                All ({accounts.filter(a => showHiddenAccounts || !a.hidden).length})
+              </button>
+              {availableFilterTypes.map(type => (
+                <button
+                  key={type}
+                  type="button"
+                  onClick={() => setTypeFilter(type)}
+                  className={cn(
+                    'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors border',
+                    typeFilter === type
+                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                      : 'bg-surface text-text-secondary border-border hover:bg-surface-subtle'
+                  )}
+                >
+                  {type}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-text-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={coaSearch}
+                  onChange={e => setCoaSearch(e.target.value)}
+                  placeholder="Search code or title…"
+                  className="pl-8 pr-7 py-1.5 text-xs rounded-lg border border-border bg-surface text-text-primary outline-none focus:ring-1 focus:ring-brand-500 w-52"
+                />
+                {coaSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCoaSearch('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-text-muted hover:text-text-primary"
+                    aria-label="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              {allCollapsibleIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleCollapseAll}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-border bg-surface text-text-secondary hover:bg-surface-subtle text-xs font-semibold transition-colors"
+                  title={allParentsCollapsed ? 'Expand all hierarchy groups' : 'Collapse all hierarchy groups'}
+                >
+                  {allParentsCollapsed ? <ChevronsUpDown className="w-3.5 h-3.5" /> : <ChevronsDownUp className="w-3.5 h-3.5" />}
+                  <span>{allParentsCollapsed ? 'Expand All' : 'Collapse All'}</span>
+                </button>
+              )}
+              {hiddenAccountCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowHiddenAccounts(v => !v)}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors',
+                    showHiddenAccounts
+                      ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200 dark:border-amber-700'
+                      : 'border-border bg-surface text-text-secondary hover:bg-surface-subtle'
+                  )}
+                >
+                  {showHiddenAccounts ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  <span>Hidden ({hiddenAccountCount})</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl border border-border bg-surface">
             <table className="w-full min-w-[860px] text-left border-collapse">
               <thead>
                 <tr className="bg-surface-muted border-b border-border text-[11px] font-bold text-text-secondary uppercase tracking-wider">
@@ -3344,71 +3508,115 @@ export function ChartOfAccounts() {
                   <tr>
                     <td colSpan={visibleCoaColumns.length + 1} className="px-4 py-16 text-center">
                       <ClipboardList className="w-8 h-8 mx-auto text-text-muted mb-2" />
-                      <p className="text-sm font-semibold text-text-secondary">No accounts found</p>
-                      <p className="text-xs text-text-muted mt-1">Add an account to get started.</p>
+                      <p className="text-sm font-semibold text-text-secondary">
+                        {coaSearch ? `No accounts matching "${coaSearch}"` : 'No accounts found'}
+                      </p>
+                      <p className="text-xs text-text-muted mt-1">
+                        {coaSearch ? 'Try a different code, title, or clear the filter.' : 'Add an account to get started.'}
+                      </p>
                     </td>
                   </tr>
                 ) : (
                   displayRows.map((account, index) => {
                     const balanceValue = displayedBalance(account);
                     const hierarchyDepth = getAccountDepth(account);
-                    const hierarchyIndent = 16 + hierarchyDepth * 18;
+                    const hierarchyIndent = 16 + hierarchyDepth * 20;
+                    const hasChildren = (childrenByParent.get(account.id)?.length || 0) > 0;
+                    const isSectionHeader = hierarchyDepth === 0 && (account.isHeader || hasChildren);
+                    const isSubHeader = hierarchyDepth === 1 && (account.isHeader || hasChildren);
+                    const effectiveNormalSide = account.normalSide || inferNormalSide(account.type, account.name);
+                    const isContra = !account.isHeader && !hasChildren && effectiveNormalSide !== getNormalSide(account.type);
 
                     return (
-                      <tr 
-                        key={account.id} 
+                      <tr
+                        key={account.id}
                         className={cn(
                           "group hover:bg-surface-muted transition-colors",
+                          isSectionHeader && "bg-slate-100/80 dark:bg-slate-800/70 border-t-2 border-slate-200 dark:border-slate-700",
+                          isSubHeader && "bg-slate-50/70 dark:bg-slate-900/50",
+                          account.hidden && "opacity-60"
                         )}
                       >
                         {visibleCoaColumns.map(col => {
                           if (col.id === 'id') {
                             return (
-                              <td key={col.id} className="px-4 py-3 font-mono text-text-secondary text-[13px] font-medium tabular-nums" style={{ paddingLeft: `${hierarchyIndent + 22}px` }}>
+                              <td key={col.id} className="px-4 py-2.5 font-mono text-text-secondary text-[13px] font-medium tabular-nums whitespace-nowrap">
                                 {account.id}
                               </td>
                             );
                           }
                           if (col.id === 'name') {
                             return (
-                              <td key={col.id} className="px-4 py-3 font-sans font-semibold text-text-primary text-sm leading-6" style={{ paddingLeft: `${hierarchyIndent}px` }}>
-                                <span className="inline-flex items-center gap-1.5">
+                              <td
+                                key={col.id}
+                                className={cn(
+                                  "px-4 py-2.5 font-sans leading-6",
+                                  isSectionHeader
+                                    ? "font-extrabold text-text-primary text-xs uppercase tracking-wider"
+                                    : isSubHeader
+                                    ? "font-bold text-text-primary text-xs uppercase tracking-wide"
+                                    : hasChildren
+                                    ? "font-semibold text-text-primary text-sm"
+                                    : "font-medium text-text-primary text-sm"
+                                )}
+                                style={{ paddingLeft: `${hierarchyIndent}px` }}
+                              >
+                                <span className="inline-flex items-center gap-1.5 flex-wrap">
                                   <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
-                                    {(childrenByParent.get(account.id)?.length || 0) > 0 ? (
+                                    {hasChildren ? (
                                       <button
                                         type="button"
                                         onClick={() => toggleAccountCollapse(account.id)}
                                         aria-expanded={!collapsedAccountIds.has(account.id)}
                                         aria-label={`${collapsedAccountIds.has(account.id) ? 'Expand' : 'Collapse'} ${displayCoaAccountName(account.name)}`}
                                         title={`${collapsedAccountIds.has(account.id) ? 'Expand' : 'Collapse'} this hierarchy`}
-                                        className="inline-flex h-4 w-4 items-center justify-center rounded text-text-muted hover:bg-surface-subtle hover:text-text-primary focus:outline-none focus:ring-1 focus:ring-brand-500"
+                                        className="no-print inline-flex h-4 w-4 items-center justify-center rounded text-text-muted hover:bg-surface-subtle hover:text-text-primary focus:outline-none focus:ring-1 focus:ring-brand-500"
                                       >
                                         {collapsedAccountIds.has(account.id) ? <Plus className="h-3 w-3" /> : <Minus className="h-3 w-3" />}
                                       </button>
                                     ) : null}
                                   </span>
                                   <span>{displayCoaAccountName(account.name)}</span>
-                                  {lockedHierarchyIds.has(account.id) && <Lock className="w-3 h-3 text-slate-400" aria-label="Fixed hierarchy" />}
+                                  {lockedHierarchyIds.has(account.id) && <Lock className="no-print w-3 h-3 text-slate-400" aria-label="Fixed hierarchy" />}
+                                  {isContra && (
+                                    <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800">
+                                      Contra
+                                    </span>
+                                  )}
+                                  {account.hidden && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const restored = accounts.map(a => (a.id === account.id ? { ...a, hidden: false } : a));
+                                        const ok = await handleSaveAccounts(restored);
+                                        if (ok) showToast(`Restored "${account.name}"`);
+                                      }}
+                                      className="no-print inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-blue-100 dark:hover:bg-blue-900/40"
+                                      title="Click to unhide / restore account"
+                                    >
+                                      Hidden · Restore
+                                    </button>
+                                  )}
                                 </span>
                               </td>
                             );
                           }
                           if (col.id === 'type') {
                             return (
-                              <td key={col.id} className="px-4 py-3">
+                              <td key={col.id} className="px-4 py-2.5">
                                 <span className={cn('inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset', typeBadgeClass(account.type))}>{account.type}</span>
                               </td>
                             );
                           }
                           if (col.id === 'normalSide') {
                             return (
-                              <td key={col.id} className="px-4 py-3 text-sm text-text-secondary font-medium capitalize">
-                                {account.normalSide || getNormalSide(account.type)}
+                              <td key={col.id} className="px-4 py-2.5 text-xs text-text-secondary font-semibold capitalize">
+                                {effectiveNormalSide}
                               </td>
                             );
                           }
                           return (
-                            <td key={col.id} className="px-4 py-3 text-sm text-text-primary">
+                            <td key={col.id} className="px-4 py-2.5 text-sm text-text-primary">
                               {account[col.id] != null && account[col.id] !== ''
                                 ? account[col.id]
                                 : <span className="text-slate-400 dark:text-slate-600">—</span>}
