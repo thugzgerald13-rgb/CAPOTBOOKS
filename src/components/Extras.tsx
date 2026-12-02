@@ -321,7 +321,10 @@ export function Extras() {
       vatRegistrationType: 'vat',
       industry: DEFAULT_INDUSTRY,
       coaFormat: 'numeric',
-      accounts: getDefaultAccountsForIndustry(DEFAULT_INDUSTRY, 'numeric'),
+      accounts: getDefaultAccountsForIndustry(DEFAULT_INDUSTRY, 'numeric', {
+        taxpayerClassification: 'Non-Individual',
+        vatRegistrationType: 'vat',
+      }),
       tinLibrary: { customers: [], suppliers: [] },
       sales: [],
       purchases: [],
@@ -743,7 +746,11 @@ export function Extras() {
                       if (isNewClient) {
                         next.accounts = getDefaultAccountsForIndustry(
                           industry,
-                          next.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
+                          next.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+                          {
+                            taxpayerClassification: next.taxpayerClassification,
+                            vatRegistrationType: next.vatRegistrationType,
+                          }
                         );
                         next.plData = buildSeededPlData(next, { existing: current.plData, forceReset: true });
                         next.bsData = buildSeededBsData(next, { existing: current.bsData, forceReset: true });

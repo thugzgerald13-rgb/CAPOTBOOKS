@@ -195,7 +195,10 @@ const buildMatchingClient = (profileData: BusinessProfile, existing: Client | un
     defaultAdvanceAccountTitle: existing?.defaultAdvanceAccountTitle,
     accounts: existing?.accounts?.length
       ? existing.accounts
-      : getDefaultAccountsForIndustry(industry, coaFormat),
+      : getDefaultAccountsForIndustry(industry, coaFormat, {
+          taxpayerClassification: profileData.taxpayerClassification || existing?.taxpayerClassification,
+          vatRegistrationType: profileData.vatRegistrationType || existing?.vatRegistrationType,
+        }),
     tinLibrary: existing?.tinLibrary || { customers: [], suppliers: [] },
     sales: existing?.sales || [],
     purchases: existing?.purchases || [],
@@ -2004,7 +2007,12 @@ export function AccountingProvider({
     const resolvedCoaFormat = (clientData.coaFormat || previousClient?.coaFormat) === 'alphanumeric' ? 'alphanumeric' : 'numeric';
     const rawAccounts = clientData.accounts?.length
       ? clientData.accounts
-      : (!previousClient ? getDefaultAccountsForIndustry(resolvedIndustry, resolvedCoaFormat) : previousClient.accounts);
+      : (!previousClient
+          ? getDefaultAccountsForIndustry(resolvedIndustry, resolvedCoaFormat, {
+              taxpayerClassification: clientData.taxpayerClassification,
+              vatRegistrationType: clientData.vatRegistrationType,
+            })
+          : previousClient.accounts);
 
     const baseClient = {
       ...clientData,
@@ -2347,12 +2355,21 @@ export function AccountingProvider({
           Boolean(existing) &&
           !existing?.tin &&
           !(existing?.glAccounts || []).some(g => (g.entries || []).length > 0);
-        if (isUnpostedOnboardingShell && existing?.industry !== matchingClient.industry) {
+        if (
+          isUnpostedOnboardingShell &&
+          (existing?.industry !== matchingClient.industry ||
+            existing?.taxpayerClassification !== matchingClient.taxpayerClassification ||
+            existing?.vatRegistrationType !== matchingClient.vatRegistrationType)
+        ) {
           matchingClient = {
             ...matchingClient,
             accounts: getDefaultAccountsForIndustry(
               matchingClient.industry,
-              matchingClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
+              matchingClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+              {
+                taxpayerClassification: matchingClient.taxpayerClassification,
+                vatRegistrationType: matchingClient.vatRegistrationType,
+              }
             ),
           };
         }

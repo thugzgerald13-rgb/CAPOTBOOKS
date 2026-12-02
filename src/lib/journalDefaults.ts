@@ -64,6 +64,8 @@ const COMMON_ACCOUNT_SEEDS: AccountSeed[] = [
   { numericId: '112300', alphaId: 'ADDA01', name: 'Allowance for Doubtful Accounts', type: 'Asset', normalSide: 'credit', parentNumericId: '112000', parentAlphaId: 'ASRECV' },
   { numericId: '112400', alphaId: 'IVAT01', name: 'Input VAT', type: 'Asset', normalSide: 'debit', parentNumericId: '112000', parentAlphaId: 'ASRECV' },
   { numericId: '112500', alphaId: 'CWT001', name: 'Creditable Withholding Tax', type: 'Asset', normalSide: 'debit', parentNumericId: '112000', parentAlphaId: 'ASRECV' },
+  { numericId: '112600', alphaId: 'DIVT01', name: 'Deferred Input VAT', type: 'Asset', normalSide: 'debit', parentNumericId: '112000', parentAlphaId: 'ASRECV' },
+  { numericId: '112700', alphaId: 'DUFR01', name: 'Due from Related Parties / Advances to Officers', type: 'Asset', normalSide: 'debit', parentNumericId: '112000', parentAlphaId: 'ASRECV' },
   // 113000 FINANCIAL ASSETS (shows rollup)
   { numericId: '113000', alphaId: 'ASFIN1', name: 'FINANCIAL ASSETS', type: 'Asset', normalSide: 'debit', parentNumericId: '110000', parentAlphaId: 'ASCUR1' },
   // 114000 INVENTORIES (shows rollup — industry detail accounts appended below)
@@ -90,13 +92,17 @@ const COMMON_ACCOUNT_SEEDS: AccountSeed[] = [
   { numericId: '123500', alphaId: 'FFIX01', name: 'Furniture and Fixtures', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
   { numericId: '123600', alphaId: 'TRAN01', name: 'Transportation Equipment', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
   { numericId: '123700', alphaId: 'ADP001', name: 'Accumulated Depreciation - PPE', type: 'Asset', normalSide: 'credit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123800', alphaId: 'ROUA01', name: 'Right-of-Use (ROU) Assets', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123900', alphaId: 'ADRO01', name: 'Accumulated Depreciation - ROU Assets', type: 'Asset', normalSide: 'credit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
   // 124000 BIOLOGICAL ASSETS - LONG-TERM (shows rollup)
   { numericId: '124000', alphaId: 'ASBLT1', name: 'BIOLOGICAL ASSETS - LONG-TERM', type: 'Asset', normalSide: 'debit', parentNumericId: '120000', parentAlphaId: 'ASNCU1' },
   // 125000 INTANGIBLE ASSETS (shows rollup)
   { numericId: '125000', alphaId: 'ASINT1', name: 'INTANGIBLE ASSETS', type: 'Asset', normalSide: 'debit', parentNumericId: '120000', parentAlphaId: 'ASNCU1' },
   { numericId: '125100', alphaId: 'SWIN01', name: 'Computer Software and Intangibles', type: 'Asset', normalSide: 'debit', parentNumericId: '125000', parentAlphaId: 'ASINT1' },
+  { numericId: '125200', alphaId: 'AAMO01', name: 'Accumulated Amortization - Intangibles', type: 'Asset', normalSide: 'credit', parentNumericId: '125000', parentAlphaId: 'ASINT1' },
   // 126000 OTHER NONCURRENT ASSETS (shows rollup)
   { numericId: '126000', alphaId: 'ASONC1', name: 'OTHER NONCURRENT ASSETS', type: 'Asset', normalSide: 'debit', parentNumericId: '120000', parentAlphaId: 'ASNCU1' },
+  { numericId: '126100', alphaId: 'DTAX01', name: 'Deferred Tax Assets', type: 'Asset', normalSide: 'debit', parentNumericId: '126000', parentAlphaId: 'ASONC1' },
 
   // ===== 200000 LIABILITIES (NO AMOUNT) =====
   { numericId: '200000', alphaId: 'LIAB11', name: 'LIABILITIES', type: 'Liabilities', normalSide: 'credit', isHeader: true },
@@ -111,14 +117,19 @@ const COMMON_ACCOUNT_SEEDS: AccountSeed[] = [
   { numericId: '211500', alphaId: 'CWTP01', name: 'Compensation Withholding Tax Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '211000', parentAlphaId: 'LIPAY1' },
   { numericId: '211600', alphaId: 'PPTX01', name: 'Percentage Tax Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '211000', parentAlphaId: 'LIPAY1' },
   { numericId: '211700', alphaId: 'ITXP01', name: 'Income Tax Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '211000', parentAlphaId: 'LIPAY1' },
+  { numericId: '211800', alphaId: 'DOVT01', name: 'Deferred Output VAT', type: 'Liabilities', normalSide: 'credit', parentNumericId: '211000', parentAlphaId: 'LIPAY1' },
+  { numericId: '211900', alphaId: 'FWTP01', name: 'Final Withholding Tax Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '211000', parentAlphaId: 'LIPAY1' },
   // 212000 ACCRUED EXPENSES (shows rollup)
   { numericId: '212000', alphaId: 'LIACR1', name: 'ACCRUED EXPENSES', type: 'Liabilities', normalSide: 'credit', parentNumericId: '210000', parentAlphaId: 'LICUR1' },
   { numericId: '212100', alphaId: 'ACRU01', name: 'Accrued Expenses and Other Payables', type: 'Liabilities', normalSide: 'credit', parentNumericId: '212000', parentAlphaId: 'LIACR1' },
   { numericId: '212200', alphaId: 'SALP01', name: 'Salaries and Wages Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '212000', parentAlphaId: 'LIACR1' },
+  { numericId: '212300', alphaId: 'BENP01', name: '13th Month Pay and Accrued Benefits Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '212000', parentAlphaId: 'LIACR1' },
   // 213000 OTHER CURRENT LIABILITIES (shows rollup)
   { numericId: '213000', alphaId: 'LIOTHC', name: 'OTHER CURRENT LIABILITIES', type: 'Liabilities', normalSide: 'credit', parentNumericId: '210000', parentAlphaId: 'LICUR1' },
   { numericId: '213100', alphaId: 'STLN01', name: 'Short-term Loans Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '213000', parentAlphaId: 'LIOTHC' },
   { numericId: '213200', alphaId: 'LLCU01', name: 'Lease Liabilities - Current', type: 'Liabilities', normalSide: 'credit', parentNumericId: '213000', parentAlphaId: 'LIOTHC' },
+  { numericId: '213500', alphaId: 'UNER01', name: 'Unearned Revenue / Customer Deposits', type: 'Liabilities', normalSide: 'credit', parentNumericId: '213000', parentAlphaId: 'LIOTHC' },
+  { numericId: '213600', alphaId: 'DUTO01', name: 'Due to Related Parties / Stockholders', type: 'Liabilities', normalSide: 'credit', parentNumericId: '213000', parentAlphaId: 'LIOTHC' },
   // --- 220000 NONCURRENT LIABILITIES (NO AMOUNT) ---
   { numericId: '220000', alphaId: 'LINCU1', name: 'NONCURRENT LIABILITIES', type: 'Liabilities', normalSide: 'credit', parentNumericId: '200000', parentAlphaId: 'LIAB11', isHeader: true },
   // 221000 LONG-TERM BORROWINGS (shows rollup)
@@ -127,22 +138,27 @@ const COMMON_ACCOUNT_SEEDS: AccountSeed[] = [
   // 222000 OTHER NONCURRENT LIABILITIES (shows rollup)
   { numericId: '222000', alphaId: 'LIONC1', name: 'OTHER NONCURRENT LIABILITIES', type: 'Liabilities', normalSide: 'credit', parentNumericId: '220000', parentAlphaId: 'LINCU1' },
   { numericId: '222100', alphaId: 'LLNC01', name: 'Lease Liabilities - Non-current', type: 'Liabilities', normalSide: 'credit', parentNumericId: '222000', parentAlphaId: 'LIONC1' },
+  { numericId: '222200', alphaId: 'DTLX01', name: 'Deferred Tax Liabilities', type: 'Liabilities', normalSide: 'credit', parentNumericId: '222000', parentAlphaId: 'LIONC1' },
+  { numericId: '222300', alphaId: 'RETB01', name: 'Retirement Benefit Obligation', type: 'Liabilities', normalSide: 'credit', parentNumericId: '222000', parentAlphaId: 'LIONC1' },
 
   // ===== 300000 EQUITY / CAPITAL (NO AMOUNT for non-individual EQUITY only;
-  //       individual CAPITAL shows a rollup — name & isHeader swapped in the
-  //       defaultAccountsFor mapper in ChartOfAccounts.tsx) =====
+  //       individual CAPITAL shows a rollup — tailored per taxpayerClassification) =====
   { numericId: '300000', alphaId: 'EQUIT1', name: 'EQUITY', type: 'Equity', normalSide: 'credit', isHeader: true },
   // 310000 SHARE CAPITAL / OWNER'S CAPITAL (shows rollup)
   { numericId: '310000', alphaId: 'EQSHC1', name: 'SHARE CAPITAL', type: 'Equity', normalSide: 'credit', parentNumericId: '300000', parentAlphaId: 'EQUIT1' },
   { numericId: '311000', alphaId: 'OWNC01', name: "Owner's Capital", type: 'Capital', normalSide: 'credit', parentNumericId: '310000', parentAlphaId: 'EQSHC1' },
   { numericId: '312000', alphaId: 'SHCP01', name: 'Share Capital', type: 'Equity', normalSide: 'credit', parentNumericId: '310000', parentAlphaId: 'EQSHC1' },
   { numericId: '313000', alphaId: 'APIC01', name: 'Additional Paid-in Capital', type: 'Equity', normalSide: 'credit', parentNumericId: '310000', parentAlphaId: 'EQSHC1' },
+  { numericId: '314000', alphaId: 'TRES01', name: 'Treasury Shares', type: 'Equity', normalSide: 'debit', parentNumericId: '310000', parentAlphaId: 'EQSHC1' },
   // 320000 RETAINED EARNINGS / NET INCOME (shows rollup)
   { numericId: '320000', alphaId: 'EQRET1', name: 'RETAINED EARNINGS', type: 'Equity', normalSide: 'credit', parentNumericId: '300000', parentAlphaId: 'EQUIT1' },
   { numericId: '321000', alphaId: 'RETE01', name: 'Retained Earnings', type: 'Equity', normalSide: 'credit', parentNumericId: '320000', parentAlphaId: 'EQRET1' },
   { numericId: '322000', alphaId: 'CYEP01', name: 'Current Year Earnings', type: 'Equity', normalSide: 'credit', parentNumericId: '320000', parentAlphaId: 'EQRET1' },
-  // 330000 PRIOR PERIOD ADJUSTMENTS (shows rollup)
+  { numericId: '323000', alphaId: 'REAP01', name: 'Retained Earnings - Appropriated', type: 'Equity', normalSide: 'credit', parentNumericId: '320000', parentAlphaId: 'EQRET1' },
+  { numericId: '324000', alphaId: 'DIVD01', name: 'Dividends Declared', type: 'Equity', normalSide: 'debit', parentNumericId: '320000', parentAlphaId: 'EQRET1' },
+  // 330000 PRIOR PERIOD ADJUSTMENTS & OCI (shows rollup)
   { numericId: '330000', alphaId: 'EQPPA1', name: 'PRIOR PERIOD ADJUSTMENTS', type: 'Equity', normalSide: 'credit', parentNumericId: '300000', parentAlphaId: 'EQUIT1' },
+  { numericId: '331000', alphaId: 'OCI001', name: 'Other Comprehensive Income (OCI)', type: 'Equity', normalSide: 'credit', parentNumericId: '330000', parentAlphaId: 'EQPPA1' },
   // 340000 OWNER'S DRAWINGS (shows rollup — individual)
   { numericId: '340000', alphaId: 'EQDRA1', name: "OWNER'S DRAWINGS", type: 'Capital', normalSide: 'debit', parentNumericId: '300000', parentAlphaId: 'EQUIT1' },
   { numericId: '341000', alphaId: 'DRAW01', name: "Owner's Drawings", type: 'Capital', normalSide: 'debit', parentNumericId: '340000', parentAlphaId: 'EQDRA1' },
@@ -187,6 +203,7 @@ const COMMON_ACCOUNT_SEEDS: AccountSeed[] = [
   { numericId: '628300', alphaId: 'COMM01', name: 'Communication and Internet Expense', type: 'Expense', normalSide: 'debit', parentNumericId: '628000', parentAlphaId: 'EXUTL1' },
   { numericId: '629000', alphaId: 'EXDEP1', name: 'DEPRECIATION AND AMORTIZATION', type: 'Expense', normalSide: 'debit', parentNumericId: '620000', parentAlphaId: 'EXGA11' },
   { numericId: '629100', alphaId: 'DEPR01', name: 'Depreciation Expense', type: 'Expense', normalSide: 'debit', parentNumericId: '629000', parentAlphaId: 'EXDEP1' },
+  { numericId: '629200', alphaId: 'AMOR01', name: 'Amortization Expense', type: 'Expense', normalSide: 'debit', parentNumericId: '629000', parentAlphaId: 'EXDEP1' },
   { numericId: '630000', alphaId: 'EXPRO1', name: 'PROFESSIONAL FEES', type: 'Expense', normalSide: 'debit', parentNumericId: '620000', parentAlphaId: 'EXGA11' },
   { numericId: '630100', alphaId: 'PROF01', name: 'Professional Fees Expense', type: 'Expense', normalSide: 'debit', parentNumericId: '630000', parentAlphaId: 'EXPRO1' },
   { numericId: '631000', alphaId: 'EXINS1', name: 'INSURANCE', type: 'Expense', normalSide: 'debit', parentNumericId: '620000', parentAlphaId: 'EXGA11' },
@@ -204,6 +221,9 @@ const COMMON_ACCOUNT_SEEDS: AccountSeed[] = [
   { numericId: '811000', alphaId: 'INTIN1', name: 'Interest Income', type: 'Other Income', normalSide: 'credit', parentNumericId: '810000', parentAlphaId: 'OIINT1' },
   { numericId: '820000', alphaId: 'OEINT1', name: 'INTEREST EXPENSE', type: 'Other Expense', normalSide: 'debit', parentNumericId: '800000', parentAlphaId: 'OTHIE1' },
   { numericId: '821000', alphaId: 'FINX01', name: 'Interest and Finance Expense', type: 'Other Expense', normalSide: 'debit', parentNumericId: '820000', parentAlphaId: 'OEINT1' },
+  { numericId: '830000', alphaId: 'ITAX11', name: 'PROVISION FOR INCOME TAX', type: 'Other Expense', normalSide: 'debit', parentNumericId: '800000', parentAlphaId: 'OTHIE1' },
+  { numericId: '831000', alphaId: 'ITXC01', name: 'Income Tax Expense - Current', type: 'Other Expense', normalSide: 'debit', parentNumericId: '830000', parentAlphaId: 'ITAX11' },
+  { numericId: '832000', alphaId: 'ITXD01', name: 'Income Tax Expense - Deferred', type: 'Other Expense', normalSide: 'debit', parentNumericId: '830000', parentAlphaId: 'ITAX11' },
 ];
 // ---------------------------------------------------------------------------
 // INDUSTRY-SPECIFIC SEEDS — only the selected industry's cost section is included.
@@ -215,7 +235,6 @@ const INDUSTRY_ACCOUNT_SEEDS: Record<ClientIndustry, AccountSeed[]> = {
   retail: [
     // Inventories (under 114000 INVENTORIES)
     { numericId: '114100', alphaId: 'MINV01', name: 'Merchandise Inventory', type: 'Asset', normalSide: 'debit', parentNumericId: '114000', parentAlphaId: 'ASINVT' },
-    { numericId: '116400', alphaId: 'FREI01', name: 'Freight-In / Transportation In', type: 'Asset', normalSide: 'debit', parentNumericId: '116000', parentAlphaId: 'ASOTHC' },
     // Sales (under 410000 SALES)
     { numericId: '413000', alphaId: 'RETL01', name: 'Retail Sales Revenue', type: 'Revenue', normalSide: 'credit', parentNumericId: '410000', parentAlphaId: 'RESAL1' },
     { numericId: '414000', alphaId: 'ONLS01', name: 'Online Sales Revenue', type: 'Revenue', normalSide: 'credit', parentNumericId: '410000', parentAlphaId: 'RESAL1' },
@@ -223,6 +242,7 @@ const INDUSTRY_ACCOUNT_SEEDS: Record<ClientIndustry, AccountSeed[]> = {
     { numericId: '510000', alphaId: 'CORET1', name: 'COST OF SALES', type: 'Costs', normalSide: 'debit' },
     { numericId: '511000', alphaId: 'COPUR1', name: 'PURCHASES', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'CORET1' },
     { numericId: '511100', alphaId: 'COGS01', name: 'Cost of Goods Sold - Merchandise', type: 'Costs', normalSide: 'debit', parentNumericId: '511000', parentAlphaId: 'COPUR1' },
+    { numericId: '511200', alphaId: 'ISHR01', name: 'Inventory Shrinkage and Obsolescence', type: 'Costs', normalSide: 'debit', parentNumericId: '511000', parentAlphaId: 'COPUR1' },
     { numericId: '512000', alphaId: 'COFRI1', name: 'FREIGHT-IN', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'CORET1' },
     { numericId: '512100', alphaId: 'FREI02', name: 'Freight-In / Purchases Related Costs', type: 'Costs', normalSide: 'debit', parentNumericId: '512000', parentAlphaId: 'COFRI1' },
     { numericId: '513000', alphaId: 'COPKG1', name: 'PACKAGING SUPPLIES', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'CORET1' },
@@ -243,7 +263,7 @@ const INDUSTRY_ACCOUNT_SEEDS: Record<ClientIndustry, AccountSeed[]> = {
     { numericId: '511000', alphaId: 'COPF11', name: 'PROFESSIONAL FEES', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'COSVC1' },
     { numericId: '511100', alphaId: 'SUBC01', name: 'Subcontractor and Outsourced Service Costs', type: 'Costs', normalSide: 'debit', parentNumericId: '511000', parentAlphaId: 'COPF11' },
     { numericId: '512000', alphaId: 'COSU11', name: 'SUPPLIES USED', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'COSVC1' },
-    { numericId: '512100', alphaId: 'DCST01', name: 'Direct Service Costs', type: 'Costs', normalSide: 'debit', parentNumericId: '512000', parentAlphaId: 'COSU11' },
+    { numericId: '512100', alphaId: 'DCST01', name: 'Service Supplies Used', type: 'Costs', normalSide: 'debit', parentNumericId: '512000', parentAlphaId: 'COSU11' },
     { numericId: '513000', alphaId: 'CODEP1', name: 'DEPRECIATION', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'COSVC1' },
     { numericId: '513100', alphaId: 'SDEP01', name: 'Service Equipment Depreciation', type: 'Costs', normalSide: 'debit', parentNumericId: '513000', parentAlphaId: 'CODEP1' },
     { numericId: '514000', alphaId: 'CODSC1', name: 'DIRECT SERVICE COSTS', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'COSVC1' },
@@ -278,16 +298,15 @@ const INDUSTRY_ACCOUNT_SEEDS: Record<ClientIndustry, AccountSeed[]> = {
     { numericId: '514500', alphaId: 'FDEP01', name: 'Factory Depreciation Expense', type: 'Costs', normalSide: 'debit', parentNumericId: '514400', parentAlphaId: 'CODEP1' },
     { numericId: '514600', alphaId: 'FREP01', name: 'Factory Repairs and Maintenance', type: 'Costs', normalSide: 'debit', parentNumericId: '514000', parentAlphaId: 'COOVH1' },
     { numericId: '514700', alphaId: 'QCST01', name: 'Quality Control and Testing Costs', type: 'Costs', normalSide: 'debit', parentNumericId: '514000', parentAlphaId: 'COOVH1' },
-    // G&A extras
-    { numericId: '633400', alphaId: 'WIPADJ', name: 'Production Variance and Manufacturing Adjustments', type: 'Expense', normalSide: 'debit', parentNumericId: '633000', parentAlphaId: 'EXOTH1' },
-    { numericId: '633500', alphaId: 'WHSE01', name: 'Warehouse and Production Handling Expense', type: 'Expense', normalSide: 'debit', parentNumericId: '633000', parentAlphaId: 'EXOTH1' },
+    { numericId: '514800', alphaId: 'WIPADJ', name: 'Production Variance and Manufacturing Adjustments', type: 'Costs', normalSide: 'debit', parentNumericId: '514000', parentAlphaId: 'COOVH1' },
+    { numericId: '514900', alphaId: 'WHSE01', name: 'Warehouse and Production Handling Costs', type: 'Costs', normalSide: 'debit', parentNumericId: '514000', parentAlphaId: 'COOVH1' },
   ],
   construction: [
-    // Other current assets (contract assets, retentions, advances)
+    // Inventories & PFRS 15 Contract Assets / Retentions (under Trade & Other Receivables)
     { numericId: '114100', alphaId: 'CMAT01', name: 'Construction Materials Inventory', type: 'Asset', normalSide: 'debit', parentNumericId: '114000', parentAlphaId: 'ASINVT' },
-    { numericId: '116400', alphaId: 'CASS01', name: 'Contract Assets / Unbilled Receivables', type: 'Asset', normalSide: 'debit', parentNumericId: '116000', parentAlphaId: 'ASOTHC' },
-    { numericId: '116500', alphaId: 'RECV01', name: 'Retention Receivable', type: 'Asset', normalSide: 'debit', parentNumericId: '116000', parentAlphaId: 'ASOTHC' },
-    { numericId: '116600', alphaId: 'ADVJ01', name: 'Advances to Suppliers and Subcontractors', type: 'Asset', normalSide: 'debit', parentNumericId: '116000', parentAlphaId: 'ASOTHC' },
+    { numericId: '112800', alphaId: 'CASS01', name: 'Contract Assets / Unbilled Receivables', type: 'Asset', normalSide: 'debit', parentNumericId: '112000', parentAlphaId: 'ASRECV' },
+    { numericId: '112900', alphaId: 'RECV01', name: 'Retention Receivable', type: 'Asset', normalSide: 'debit', parentNumericId: '112000', parentAlphaId: 'ASRECV' },
+    { numericId: '116400', alphaId: 'ADVJ01', name: 'Advances to Subcontractors', type: 'Asset', normalSide: 'debit', parentNumericId: '116000', parentAlphaId: 'ASOTHC' },
     // Other current liabilities
     { numericId: '213300', alphaId: 'CINT01', name: 'Contract Liabilities / Customer Advances', type: 'Liabilities', normalSide: 'credit', parentNumericId: '213000', parentAlphaId: 'LIOTHC' },
     { numericId: '213400', alphaId: 'RETNP1', name: 'Retention Payable', type: 'Liabilities', normalSide: 'credit', parentNumericId: '213000', parentAlphaId: 'LIOTHC' },
@@ -295,7 +314,7 @@ const INDUSTRY_ACCOUNT_SEEDS: Record<ClientIndustry, AccountSeed[]> = {
     { numericId: '424000', alphaId: 'CNRV01', name: 'Construction Contract Revenue', type: 'Revenue', normalSide: 'credit', parentNumericId: '420000', parentAlphaId: 'RESVC1' },
     { numericId: '425000', alphaId: 'VARO01', name: 'Variation Order Revenue', type: 'Revenue', normalSide: 'credit', parentNumericId: '420000', parentAlphaId: 'RESVC1' },
     { numericId: '426000', alphaId: 'CLAM01', name: 'Claims and Recoveries Revenue', type: 'Revenue', normalSide: 'credit', parentNumericId: '420000', parentAlphaId: 'RESVC1' },
-    // Cost section: COST OF CONTRACTS - CONSTRACTION/FABRICATION/CONTRACTING BUSINESS TYPE
+    // Cost section: COST OF CONTRACTS - CONSTRUCTION/FABRICATION/CONTRACTING BUSINESS TYPE
     { numericId: '510000', alphaId: 'COCON1', name: 'COST OF CONTRACTS', type: 'Costs', normalSide: 'debit' },
     { numericId: '511000', alphaId: 'CODM11', name: 'DIRECT MATERIALS', type: 'Costs', normalSide: 'debit', parentNumericId: '510000', parentAlphaId: 'COCON1' },
     { numericId: '511100', alphaId: 'COPUR1', name: 'PURCHASES', type: 'Costs', normalSide: 'debit', parentNumericId: '511000', parentAlphaId: 'CODM11' },
@@ -390,12 +409,81 @@ function toAccounts(seeds: AccountSeed[], format: 'numeric' | 'alphanumeric'): C
   });
   return sortAccountsChronologically(accounts);
 }
+export interface DefaultCoaOptions {
+  taxpayerClassification?: string | null;
+  vatRegistrationType?: string | null;
+}
+
+const INDIVIDUAL_EXCLUDED_NUMERIC = new Set([
+  '312000', // Share Capital
+  '313000', // Additional Paid-in Capital
+  '314000', // Treasury Shares
+  '321000', // Retained Earnings
+  '323000', // Retained Earnings - Appropriated
+  '324000', // Dividends Declared
+  '331000', // Other Comprehensive Income (OCI)
+]);
+
+const CORPORATE_EXCLUDED_NUMERIC = new Set([
+  '311000', // Owner's Capital
+  '340000', // OWNER'S DRAWINGS
+  '341000', // Owner's Drawings
+]);
+
+const VAT_ONLY_NUMERIC = new Set([
+  '112400', // Input VAT
+  '112600', // Deferred Input VAT
+  '211300', // Output VAT Payable
+  '211800', // Deferred Output VAT
+]);
+
+const NON_VAT_ONLY_NUMERIC = new Set([
+  '211600', // Percentage Tax Payable
+]);
+
 export function getDefaultAccountsForIndustry(
   industry: ClientIndustry | undefined,
-  format: 'numeric' | 'alphanumeric'
+  format: 'numeric' | 'alphanumeric',
+  options?: DefaultCoaOptions
 ): CoaAccount[] {
   const selectedIndustry = industry && INDUSTRY_ACCOUNT_SEEDS[industry] ? industry : DEFAULT_INDUSTRY;
-  return toAccounts([...COMMON_ACCOUNT_SEEDS, ...INDUSTRY_ACCOUNT_SEEDS[selectedIndustry]], format);
+  let seeds = [...COMMON_ACCOUNT_SEEDS, ...INDUSTRY_ACCOUNT_SEEDS[selectedIndustry]];
+
+  const clsRaw = String(options?.taxpayerClassification || '').trim().toLowerCase();
+  const isIndividual =
+    clsRaw === 'individual' || clsRaw.includes('sole proprietor') || clsRaw.includes('sole proprietorship');
+  const isCorporate =
+    Boolean(clsRaw) && !isIndividual;
+
+  if (isIndividual) {
+    seeds = seeds
+      .filter((s) => !INDIVIDUAL_EXCLUDED_NUMERIC.has(s.numericId))
+      .map((s) => {
+        if (s.numericId === '300000') {
+          return { ...s, name: 'CAPITAL', type: 'Capital', isHeader: false };
+        }
+        if (s.numericId === '310000') {
+          return { ...s, name: "OWNER'S CAPITAL", type: 'Capital' };
+        }
+        if (s.type === 'Equity' || s.type === 'Capital') {
+          return { ...s, type: 'Capital' };
+        }
+        return s;
+      });
+  } else if (isCorporate) {
+    seeds = seeds
+      .filter((s) => !CORPORATE_EXCLUDED_NUMERIC.has(s.numericId))
+      .map((s) => (s.type === 'Capital' ? { ...s, type: 'Equity' } : s));
+  }
+
+  const vatRaw = String(options?.vatRegistrationType || '').trim().toLowerCase();
+  if (vatRaw === 'non-vat' || vatRaw === 'percentage' || vatRaw === 'exempt' || vatRaw === 'non_vat') {
+    seeds = seeds.filter((s) => !VAT_ONLY_NUMERIC.has(s.numericId));
+  } else if (vatRaw === 'vat') {
+    seeds = seeds.filter((s) => !NON_VAT_ONLY_NUMERIC.has(s.numericId));
+  }
+
+  return toAccounts(seeds, format);
 }
 
 /**
@@ -431,6 +519,31 @@ export function getNormalSide(type: string): 'debit' | 'credit' {
     return 'debit';
   }
   return 'credit';
+}
+/**
+ * Contra-aware normal side helper. Preserves debit/credit normal sides for
+ * PAS/PFRS/SEC contra accounts (Accumulated Depreciation, Accumulated Amortization,
+ * Allowance for Doubtful Accounts, Sales Returns/Discounts, Owner's Drawings,
+ * Treasury Shares, Dividends Declared).
+ */
+export function inferNormalSide(type: string, accountName?: string): 'debit' | 'credit' {
+  const base = getNormalSide(type);
+  const name = String(accountName || '').toLowerCase();
+  if (!name) return base;
+  const t = type.toLowerCase();
+  if ((t === 'asset' || t === 'assets') && /accumulated\s+(depreciation|amortization|depletion|impairment)|allowance\s+for\s+(doubtful|credit\s+loss|bad\s+debt|impairment)/.test(name)) {
+    return 'credit';
+  }
+  if ((t === 'liability' || t === 'liabilities') && /discount\s+on\s+(bonds|notes|loans)/.test(name)) {
+    return 'debit';
+  }
+  if ((t === 'equity' || t === 'equities' || t === 'capital') && /\b(drawing|drawings|withdrawal|withdrawals|treasury\s+share|treasury\s+stock|dividends?\s+declared|cash\s+dividend)/.test(name)) {
+    return 'debit';
+  }
+  if ((t === 'revenue' || t === 'revenues' || t === 'sales' || t === 'income') && /\b(return|returns|allowance|allowances|discount|discounts)\b/.test(name)) {
+    return 'debit';
+  }
+  return base;
 }
 // ---- Cash Receipts Journal (CashReceiptsJournal.tsx) — BIR RR 16-2005 / EOPT ----
 export const DEFAULT_CRJ_COLUMNS: JournalColumn[] = [

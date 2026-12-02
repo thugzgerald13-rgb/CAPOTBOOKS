@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { BookOpen, Plus, Minus, Trash2, RefreshCcw, Edit2, ClipboardList, Check, X, Columns, Lock, ArrowUp, ArrowDown, Upload, MoreVertical } from 'lucide-react';
+import { BookOpen, Plus, Minus, Trash2, RefreshCcw, Edit2, ClipboardList, Check, X, Columns, Lock, ArrowUp, ArrowDown, Upload, MoreVertical, Printer, AlertTriangle, ShieldCheck, Search } from 'lucide-react';
 import { flattenCoaHierarchy } from '../lib/coaImport';
 import { PageHeader } from './ui/PageHeader';
 import { Combobox } from './ui/Combobox';
@@ -10,10 +10,11 @@ import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { supabase } from '../lib/supabase';
 import { CoaAccount } from '../types';
 import { cn } from '../lib/utils';
-import { balanceFor } from '../lib/accountingBalances';
+import { balanceFor, getClientLegalDisplayName } from '../lib/accountingBalances';
+import { printReportPage } from '../lib/reportPrint';
 import { allCoaCategoryTitles, categoryAcceptsType, categoryTitleKey, findCategoryAccountId, getCoaCategoryNodes, getCoaCategoryOptions, type CoaCategoryOption } from '../lib/coaCategory';
 
-import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, getNormalSide, isNominalAccountType, getDefaultAccountsForIndustry, sortAccountsChronologically } from '../lib/journalDefaults';
+import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, getNormalSide, inferNormalSide, isNominalAccountType, getDefaultAccountsForIndustry, sortAccountsChronologically } from '../lib/journalDefaults';
 export { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, getNormalSide };
 
 const ACCOUNT_TYPES = ['Asset', 'Liabilities', 'Equity', 'Capital', 'Revenue', 'Costs', 'Expense', 'Other Income', 'Other Expense'];
@@ -34,25 +35,12 @@ function ownershipAccountType(classification?: string): 'Equity' | 'Capital' {
 function defaultAccountsFor(
   classification: string | undefined,
   format: 'numeric' | 'alphanumeric',
-  industry?: import('../types').ClientIndustry
+  industry?: import('../types').ClientIndustry,
+  vatRegistrationType?: string | null
 ): CoaAccount[] {
-  const ownershipType = ownershipAccountType(classification);
-  const individual = isIndividualTaxpayer(classification);
-  // The top-level equity section header is annotated "- NO AMOUNT" only for
-  // non-individual (corporate) taxpayers as "EQUITY". For individual (sole
-  // proprietor) taxpayers it is "CAPITAL" with no NO-AMOUNT annotation, so it
-  // shows the rollup total of its descendant postable accounts.
-  const equityHeaderId = format === 'alphanumeric' ? 'EQUIT1' : '300000';
-  return getDefaultAccountsForIndustry(industry, format).map(account => {
-    if (account.type === 'Equity' || account.type === 'Capital') {
-      const mapped: CoaAccount = { ...account, type: ownershipType, normalSide: getNormalSide(ownershipType) };
-      if (account.id === equityHeaderId) {
-        mapped.name = individual ? 'CAPITAL' : 'EQUITY';
-        mapped.isHeader = individual ? false : true;
-      }
-      return mapped;
-    }
-    return { ...account };
+  return getDefaultAccountsForIndustry(industry, format, {
+    taxpayerClassification: classification,
+    vatRegistrationType,
   });
 }
 
@@ -1249,6 +1237,9 @@ export function ChartOfAccounts() {
   const [pendingUploadFileName, setPendingUploadFileName] = useState('');
   const [pendingUploadAnalysis, setPendingUploadAnalysis] = useState<SmartCoaImportResult | null>(null);
   const [pendingReviewAccounts, setPendingReviewAccounts] = useState<CoaAccount[]>([]);
+  const [savingUpload, setSavingUpload] = useState(false);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [reviewSearch, setReviewSearch] = useState('');
   const [templateClassification, setTemplateClassification] = useState<'Individual' | 'Non-Individual'>(isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual');
   const [templateBusinessType, setTemplateBusinessType] = useState<keyof typeof COA_TEMPLATE_GROUPS>(() => {
     const industry = String(currentClient?.industry || '').toLowerCase();
@@ -1556,10 +1547,62 @@ export function ChartOfAccounts() {
         defaultAccountsFor(
           currentClient?.taxpayerClassification,
           currentClient?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
-          currentClient?.industry
+          currentClient?.industry,
+          currentClient?.vatRegistrationType
         )
       )
     : [];
+
+  // PSA 230 / BIR CAS audit guard: collect every account ID referenced by
+  // posted GL entries, sales, purchases, or journal vouchers so accounts with
+  // historical postings are archived/hidden rather than hard-deleted.
+  const postedAccountIds = useMemo(() => {
+    const used = new Set<string>();
+    (currentClient?.glAccounts || []).forEach((g: any) => {
+      if ((g.entries || []).length > 0 && g.accountId) used.add(String(g.accountId));
+    });
+    (currentClient?.sales || []).forEach((s: any) => {
+      if (s.accountId) used.add(String(s.accountId));
+    });
+    (currentClient?.purchases || []).forEach((p: any) => {
+      if (p.accountId) used.add(String(p.accountId));
+    });
+    (currentClient?.journalVouchers || []).forEach((jv: any) => {
+      (jv.lines || []).forEach((line: any) => {
+        if (line.accountId) used.add(String(line.accountId));
+      });
+    });
+    return used;
+  }, [currentClient?.glAccounts, currentClient?.sales, currentClient?.purchases, currentClient?.journalVouchers]);
+
+  const computeOpeningEquilibrium = (list: CoaAccount[]) => {
+    const parentIds = new Set(list.map(a => a.parentId).filter(Boolean).map(String));
+    let debit = 0;
+    let credit = 0;
+    let count = 0;
+    for (const a of list) {
+      if (a.isHeader || parentIds.has(String(a.id)) || isNominalAccountType(a.type)) continue;
+      const val = Number(a.openingBalance) || 0;
+      if (Math.abs(val) < 0.005) continue;
+      count++;
+      const side = a.normalSide || inferNormalSide(a.type, a.name);
+      if (side === 'debit') {
+        if (val >= 0) debit += val; else credit += -val;
+      } else {
+        if (val >= 0) credit += val; else debit += -val;
+      }
+    }
+    debit = Math.round(debit * 100) / 100;
+    credit = Math.round(credit * 100) / 100;
+    const diff = Math.round((debit - credit) * 100) / 100;
+    return { debit, credit, diff, count, balanced: Math.abs(diff) < 0.01 };
+  };
+
+  const openingEquilibrium = useMemo(() => computeOpeningEquilibrium(accounts), [accounts]);
+  const reviewOpeningEquilibrium = useMemo(
+    () => computeOpeningEquilibrium(pendingReviewAccounts),
+    [pendingReviewAccounts]
+  );
   const typeBadgeClass = (type: string) => {
     const t = (type || '').toLowerCase();
     if (t.startsWith('asset')) return 'bg-blue-50 text-blue-700 ring-blue-600/15 dark:bg-blue-500/10 dark:text-blue-300 dark:ring-blue-400/20';
@@ -1798,12 +1841,12 @@ export function ChartOfAccounts() {
 
   const updatePendingReviewType = (accountId: string, type: string) => {
     const reviewFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
-    const reviewFixedAccounts = defaultAccountsFor(currentClient?.taxpayerClassification, reviewFormat, currentClient?.industry);
+    const reviewFixedAccounts = defaultAccountsFor(currentClient?.taxpayerClassification, reviewFormat, currentClient?.industry, currentClient?.vatRegistrationType);
     const reviewBusinessType = resolveCoaTemplateBusinessType(currentClient?.industry);
     setPendingReviewAccounts(prev => {
       const edited = prev.map(account => {
         if (account.id !== accountId) return account;
-        const retyped = moveBalanceForType({ ...account, type, normalSide: getNormalSide(type) });
+        const retyped = moveBalanceForType({ ...account, type, normalSide: inferNormalSide(type, account.name) });
         // The previous category belongs to the old type's section, so the account
         // is re-categorised automatically; the user can then pick another category.
         return { ...retyped, parentId: fixedHierarchyParent(retyped, reviewFixedAccounts, reviewBusinessType) };
@@ -1828,7 +1871,7 @@ export function ChartOfAccounts() {
   // not applicable, the remaining groups' codes auto-adjust (no gaps).
   const updatePendingReviewCategory = (accountId: string, parentId: string) => {
     const reviewFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
-    const reviewFixedAccounts = defaultAccountsFor(currentClient?.taxpayerClassification, reviewFormat, currentClient?.industry);
+    const reviewFixedAccounts = defaultAccountsFor(currentClient?.taxpayerClassification, reviewFormat, currentClient?.industry, currentClient?.vatRegistrationType);
     setPendingReviewAccounts(prev => recodeReviewWithHierarchy(
       prev.map(account => account.id === accountId ? { ...account, parentId: parentId || undefined } : account),
       reviewFixedAccounts,
@@ -1935,144 +1978,178 @@ export function ChartOfAccounts() {
     }
   };
 
+  const updatePendingReviewField = (accountId: string, patch: Partial<CoaAccount>) => {
+    setPendingReviewAccounts(prev =>
+      prev.map(item => (item.id === accountId ? { ...item, ...patch } : item))
+    );
+  };
+
+  const removePendingReviewAccount = (accountId: string) => {
+    setPendingReviewAccounts(prev => prev.filter(item => item.id !== accountId));
+  };
+
   // Applies the reviewed smart import once the user chooses Override or Merge.
-  // The review edits (account type and ordering) are the source of truth; codes
-  // are regenerated one final time against the existing COA for Merge mode.
+  // The review edits (account type, title, normalSide, balance, and ordering) are
+  // the source of truth; codes are regenerated one final time for Merge mode.
   const applyPendingUpload = async (overwrite: boolean) => {
+    if (savingUpload) return;
     const reviewAccounts = pendingReviewAccounts.length
       ? pendingReviewAccounts
       : (pendingUploadAnalysis?.accounts || []);
-    if (!reviewAccounts.length) return;
-
-    const format = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
-    const fixedAccounts = defaultAccountsFor(
-      currentClient?.taxpayerClassification,
-      format,
-      currentClient?.industry
-    );
-    // Override starts from the fixed default hierarchy (trimmed to what the upload uses, below).
-    // Merge keeps existing accounts while preserving any missing fixed hierarchy nodes.
-    // A 3rd-level group the user deleted (not applicable to their business type) is not
-    // brought back by Merge, nor are the default accounts that sat under it.
-    const droppedGroupIds = new Set<string>();
-    if (!overwrite && currentClient?.accounts?.length) {
-      getCoaCategoryOptions(
-        isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
-        resolveCoaTemplateBusinessType(currentClient?.industry),
-        fixedAccounts
-      ).filter(option => option.depth === 2 && !accounts.some(existing => String(existing.id) === String(option.id)))
-        .forEach(option => droppedGroupIds.add(String(option.id)));
-    }
-    const underDroppedGroup = (account: CoaAccount): boolean => {
-      let current: CoaAccount | undefined = account;
-      for (let guard = 0; current && guard < 20; guard++) {
-        if (droppedGroupIds.has(String(current.id))) return true;
-        const parentId: string | undefined = current.parentId;
-        current = parentId ? fixedAccounts.find(a => String(a.id) === String(parentId)) : undefined;
-      }
-      return false;
-    };
-    const businessType = resolveCoaTemplateBusinessType(currentClient?.industry);
-    const baseAccounts = overwrite
-      ? fixedAccounts
-      : [...fixedAccounts.filter(def => !underDroppedGroup(def)), ...accounts.filter(existing => !fixedAccounts.some(def => String(def.id) === String(existing.id)))];
-    // Resolve each account's category first (the one chosen in the review step, or
-    // the automatic one) so its code is generated under that category.
-    const categorised = reviewAccounts.map(account => {
-      const normalizedType = normalizeUploadedType(account.type).type;
-      const taxpayerType = isIndividualTaxpayer(currentClient?.taxpayerClassification)
-        ? (normalizedType === 'Equity' ? 'Capital' : normalizedType)
-        : (normalizedType === 'Capital' ? 'Equity' : normalizedType);
-      const normalizedAccount = { ...account, type: taxpayerType, normalSide: getNormalSide(taxpayerType) };
-      const chosenParentId = account.parentId && baseAccounts.some(base => String(base.id) === String(account.parentId))
-        ? account.parentId
-        : undefined;
-      return { ...normalizedAccount, parentId: chosenParentId ?? fixedHierarchyParent(normalizedAccount, baseAccounts, businessType) };
-    });
-    // Override saves only what is in the edited upload: the uploaded postable accounts
-    // plus the hierarchy levels (1st / 2nd / 3rd) they sit under. Every other default
-    // account, including unused hierarchy levels, is removed — and the remaining
-    // 2nd/3rd hierarchy groups are renumbered sequentially so not-applicable groups
-    // leave no gaps. Merge keeps the full base and never renumbers existing hierarchy.
-    let keptBase = baseAccounts;
-    let finalAccounts: CoaAccount[];
-    if (overwrite) {
-      const applyOptions = getCoaCategoryOptions(
-        isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
-        businessType,
-        fixedAccounts
-      );
-      const recoded = recodeReviewWithHierarchy(categorised, fixedAccounts, format, applyOptions);
-      keptBase = recoded.hierarchy;
-      finalAccounts = recoded.postable.map(account => ({
-        ...account,
-        parentId: account.parentId ? (recoded.hierarchyIdMap.get(String(account.parentId)) || account.parentId) : undefined,
-      }));
-    } else {
-      // Merge: keep the full base (existing accounts + fixed hierarchy) so codes
-      // are assigned without colliding with existing accounts.
-      finalAccounts = recodeImportedReviewAccounts(categorised, format, keptBase);
-    }
-    const analysis = pendingUploadAnalysis;
-
-    clearPendingUploadReview();
-
-    if (!finalAccounts.length) {
-      showToast('No valid postable account titles were found in the uploaded file.');
+    if (!reviewAccounts.length) {
+      showToast('No accounts to apply.');
       return;
     }
 
-    // De-duplicate by account title + parent category so repeated uploads do not
-    // create duplicate posting accounts in the fixed hierarchy.
-    const existingKeys = new Set(keptBase.map(a => `${fixedTitleKey(a.name)}::${a.parentId || ''}`));
-    const uniqueFinalAccounts = finalAccounts.filter(a => {
-      const key = `${fixedTitleKey(a.name)}::${a.parentId || ''}`;
-      if (existingKeys.has(key)) return false;
-      existingKeys.add(key);
-      return true;
-    });
-    const saved = await handleSaveAccounts([...keptBase, ...uniqueFinalAccounts]);
-    if (!saved) return;
-
-    // Auto-populate the asset lapsing schedule from uploaded PPE accounts +
-    // their Accumulated Depreciation contra-account opening balances.
-    let lapsingAdded = 0;
-    try {
-      const lapsingEntries = buildLapsingEntriesFromPpe(uniqueFinalAccounts, keptBase, currentClient?.assetLapsingSchedule || []);
-      lapsingAdded = lapsingEntries.length;
-      if (lapsingAdded > 0 && saveAssetLapsingSchedule) {
-        await saveAssetLapsingSchedule([...(currentClient?.assetLapsingSchedule || []), ...lapsingEntries]);
-      }
-    } catch (err) {
-      console.warn('Lapsing schedule auto-populate failed:', err);
+    if (overwrite && postedAccountIds.size > 0) {
+      const ok = window.confirm(
+        `Warning: This client already has posted transactions in ${postedAccountIds.size} account(s).\n\n` +
+        `Replacing the Chart of Accounts may orphan existing GL postings. Consider using "Merge" instead.\n\n` +
+        `Proceed with Override anyway?`
+      );
+      if (!ok) return;
     }
 
-    const notes = [
-      analysis?.generatedCodes ? `${analysis.generatedCodes} detected/generated code${analysis.generatedCodes === 1 ? '' : 's'}` : '',
-      analysis?.inferredTypes ? `${analysis.inferredTypes} type${analysis.inferredTypes === 1 ? '' : 's'} inferred` : '',
-      analysis?.detectedOpeningBalances ? `${analysis.detectedOpeningBalances} opening balance${analysis.detectedOpeningBalances === 1 ? '' : 's'} detected` : '',
-      analysis?.skipped ? `${analysis.skipped} row${analysis.skipped === 1 ? '' : 's'} skipped` : '',
-      lapsingAdded ? `${lapsingAdded} PPE asset${lapsingAdded === 1 ? '' : 's'} added to lapsing schedule` : '',
-    ].filter(Boolean).join(' • ');
+    setSavingUpload(true);
+    try {
+      const format = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
+      const fixedAccounts = defaultAccountsFor(
+        currentClient?.taxpayerClassification,
+        format,
+        currentClient?.industry,
+        currentClient?.vatRegistrationType
+      );
+      const droppedGroupIds = new Set<string>();
+      if (!overwrite && currentClient?.accounts?.length) {
+        getCoaCategoryOptions(
+          isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
+          resolveCoaTemplateBusinessType(currentClient?.industry),
+          fixedAccounts
+        ).filter(option => option.depth === 2 && !accounts.some(existing => String(existing.id) === String(option.id)))
+          .forEach(option => droppedGroupIds.add(String(option.id)));
+      }
+      const underDroppedGroup = (account: CoaAccount): boolean => {
+        let current: CoaAccount | undefined = account;
+        for (let guard = 0; current && guard < 20; guard++) {
+          if (droppedGroupIds.has(String(current.id))) return true;
+          const parentId: string | undefined = current.parentId;
+          current = parentId ? fixedAccounts.find(a => String(a.id) === String(parentId)) : undefined;
+        }
+        return false;
+      };
+      const businessType = resolveCoaTemplateBusinessType(currentClient?.industry);
+      const baseAccounts = overwrite
+        ? fixedAccounts
+        : [...fixedAccounts.filter(def => !underDroppedGroup(def)), ...accounts.filter(existing => !fixedAccounts.some(def => String(def.id) === String(existing.id)))];
 
-    showToast(`${overwrite ? 'Chart of Accounts replaced with' : 'Uploaded'} ${uniqueFinalAccounts.length} postable account${uniqueFinalAccounts.length === 1 ? '' : 's'}${notes ? ` • ${notes}` : ''}.`);
+      const categorised = reviewAccounts
+        .filter(account => String(account.name || '').trim().length > 0)
+        .map(account => {
+          const cleanName = String(account.name || '').trim();
+          const normalizedType = normalizeUploadedType(account.type).type;
+          const taxpayerType = isIndividualTaxpayer(currentClient?.taxpayerClassification)
+            ? (normalizedType === 'Equity' ? 'Capital' : normalizedType)
+            : (normalizedType === 'Capital' ? 'Equity' : normalizedType);
+          // Preserve explicit contra-account normalSide (e.g. Accumulated Depreciation, Drawings, Sales Returns)
+          const resolvedNormalSide = account.normalSide || inferNormalSide(taxpayerType, cleanName);
+          const normalizedAccount = { ...account, name: cleanName, type: taxpayerType, normalSide: resolvedNormalSide };
+          const chosenParentId = account.parentId && baseAccounts.some(base => String(base.id) === String(account.parentId))
+            ? account.parentId
+            : undefined;
+          return { ...normalizedAccount, parentId: chosenParentId ?? fixedHierarchyParent(normalizedAccount, baseAccounts, businessType) };
+        });
+
+      let keptBase = baseAccounts;
+      let finalAccounts: CoaAccount[];
+      if (overwrite) {
+        const applyOptions = getCoaCategoryOptions(
+          isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
+          businessType,
+          fixedAccounts
+        );
+        const recoded = recodeReviewWithHierarchy(categorised, fixedAccounts, format, applyOptions);
+        keptBase = recoded.hierarchy;
+        finalAccounts = recoded.postable.map(account => ({
+          ...account,
+          parentId: account.parentId ? (recoded.hierarchyIdMap.get(String(account.parentId)) || account.parentId) : undefined,
+        }));
+      } else {
+        finalAccounts = recodeImportedReviewAccounts(categorised, format, keptBase);
+      }
+
+      if (!finalAccounts.length) {
+        showToast('No valid postable account titles were found in the uploaded file.');
+        return;
+      }
+
+      const existingKeys = new Set(keptBase.map(a => `${fixedTitleKey(a.name)}::${a.parentId || ''}`));
+      const uniqueFinalAccounts = finalAccounts.filter(a => {
+        const key = `${fixedTitleKey(a.name)}::${a.parentId || ''}`;
+        if (existingKeys.has(key)) return false;
+        existingKeys.add(key);
+        return true;
+      });
+
+      const analysis = pendingUploadAnalysis;
+      // Persist BEFORE closing the modal so a failed save never discards the user's review edits.
+      const saved = await handleSaveAccounts([...keptBase, ...uniqueFinalAccounts]);
+      if (!saved) return;
+
+      clearPendingUploadReview();
+      setReviewSearch('');
+
+      // Auto-populate the asset lapsing schedule from uploaded PPE accounts +
+      // their Accumulated Depreciation contra-account opening balances.
+      let lapsingAdded = 0;
+      try {
+        const lapsingEntries = buildLapsingEntriesFromPpe(uniqueFinalAccounts, keptBase, currentClient?.assetLapsingSchedule || []);
+        lapsingAdded = lapsingEntries.length;
+        if (lapsingAdded > 0 && saveAssetLapsingSchedule) {
+          await saveAssetLapsingSchedule([...(currentClient?.assetLapsingSchedule || []), ...lapsingEntries]);
+        }
+      } catch (err) {
+        console.warn('Lapsing schedule auto-populate failed:', err);
+      }
+
+      const notes = [
+        analysis?.generatedCodes ? `${analysis.generatedCodes} detected/generated code${analysis.generatedCodes === 1 ? '' : 's'}` : '',
+        analysis?.inferredTypes ? `${analysis.inferredTypes} type${analysis.inferredTypes === 1 ? '' : 's'} inferred` : '',
+        analysis?.detectedOpeningBalances ? `${analysis.detectedOpeningBalances} opening balance${analysis.detectedOpeningBalances === 1 ? '' : 's'} detected` : '',
+        analysis?.skipped ? `${analysis.skipped} row${analysis.skipped === 1 ? '' : 's'} skipped` : '',
+        lapsingAdded ? `${lapsingAdded} PPE asset${lapsingAdded === 1 ? '' : 's'} added to lapsing schedule` : '',
+      ].filter(Boolean).join(' • ');
+
+      showToast(`${overwrite ? 'Chart of Accounts replaced with' : 'Uploaded'} ${uniqueFinalAccounts.length} postable account${uniqueFinalAccounts.length === 1 ? '' : 's'}${notes ? ` • ${notes}` : ''}.`);
+    } finally {
+      setSavingUpload(false);
+    }
   };
 
   const handleDelete = async (id: string) => {
     if (!canCoaAction('delete')) { showToast('Your profile does not have permission to delete accounts.'); return; }
     if (undeletableHierarchyIds.has(id)) { showToast(FIXED_HIERARCHY_NO_DELETE_MESSAGE); return; }
+
+    // PSA 230 / BIR CAS audit trail protection: never hard-delete an account
+    // that already has posted GL, Sales, Purchases, or Journal Voucher activity.
+    if (postedAccountIds.has(String(id))) {
+      const target = accounts.find(a => String(a.id) === String(id));
+      const archive = window.confirm(
+        `Account "${target?.id || id} — ${target?.name || ''}" has posted transactions and cannot be permanently deleted (PSA 230 / BIR CAS audit trail).\n\n` +
+        `Would you like to hide (deactivate) it instead so historical postings remain intact?`
+      );
+      if (archive) {
+        const hiddenAccounts = accounts.map(a => (String(a.id) === String(id) ? { ...a, hidden: true } : a));
+        const saved = await handleSaveAccounts(hiddenAccounts);
+        if (saved) showToast(`Account "${target?.name || id}" hidden (archived).`);
+      }
+      return;
+    }
+
     const hasChildren = accounts.some(a => a.parentId === id);
-    // Auto-close the gap: if this account sat evenly between two neighbors, shift
-    // every later code in its group down by one step (safe — collisions abort).
-    // Deleting a hierarchy group (1st/2nd/3rd level) must not renumber the other
-    // hierarchy codes, so the gap-closing renumber is skipped for any hierarchy node.
     const closeGap = hierarchyNodeIds.has(id)
       ? { accounts, renames: new Map<string, string>() }
       : shiftDownAfterDeletion(accounts, id);
     const renames = closeGap.renames;
-    // shiftDownAfterDeletion only returns a list without the deleted account when it
-    // renumbers; in every other case the account itself must still be removed here
-    // (previously it was left in place, so the delete appeared to do nothing).
     const shiftedAccounts = renames.size > 0
       ? closeGap.accounts
       : accounts.filter(a => a.id !== id).map(a => a.parentId === id ? { ...a, parentId: undefined } : a);
@@ -2089,8 +2166,6 @@ export function ChartOfAccounts() {
     const saved = await handleSaveAccounts(shiftedAccounts);
     if (!saved) return;
 
-    // Cascade every renumbered code into the journal voucher lines so GL
-    // postings stay linked to the right account.
     for (const [from, to] of renames) {
       await renameVoucherLinesAccountId(from, to);
     }
@@ -2100,35 +2175,36 @@ export function ChartOfAccounts() {
   };
 
   const handleSaveEdit = async (oldId: string) => {
+    if (savingEdit) return;
     if (!canCoaAction('edit')) { showToast('Your profile does not have permission to edit accounts.'); return; }
     if (lockedHierarchyIds.has(oldId)) { showToast(FIXED_HIERARCHY_MESSAGE); return; }
     const selectedTypePermission = coaTypeOptions.find((option) => option.value === editType)?.permission;
     if (!selectedTypePermission || !canCoaDropdown('account_type', selectedTypePermission)) { showToast('This account type is not permitted for your profile.'); return; }
-    if (!editCode || !editName) {
-      alert("Please fill out Account Code and Name.");
+    const cleanCode = editCode.trim();
+    const cleanName = editName.trim();
+    if (!cleanCode || !cleanName) {
+      showToast('Please fill out Account Code and Account Title.');
       return;
     }
 
-    // As with adding a new account, a taken code doesn't have to block the save —
-    // offer to bump the existing occupant to the next free code instead.
     let workingAccounts = accounts;
     let resolvedParentId = editParentId || undefined;
-    // Every code that changes during this edit must be cascaded to
-    // journal_voucher_lines.account_id or those postings get orphaned.
+    // IMPORTANT: When moving oldId into an occupied code (conflicting.id === cleanCode),
+    // we MUST cascade `conflicting.id -> shiftedCode` BEFORE `oldId -> cleanCode`,
+    // otherwise the second rename would move BOTH accounts' JV lines to shiftedCode!
     const renames: Array<[string, string]> = [];
-    if (editCode !== oldId) {
+    if (cleanCode !== oldId) {
       const codeChangeOk = confirm(
-        `Changing the account code from "${oldId}" to "${editCode}" will also update every journal voucher line that references "${oldId}".\n\nProceed?`
+        `Changing the account code from "${oldId}" to "${cleanCode}" will also update every journal voucher line that references "${oldId}".\n\nProceed?`
       );
       if (!codeChangeOk) return;
-      renames.push([oldId, editCode]);
 
-      const conflicting = accounts.find(a => a.id === editCode && a.id !== oldId);
+      const conflicting = accounts.find(a => a.id === cleanCode && a.id !== oldId);
       if (conflicting) {
-        const shiftedCode = nextAvailableCode(editCode, accounts.map(a => a.id));
+        const shiftedCode = nextAvailableCode(cleanCode, accounts.map(a => a.id));
         const proceed = confirm(
-          `Account code "${editCode}" is already used by "${conflicting.name}".\n\n` +
-          `Move this account to "${editCode}" and shift "${conflicting.name}" to "${shiftedCode}"?`
+          `Account code "${cleanCode}" is already used by "${conflicting.name}".\n\n` +
+          `Move this account to "${cleanCode}" and shift "${conflicting.name}" to "${shiftedCode}"?`
         );
         if (!proceed) return;
         renames.push([conflicting.id, shiftedCode]);
@@ -2139,16 +2215,17 @@ export function ChartOfAccounts() {
         });
         if (resolvedParentId === conflicting.id) resolvedParentId = shiftedCode;
       }
+      renames.push([oldId, cleanCode]);
     }
 
-    const parsedOpening = parseFloat(editOpeningBalance);
-    const openingBalance = editOpeningBalance !== ''
+    const trimmedOpening = editOpeningBalance.trim();
+    const parsedOpening = parseFloat(trimmedOpening);
+    const openingBalance = trimmedOpening !== ''
       ? (Number.isFinite(parsedOpening) ? parsedOpening : 0)
       : undefined;
 
     const updatedAccounts = workingAccounts.map(a => {
       if (a.id === oldId) {
-        // Collect custom fields
         const customFields: Record<string, any> = {};
         Object.keys(editCustomValues).forEach(key => {
           customFields[key] = editCustomValues[key];
@@ -2156,40 +2233,43 @@ export function ChartOfAccounts() {
 
         return {
           ...a,
-          id: editCode,
-          name: editName,
+          id: cleanCode,
+          name: cleanName,
           type: editType,
           normalSide: editNormalSide,
           parentId: resolvedParentId,
-          // Income / Costs / Expense keep a Previous Year Balance only; never an opening balance.
+          // Income / Costs / Expense keep a Previous Year Balance only (clearing the input clears it cleanly).
           ...(isNominalAccountType(editType)
-            ? { openingBalance: undefined, previousYearBalance: openingBalance ?? a.previousYearBalance ?? a.openingBalance }
-            : { openingBalance: openingBalance ?? undefined, previousYearBalance: undefined }),
+            ? { openingBalance: undefined, previousYearBalance: openingBalance }
+            : { openingBalance, previousYearBalance: undefined }),
           ...customFields
         };
       } else if (a.parentId === oldId) {
         return {
           ...a,
-          parentId: editCode
+          parentId: cleanCode
         };
       }
       return a;
     });
 
-    const saved = await handleSaveAccounts(updatedAccounts);
-    if (!saved) return;
+    setSavingEdit(true);
+    try {
+      const saved = await handleSaveAccounts(updatedAccounts);
+      if (!saved) return;
 
-    // Cascade every code rename into the journal voucher lines so GL postings
-    // stay linked. Done after a successful save; failures are logged (non-fatal).
-    for (const [from, to] of renames) {
-      await renameVoucherLinesAccountId(from, to);
+      for (const [from, to] of renames) {
+        await renameVoucherLinesAccountId(from, to);
+      }
+
+      setEditingId(null);
+      setEditParentId('');
+      setEditCustomValues({});
+      setEditOpeningBalance('');
+      setEditModalTab('details');
+    } finally {
+      setSavingEdit(false);
     }
-
-    setEditingId(null);
-    setEditParentId('');
-    setEditCustomValues({});
-    setEditOpeningBalance('');
-    setEditModalTab('details');
   };
 
   // Swaps two accounts' codes (and their sub-account branches) so they trade positions in the CoA order.
@@ -2488,6 +2568,20 @@ export function ChartOfAccounts() {
           >
             <Upload className="w-3.5 h-3.5" /> <span className="hidden md:inline">{isUploading ? 'Reading…' : 'Upload Chart of Accounts'}</span>
           </button>}
+          <button
+            type="button"
+            onClick={() =>
+              printReportPage('Chart of Accounts', {
+                orientation: 'landscape',
+                subtitle: `${getClientLegalDisplayName(currentClient)}${currentClient.tin ? ` · TIN: ${currentClient.tin}` : ''}`,
+              })
+            }
+            aria-label="Print Chart of Accounts"
+            title="Print Chart of Accounts (BIR CAS / SEC PBC format)"
+            className="no-print inline-flex items-center gap-1.5 h-8 px-3 text-xs font-semibold rounded-lg border border-border bg-surface text-text-secondary hover:bg-surface-subtle transition-colors"
+          >
+            <Printer className="w-3.5 h-3.5" /> <span className="hidden md:inline">Print COA</span>
+          </button>
           {canCoaAction('add') && <button
             id="add-account-btn"
             type="button"
@@ -2500,6 +2594,38 @@ export function ChartOfAccounts() {
       } />
       <div className="px-0 pt-0 pb-4 flex-1">
       <div>
+        {/* Opening Balance Equilibrium & PAS/PFRS/BIR/SEC Status Strip */}
+        {openingEquilibrium.count > 0 && (
+          <div
+            className={`no-print mb-4 rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+              openingEquilibrium.balanced
+                ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-200'
+                : 'border-rose-300 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/30 text-rose-900 dark:text-rose-200'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-semibold">
+              {openingEquilibrium.balanced ? (
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+              )}
+              <span>
+                {openingEquilibrium.balanced
+                  ? `Opening Balances Balanced (${openingEquilibrium.count} real accounts)`
+                  : `Opening Balances Out of Balance by ₱${Math.abs(openingEquilibrium.diff).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${openingEquilibrium.diff > 0 ? 'Debits exceed Credits' : 'Credits exceed Debits'})`}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums text-[11px]">
+              <span>
+                Dr: <b>₱{openingEquilibrium.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+              </span>
+              <span>
+                Cr: <b>₱{openingEquilibrium.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b>
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Dynamic Column/Category Manager Section */}
         {showColumnManager && (
           <div className="mb-6 p-4 sm:p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800/80 rounded-2xl shadow-sm">
@@ -2661,121 +2787,206 @@ export function ChartOfAccounts() {
                 <p className="text-[10px] text-indigo-800 dark:text-indigo-300 mt-2">Use the template to map accounts to their hierarchy. Upload only posting/detail accounts; mark Postable as YES. Hierarchy rows are guidance and will not be imported when marked NO.</p>
               </div>
 
+              {reviewOpeningEquilibrium.count > 0 && (
+                <div
+                  className={`mb-4 rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    reviewOpeningEquilibrium.balanced
+                      ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-900 dark:text-emerald-200'
+                      : 'border-amber-300 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-semibold">
+                    {reviewOpeningEquilibrium.balanced ? (
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    )}
+                    <span>
+                      {reviewOpeningEquilibrium.balanced
+                        ? `Uploaded Opening Balances Balanced (${reviewOpeningEquilibrium.count} real accounts)`
+                        : `Uploaded Opening Balances Differ by ₱${Math.abs(reviewOpeningEquilibrium.diff).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} — check Debit/Credit sides or balances below`}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
+                    <span>Dr: <b>₱{reviewOpeningEquilibrium.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>
+                    <span>Cr: <b>₱{reviewOpeningEquilibrium.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</b></span>
+                  </div>
+                </div>
+              )}
+
               {pendingReviewAccounts.length > 0 && (
                 <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden mb-5">
-                  <div className="px-3 py-2 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700">
-                    <div className="text-[10px] uppercase font-bold tracking-wide text-slate-500">Edit before applying</div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Change an account's type, choose its 2nd and 3rd hierarchy level, or move it within its group. The list automatically rearranges into the default format sequence, and account codes auto-adjust — when a 2nd/3rd hierarchy group is not applicable (unused), the remaining groups are renumbered with no gaps. Codes stay 6 characters.</div>
+                  <div className="px-3 py-2 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[10px] uppercase font-bold tracking-wide text-slate-500">Edit before applying ({pendingReviewAccounts.length} rows)</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Edit titles, types, Dr/Cr normal side (for contra accounts), hierarchy levels, or opening balances, or remove unwanted rows before applying.</div>
+                    </div>
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={reviewSearch}
+                        onChange={e => setReviewSearch(e.target.value)}
+                        placeholder="Filter uploaded rows…"
+                        className="pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 outline-none focus:ring-1 focus:ring-indigo-500 w-48"
+                      />
+                    </div>
                   </div>
-                  <div className="grid grid-cols-[32px_80px_minmax(0,1fr)_110px_minmax(95px,0.55fr)_minmax(165px,0.9fr)_minmax(190px,1fr)_115px_72px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500">
-                    <div>#</div><div>Code</div><div>Account Title</div><div>Type</div><div>1st Hierarchy</div><div>2nd Hierarchy</div><div>3rd Hierarchy</div><div className="text-right">Opening / Prev. Year Bal.</div><div className="text-center">Move</div>
-                  </div>
-                  <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                    {pendingReviewAccounts.map((account, index) => {
-                      const sameTypeIndexes = pendingReviewAccounts
-                        .map((item, itemIndex) => item.type === account.type ? itemIndex : -1)
-                        .filter(itemIndex => itemIndex >= 0);
-                      const positionInType = sameTypeIndexes.indexOf(index);
-                      const canMoveUp = positionInType > 0;
-                      const canMoveDown = positionInType >= 0 && positionInType < sameTypeIndexes.length - 1;
-                      return (
-                        <div key={`${account.id}-${index}`} className="grid grid-cols-[32px_80px_minmax(0,1fr)_110px_minmax(95px,0.55fr)_minmax(165px,0.9fr)_minmax(190px,1fr)_115px_72px] gap-2 px-3 py-2 items-center text-xs">
-                          <div className="text-[10px] text-slate-400 font-mono">{index + 1}</div>
-                          <div className="font-mono font-bold text-indigo-700 dark:text-indigo-300" title="Automatically assigned under its hierarchy parent">{account.id}</div>
-                          <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">{displayCoaAccountName(account.name)}</div>
-                          <div>
-                            <select
-                              value={account.type}
-                              onChange={e => updatePendingReviewType(account.id, e.target.value)}
-                              className="w-full form-input text-xs py-1.5 px-2 bg-white dark:bg-slate-800"
-                            >
-                              {ACCOUNT_TYPES.filter(type => type !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital')).map(type => (
-                                <option key={type} value={type}>{type}</option>
-                              ))}
-                            </select>
-                          </div>
-                          {(() => {
-                            // 1st = statement section (ASSETS), 2nd = classification (CURRENT ASSETS),
-                            // 3rd = account group (CASH AND CASH EQUIVALENTS), all from COA-CATEGORY.txt.
-                            const section = reviewCategoryOptions.filter(option => categoryAcceptsType(option.type, account.type));
-                            const first = section.find(option => option.depth === 0);
-                            const selectedIndex = section.findIndex(option => option.id === account.parentId);
-                            const selected = selectedIndex >= 0 ? section[selectedIndex] : undefined;
-                            const secondOptions = section.filter(option => option.depth === 1);
-                            let second = selected && selected.depth === 1 ? selected : undefined;
-                            if (selected && selected.depth >= 2) {
-                              for (let i = selectedIndex - 1; i >= 0; i--) { if (section[i].depth === 1) { second = section[i]; break; } }
-                            }
-                            const thirdOptions: typeof section = [];
-                            if (second) {
-                              for (let i = section.indexOf(second) + 1; i < section.length && section[i].depth >= 2; i++) thirdOptions.push(section[i]);
-                            }
-                            const third = selected && selected.depth >= 2 ? selected : undefined;
-                            const selectClass = 'w-full form-input text-xs py-1.5 px-2 bg-white dark:bg-slate-800 disabled:opacity-50';
-                            return (
-                              <>
-                                <div className="text-[10px] leading-4 font-semibold text-slate-600 dark:text-slate-300" title="Fixed — follows the account type">{first ? displayCoaAccountName(first.title) : '—'}</div>
-                                <div>
-                                  <select
-                                    value={second?.id || ''}
-                                    disabled={secondOptions.length === 0}
-                                    onChange={e => updatePendingReviewCategory(account.id, e.target.value || first?.id || '')}
-                                    className={selectClass}
-                                    title="Choose the 2nd hierarchy level"
-                                  >
-                                    <option value="">{secondOptions.length === 0 ? '—' : '(none)'}</option>
-                                    {secondOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
-                                  </select>
-                                </div>
-                                <div>
-                                  <select
-                                    value={third?.id || ''}
-                                    disabled={thirdOptions.length === 0}
-                                    onChange={e => updatePendingReviewCategory(account.id, e.target.value || second?.id || first?.id || '')}
-                                    className={selectClass}
-                                    title="Choose the 3rd hierarchy level"
-                                  >
-                                    <option value="">{thirdOptions.length === 0 ? '—' : '(none)'}</option>
-                                    {thirdOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
-                                  </select>
-                                </div>
-                              </>
-                            );
-                          })()}
-                          <div className="text-right font-mono text-slate-700 dark:text-slate-200">
-                            {(() => {
-                              const v = isNominalAccountType(account.type) ? account.previousYearBalance : account.openingBalance;
-                              return v !== undefined ? (
-                                <>
-                                  {v.toLocaleString('en-PH', { minimumFractionDigits: 2 })}
-                                  {isNominalAccountType(account.type) && <div className="text-[9px] uppercase font-sans text-slate-400">Prev. year</div>}
-                                </>
-                              ) : '—';
-                            })()}
-                          </div>
-                          <div className="flex items-center justify-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => movePendingReviewAccount(account.id, -1)}
-                              disabled={!canMoveUp}
-                              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
-                              title={canMoveUp ? 'Move up within account type' : 'Already first in this section'}
-                            >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => movePendingReviewAccount(account.id, 1)}
-                              disabled={!canMoveDown}
-                              className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
-                              title={canMoveDown ? 'Move down within account type' : 'Already last in this section'}
-                            >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                  <div className="overflow-x-auto">
+                    <div className="min-w-[1060px]">
+                      <div className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500">
+                        <div>#</div><div>Code</div><div>Account Title</div><div>Type</div><div className="text-center">Side</div><div>1st Hierarchy</div><div>2nd Hierarchy</div><div>3rd Hierarchy</div><div className="text-right">Opening / Prev. Bal.</div><div className="text-center">Actions</div>
+                      </div>
+                      <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                        {pendingReviewAccounts.map((account, index) => {
+                          const q = reviewSearch.trim().toLowerCase();
+                          if (q && !`${account.id} ${account.name} ${account.type}`.toLowerCase().includes(q)) return null;
+                          const sameTypeIndexes = pendingReviewAccounts
+                            .map((item, itemIndex) => item.type === account.type ? itemIndex : -1)
+                            .filter(itemIndex => itemIndex >= 0);
+                          const positionInType = sameTypeIndexes.indexOf(index);
+                          const canMoveUp = positionInType > 0;
+                          const canMoveDown = positionInType >= 0 && positionInType < sameTypeIndexes.length - 1;
+                          const effectiveSide = account.normalSide || inferNormalSide(account.type, account.name);
+                          const nominal = isNominalAccountType(account.type);
+                          const balVal = nominal ? account.previousYearBalance : account.openingBalance;
+                          return (
+                            <div key={`${account.id}-${index}`} className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs">
+                              <div className="text-[10px] text-slate-400 font-mono">{index + 1}</div>
+                              <div className="font-mono font-bold text-indigo-700 dark:text-indigo-300" title="Automatically assigned under its hierarchy parent">{account.id}</div>
+                              <div>
+                                <input
+                                  type="text"
+                                  value={account.name}
+                                  onChange={e => updatePendingReviewField(account.id, { name: e.target.value })}
+                                  className="w-full form-input text-xs py-1 px-2 bg-white dark:bg-slate-800 font-semibold"
+                                  aria-label={`Account title row ${index + 1}`}
+                                />
+                              </div>
+                              <div>
+                                <select
+                                  value={account.type}
+                                  onChange={e => updatePendingReviewType(account.id, e.target.value)}
+                                  className="w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800"
+                                >
+                                  {ACCOUNT_TYPES.filter(type => type !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital')).map(type => (
+                                    <option key={type} value={type}>{type}</option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => updatePendingReviewField(account.id, { normalSide: effectiveSide === 'debit' ? 'credit' : 'debit' })}
+                                  title="Click to toggle Debit / Credit normal side (useful for contra accounts)"
+                                  className={`px-2 py-1 rounded-md text-[10px] font-bold uppercase border transition-colors ${
+                                    effectiveSide === 'debit'
+                                      ? 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
+                                      : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                  }`}
+                                >
+                                  {effectiveSide === 'debit' ? 'Dr' : 'Cr'}
+                                </button>
+                              </div>
+                              {(() => {
+                                const section = reviewCategoryOptions.filter(option => categoryAcceptsType(option.type, account.type));
+                                const first = section.find(option => option.depth === 0);
+                                const selectedIndex = section.findIndex(option => option.id === account.parentId);
+                                const selected = selectedIndex >= 0 ? section[selectedIndex] : undefined;
+                                const secondOptions = section.filter(option => option.depth === 1);
+                                let second = selected && selected.depth === 1 ? selected : undefined;
+                                if (selected && selected.depth >= 2) {
+                                  for (let i = selectedIndex - 1; i >= 0; i--) { if (section[i].depth === 1) { second = section[i]; break; } }
+                                }
+                                const thirdOptions: typeof section = [];
+                                if (second) {
+                                  for (let i = section.indexOf(second) + 1; i < section.length && section[i].depth >= 2; i++) thirdOptions.push(section[i]);
+                                }
+                                const third = selected && selected.depth >= 2 ? selected : undefined;
+                                const selectClass = 'w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800 disabled:opacity-50';
+                                return (
+                                  <>
+                                    <div className="text-[10px] leading-4 font-semibold text-slate-600 dark:text-slate-300" title="Fixed — follows the account type">{first ? displayCoaAccountName(first.title) : '—'}</div>
+                                    <div>
+                                      <select
+                                        value={second?.id || ''}
+                                        disabled={secondOptions.length === 0}
+                                        onChange={e => updatePendingReviewCategory(account.id, e.target.value || first?.id || '')}
+                                        className={selectClass}
+                                        title="Choose the 2nd hierarchy level"
+                                      >
+                                        <option value="">{secondOptions.length === 0 ? '—' : '(none)'}</option>
+                                        {secondOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
+                                      </select>
+                                    </div>
+                                    <div>
+                                      <select
+                                        value={third?.id || ''}
+                                        disabled={thirdOptions.length === 0}
+                                        onChange={e => updatePendingReviewCategory(account.id, e.target.value || second?.id || first?.id || '')}
+                                        className={selectClass}
+                                        title="Choose the 3rd hierarchy level"
+                                      >
+                                        <option value="">{thirdOptions.length === 0 ? '—' : '(none)'}</option>
+                                        {thirdOptions.map(option => <option key={option.id} value={option.id}>{displayCoaAccountName(option.title)}</option>)}
+                                      </select>
+                                    </div>
+                                  </>
+                                );
+                              })()}
+                              <div>
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={balVal !== undefined ? balVal : ''}
+                                  placeholder="0.00"
+                                  onChange={e => {
+                                    const raw = e.target.value.trim();
+                                    const parsed = raw === '' ? undefined : (Number.isFinite(parseFloat(raw)) ? parseFloat(raw) : 0);
+                                    updatePendingReviewField(
+                                      account.id,
+                                      nominal
+                                        ? { previousYearBalance: parsed, openingBalance: undefined }
+                                        : { openingBalance: parsed, previousYearBalance: undefined }
+                                    );
+                                  }}
+                                  className="w-full form-input text-xs py-1 px-2 text-right font-mono tabular-nums bg-white dark:bg-slate-800"
+                                  title={nominal ? 'Previous Year Balance (Nominal)' : 'Opening Balance (Real)'}
+                                />
+                              </div>
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => movePendingReviewAccount(account.id, -1)}
+                                  disabled={!canMoveUp}
+                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
+                                  title={canMoveUp ? 'Move up within account type' : 'Already first in this section'}
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => movePendingReviewAccount(account.id, 1)}
+                                  disabled={!canMoveDown}
+                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
+                                  title={canMoveDown ? 'Move down within account type' : 'Already last in this section'}
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => removePendingReviewAccount(account.id)}
+                                  className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/30"
+                                  title="Exclude this row from upload"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
                 </div>
               )}
@@ -2788,13 +2999,28 @@ export function ChartOfAccounts() {
               )}
 
               <div className="flex flex-col sm:flex-row gap-2.5">
-                <button onClick={() => applyPendingUpload(true)} className="sm:flex-1 bg-red-600 hover:bg-red-700 text-white font-bold text-sm px-4 py-2.5 rounded-lg transition-colors">
-                  Override — Replace Current COA
+                <button
+                  type="button"
+                  disabled={savingUpload || pendingReviewAccounts.length === 0}
+                  onClick={() => applyPendingUpload(true)}
+                  className="sm:flex-1 bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-lg transition-colors"
+                >
+                  {savingUpload ? 'Saving Chart of Accounts…' : 'Override — Replace Current COA'}
                 </button>
-                <button onClick={() => applyPendingUpload(false)} className="sm:flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-sm px-4 py-2.5 rounded-lg transition-colors">
-                  Merge — Keep Existing + Add
+                <button
+                  type="button"
+                  disabled={savingUpload || pendingReviewAccounts.length === 0}
+                  onClick={() => applyPendingUpload(false)}
+                  className="sm:flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-sm px-4 py-2.5 rounded-lg transition-colors"
+                >
+                  {savingUpload ? 'Saving Chart of Accounts…' : 'Merge — Keep Existing + Add'}
                 </button>
-                <button onClick={clearPendingUploadReview} className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-200 font-bold text-sm px-4 py-2.5 rounded-lg transition-colors">
+                <button
+                  type="button"
+                  disabled={savingUpload}
+                  onClick={() => { clearPendingUploadReview(); setReviewSearch(''); }}
+                  className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 disabled:opacity-50 text-slate-600 dark:text-slate-200 font-bold text-sm px-4 py-2.5 rounded-lg transition-colors"
+                >
                   Cancel
                 </button>
               </div>
@@ -3081,11 +3307,13 @@ export function ChartOfAccounts() {
                 >
                   Cancel
                 </button>
-                <button 
+                <button
+                  type="button"
+                  disabled={savingEdit}
                   onClick={() => handleSaveEdit(editingId)}
-                  className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs transition-colors shadow-sm"
+                  className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 text-white font-bold rounded-xl text-xs transition-colors shadow-sm"
                 >
-                  Save Changes
+                  {savingEdit ? 'Saving…' : 'Save Changes'}
                 </button>
               </div>
             </div>
