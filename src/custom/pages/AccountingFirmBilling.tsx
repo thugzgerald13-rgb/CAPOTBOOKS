@@ -165,7 +165,10 @@ export default function AccountingFirmBilling() {
   const [payReceiptNo, setPayReceiptNo] = useState<string>('');
   const [showAdvancesModal, setShowAdvancesModal] = useState<boolean>(false);
   const [advancesSearch, setAdvancesSearch] = useState<string>('');
+  const [advancesTab, setAdvancesTab] = useState<'all' | 'bir' | 'statutory' | 'other'>('all');
   const [selectedAdvancePurchaseIds, setSelectedAdvancePurchaseIds] = useState<string[]>([]);
+  const [birAdvanceAccountId, setBirAdvanceAccountId] = useState<string>('');
+  const [statutoryAdvanceAccountId, setStatutoryAdvanceAccountId] = useState<string>('');
   // The E-Invoice tab is intentionally hidden; EIS actions remain available where permitted.
   const [activeTab, setActiveTab] = useState<'billing' | 'soa'>('billing');
   const [templateId, setTemplateId] = useState<string>('builtin-standard-blue');
@@ -217,6 +220,65 @@ export default function AccountingFirmBilling() {
   const defaultAdvanceAccountId = defaultAdvanceAccount ? String(defaultAdvanceAccount.id) : '';
   const defaultAdvanceAccountTitle = defaultAdvanceAccount?.name || '';
 
+  // Persist per-category default Advance Accounts (BIR Tax vs Statutory) per firm client.
+  useEffect(() => {
+    if (!currentClientId) return;
+    try {
+      const savedBir = localStorage.getItem(`capotbooks_firm_adv_acct_${currentClientId}_bir`) || '';
+      const savedStat = localStorage.getItem(`capotbooks_firm_adv_acct_${currentClientId}_statutory`) || '';
+      const validBir = advanceAccountOptions.find(a => String(a.id) === savedBir)
+        || advanceAccountOptions.find(a => /\bbir\b|tax/i.test(String(a.name || '')));
+      const validStat = advanceAccountOptions.find(a => String(a.id) === savedStat)
+        || advanceAccountOptions.find(a => /\b(sss|hdmf|pag[\s-]?ibig|philhealth|phic|statutory)\b/i.test(String(a.name || '')));
+      setBirAdvanceAccountId(validBir ? String(validBir.id) : '');
+      setStatutoryAdvanceAccountId(validStat ? String(validStat.id) : '');
+    } catch {
+      // ignore storage read errors
+    }
+  }, [currentClientId, advanceAccountOptions]);
+
+  const handleSaveCategoryAdvanceAccount = (category: 'bir' | 'statutory', accountId: string) => {
+    if (!canBillingAction('edit')) {
+      showToast('Your profile does not have permission to change default Advance Accounts.');
+      return;
+    }
+    const selected = advanceAccountOptions.find(a => String(a.id) === accountId);
+    const nextId = selected ? String(selected.id) : '';
+    if (category === 'bir') setBirAdvanceAccountId(nextId);
+    else setStatutoryAdvanceAccountId(nextId);
+    if (currentClientId) {
+      try {
+        localStorage.setItem(`capotbooks_firm_adv_acct_${currentClientId}_${category}`, nextId);
+      } catch {
+        // ignore storage write errors
+      }
+    }
+    const label = category === 'bir' ? 'BIR Tax Advances' : 'Statutory Advances (SSS / PHIC / HDMF)';
+    showToast(selected ? `Default ${label} account saved: ${selected.name}.` : `Default ${label} account cleared.`);
+  };
+
+  const getDefaultAdvanceAccountFor = (category?: 'bir' | 'statutory' | 'other') => {
+    if (category === 'bir') {
+      const match = advanceAccountOptions.find(a => String(a.id) === birAdvanceAccountId);
+      if (match) return { id: String(match.id), title: match.name };
+    }
+    if (category === 'statutory') {
+      const match = advanceAccountOptions.find(a => String(a.id) === statutoryAdvanceAccountId);
+      if (match) return { id: String(match.id), title: match.name };
+    }
+    return { id: defaultAdvanceAccountId, title: defaultAdvanceAccountTitle };
+  };
+
+  const classifyAdvanceCategory = (text: string): 'bir' | 'statutory' | 'other' => {
+    if (/\b(bir|efps|ebir|ebirforms|2550[mq]?|2551[mq]?|1601[cef]|1604[cef]|1701[aq]?|1702[q]?|0619[ef]|0605|2307|2000|withholding\s+tax|income\s+tax|percentage\s+tax|vat\s+payment|bir\s+tax)\b/i.test(text)) {
+      return 'bir';
+    }
+    if (/\b(sss|hdmf|pag[\s-]?ibig|philhealth|phic|prn|statutory|social\s+security|mandatory\s+contribution)\b/i.test(text)) {
+      return 'statutory';
+    }
+    return 'other';
+  };
+
   // Accounting-firm helper: find disbursements in Purchases/CDJ posted to any
   // Advance / Receivable account (or SSS/HDMF/PhilHealth/BIR advance) that have
   // not yet been pulled into an existing Billing Invoice.
@@ -240,9 +302,13 @@ export default function AccountingFirmBilling() {
         const acctLower = String(p.accountTitle || '').trim().toLowerCase();
         const detailsLower = `${p.supplierName || ''} ${p.transactionDetails || ''} ${p.invoiceNo || ''}`.toLowerCase();
         const isAdvAccount = advTitles.has(acctLower) || /advance|reimburs|receivable|due from client/i.test(acctLower);
-        const isStatutoryKeyword = /\b(sss|hdmf|pag-?ibig|philhealth|phic|bir|efps|2550|1601|1701|1702|0619)\b/i.test(detailsLower);
+        const isStatutoryKeyword = /\b(sss|hdmf|pag-?ibig|philhealth|phic|bir|efps|ebir|2550|2551|1601|1701|1702|0619|0605|prn)\b/i.test(detailsLower);
         return isAdvAccount || (isStatutoryKeyword && /advance|receivable|payable|tax|statutory/i.test(acctLower));
       })
+      .map((p: any) => ({
+        ...p,
+        advanceCategory: classifyAdvanceCategory(`${p.supplierName || ''} ${p.accountTitle || ''} ${p.transactionDetails || ''} ${p.invoiceNo || ''}`),
+      }))
       .sort((a: any, b: any) => String(b.date || '').localeCompare(String(a.date || '')));
   }, [advanceAccountOptions, currentClient?.purchases, invoices, lineItems]);
 
@@ -250,19 +316,23 @@ export default function AccountingFirmBilling() {
     if (selectedAdvancePurchaseIds.length === 0) return;
     const chosen = unbilledAdvances.filter((p: any) => selectedAdvancePurchaseIds.includes(String(p.id)));
     const newLines: BillingInvoiceLineItem[] = chosen.map((p: any) => {
+      const cat: 'bir' | 'statutory' | 'other' = p.advanceCategory || 'other';
       const matchedOpt = advanceAccountOptions.find(
         a => String(a.name || '').trim().toLowerCase() === String(p.accountTitle || '').trim().toLowerCase()
       );
+      const catDefault = getDefaultAdvanceAccountFor(cat);
       const refPart = p.invoiceNo ? ` (${p.invoiceNo})` : '';
       const detailPart = p.transactionDetails ? ` — ${p.transactionDetails}` : '';
-      const desc = `Reimbursement: ${p.supplierName || p.accountTitle || 'Client Advance'}${refPart}${detailPart}`;
+      const prefix = cat === 'bir' ? 'Reimbursement (BIR)' : cat === 'statutory' ? 'Reimbursement (Statutory)' : 'Reimbursement';
+      const desc = `${prefix}: ${p.supplierName || p.accountTitle || 'Client Advance'}${refPart}${detailPart}`;
       const amt = Number(p.amount || 0);
       return {
         id: crypto.randomUUID(),
         description: desc,
         natureBilling: 'Advances',
-        advanceAccountId: matchedOpt ? String(matchedOpt.id) : defaultAdvanceAccountId,
-        advanceAccountTitle: matchedOpt ? matchedOpt.name : defaultAdvanceAccountTitle,
+        advanceCategory: cat,
+        advanceAccountId: matchedOpt ? String(matchedOpt.id) : catDefault.id,
+        advanceAccountTitle: matchedOpt ? matchedOpt.name : catDefault.title,
         postingAccountTitle: '',
         qty: 1,
         unitPrice: amt,
@@ -326,13 +396,17 @@ export default function AccountingFirmBilling() {
 
   const cleanLineItems = lineItems.map(item => {
     const legacyAmount = (Number(item.qty) || 0) * (Number(item.unitPrice) || 0);
+    const isAdv = item.natureBilling === 'Advances';
+    const advCat = isAdv ? (item.advanceCategory || 'other') : undefined;
+    const catDefault = isAdv ? getDefaultAdvanceAccountFor(advCat) : { id: '', title: '' };
     return {
       ...item,
       description: item.description.trim(),
-      natureBilling: (item.natureBilling === 'Advances' ? 'Advances' : 'Income') as 'Income' | 'Advances',
-      advanceAccountId: item.natureBilling === 'Advances' ? (String(item.advanceAccountId || '').trim() || defaultAdvanceAccountId) : '',
-      advanceAccountTitle: item.natureBilling === 'Advances' ? (String(item.advanceAccountTitle || '').trim() || defaultAdvanceAccountTitle) : '',
-      postingAccountTitle: String(item.postingAccountTitle || (item.natureBilling === 'Advances' ? '' : defaultIncomeAccountTitle)).trim(),
+      natureBilling: (isAdv ? 'Advances' : 'Income') as 'Income' | 'Advances',
+      advanceCategory: advCat,
+      advanceAccountId: isAdv ? (String(item.advanceAccountId || '').trim() || catDefault.id) : '',
+      advanceAccountTitle: isAdv ? (String(item.advanceAccountTitle || '').trim() || catDefault.title) : '',
+      postingAccountTitle: String(item.postingAccountTitle || (isAdv ? '' : defaultIncomeAccountTitle)).trim(),
       qty: Math.max(0, Number(item.qty) || 0),
       unitPrice: Math.max(0, Number(item.unitPrice) || 0),
       amount: Math.max(0, Math.round((Number(item.amount ?? legacyAmount) || 0) * 100) / 100),
@@ -584,9 +658,11 @@ export default function AccountingFirmBilling() {
       id: item.id || crypto.randomUUID(),
       description: item.description,
       natureBilling: item.natureBilling === 'Advances' ? 'Advances' as const : 'Income' as const,
+      advanceCategory: item.natureBilling === 'Advances' ? (item.advanceCategory || 'other') : undefined,
       advanceAccountId: item.advanceAccountId || undefined,
       advanceAccountTitle: item.advanceAccountTitle || undefined,
       postingAccountTitle: item.natureBilling === 'Income' ? (item.postingAccountTitle || defaultIncomeAccountTitle) : undefined,
+      sourcePurchaseId: item.sourcePurchaseId || undefined,
       // Keep legacy quantity/unit-price fields populated for downstream EIS
       // integrations; the recorded and displayed amount remains user-entered.
       qty: 1,
@@ -988,56 +1064,107 @@ export default function AccountingFirmBilling() {
 
           {invoiceStep === 2 && <>
             <div className="flex items-start justify-between gap-3 flex-wrap mb-3">
-              <div><h3 className="text-sm font-black text-slate-800 dark:text-white">Services & items billed</h3><p className="text-[11px] text-slate-500 mt-1">Enter each description, choose Income or Advances, and type the amount directly. The company default Advance Account is linked once below and reused for every Advances line.</p></div>
+              <div><h3 className="text-sm font-black text-slate-800 dark:text-white">Services & items billed</h3><p className="text-[11px] text-slate-500 mt-1">Enter each description, choose Income, BIR Tax Advances, Statutory Advances (SSS / PHIC / HDMF), or Other Client Advances, and type the amount directly.</p></div>
               <button type="button" onClick={() => setLineItems(items => [...items, { id: crypto.randomUUID(), description: '', natureBilling: 'Income', advanceAccountId: '', advanceAccountTitle: '', postingAccountTitle: defaultIncomeAccountTitle, qty: 1, unitPrice: 0, amount: 0 }])} className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900 px-3 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300"><Plus className="w-3.5 h-3.5" /> Add service line</button>
-              <button type="button" onClick={() => { setSelectedAdvancePurchaseIds([]); setAdvancesSearch(''); setShowAdvancesModal(true); }} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 px-3 py-2 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40">
+              <button type="button" onClick={() => { setSelectedAdvancePurchaseIds([]); setAdvancesSearch(''); setAdvancesTab('all'); setShowAdvancesModal(true); }} className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800 px-3 py-2 text-xs font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40">
                 <FileDown className="w-3.5 h-3.5" /> Pull Unbilled Advances ({unbilledAdvances.length})
               </button>
             </div>
             <div className="mb-3 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/20 p-3">
-              <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(260px,1fr)] gap-3 items-end">
+              <div className="mb-2">
+                <span className="block text-[10px] font-black uppercase tracking-wider text-indigo-800 dark:text-indigo-200">Default Client Advance Accounts (Trade &amp; Other Receivables)</span>
+                <p className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80">Saved for {currentClient.name || 'this firm'} and mapped automatically when billing BIR Tax, Statutory (SSS / PHIC / HDMF), or Other Client Advances.</p>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-[10px] font-black uppercase tracking-wider text-indigo-800 dark:text-indigo-200 mb-1">Company Default Advance Account Title</label>
-                  <p className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80">Saved for {currentClient.name || 'this company'} and reused automatically on all bill lines marked Advances.</p>
+                  <label className="block text-[10px] font-bold text-amber-800 dark:text-amber-300 mb-1">BIR Tax Advances</label>
+                  <select
+                    aria-label="Default BIR Tax Advances Account"
+                    value={birAdvanceAccountId}
+                    disabled={!canBillingAction('edit')}
+                    onChange={event => handleSaveCategoryAdvanceAccount('bir', event.target.value)}
+                    className="form-input text-xs"
+                  >
+                    <option value="">{defaultAdvanceAccountTitle ? `Fallback: ${defaultAdvanceAccountTitle}` : 'Select BIR advance account…'}</option>
+                    {advanceAccountOptions.map(account => <option key={account.id} value={account.id}>{account.id} — {account.name}</option>)}
+                  </select>
                 </div>
                 <div>
+                  <label className="block text-[10px] font-bold text-cyan-800 dark:text-cyan-300 mb-1">Statutory Advances (SSS / PHIC / HDMF)</label>
+                  <select
+                    aria-label="Default Statutory Advances Account"
+                    value={statutoryAdvanceAccountId}
+                    disabled={!canBillingAction('edit')}
+                    onChange={event => handleSaveCategoryAdvanceAccount('statutory', event.target.value)}
+                    className="form-input text-xs"
+                  >
+                    <option value="">{defaultAdvanceAccountTitle ? `Fallback: ${defaultAdvanceAccountTitle}` : 'Select statutory advance account…'}</option>
+                    {advanceAccountOptions.map(account => <option key={account.id} value={account.id}>{account.id} — {account.name}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-indigo-800 dark:text-indigo-200 mb-1">Other Client Advances (General)</label>
                   <select
                     aria-label="Company default Advance Account Title"
                     value={defaultAdvanceAccountId}
                     disabled={isSavingAdvanceAccount || !canBillingAction('edit')}
                     onChange={event => void handleSaveDefaultAdvanceAccount(event.target.value)}
-                    className="form-input"
+                    className="form-input text-xs"
                   >
-                    <option value="">{advanceAccountOptions.length ? 'Select a postable receivables account…' : 'No postable accounts under Trade & Other Receivables'}</option>
-                    {advanceAccountOptions.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
+                    <option value="">{advanceAccountOptions.length ? 'Select general advance account…' : 'No postable accounts under Trade & Other Receivables'}</option>
+                    {advanceAccountOptions.map(account => <option key={account.id} value={account.id}>{account.id} — {account.name}</option>)}
                   </select>
-                  {isSavingAdvanceAccount && <p className="mt-1 text-[10px] text-indigo-600 dark:text-indigo-300">Saving company default…</p>}
-                  {!canBillingAction('edit') && <p className="mt-1 text-[10px] text-slate-500">You need Billing edit permission to change this company setting.</p>}
                 </div>
               </div>
-              {!advanceAccountOptions.length && <p className="mt-2 text-[10px] text-amber-700 dark:text-amber-300">Add postable detail accounts beneath Trade & Other Receivables in the Chart of Accounts first.</p>}
+              {isSavingAdvanceAccount && <p className="mt-1.5 text-[10px] text-indigo-600 dark:text-indigo-300">Saving company default…</p>}
+              {!canBillingAction('edit') && <p className="mt-1.5 text-[10px] text-slate-500">You need Billing edit permission to change these firm settings.</p>}
+              {!advanceAccountOptions.length && <p className="mt-2 text-[10px] text-amber-700 dark:text-amber-300">Add postable detail accounts beneath Trade &amp; Other Receivables in the Chart of Accounts first.</p>}
             </div>
             <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-700">
               <table className="w-full min-w-[820px] text-xs">
                 <thead className="bg-slate-50 dark:bg-slate-800 text-slate-500 uppercase tracking-wider text-[9px]"><tr><th className="text-left p-3">Description</th><th className="text-left p-3 w-72">Nature Billing</th><th className="text-right p-3 w-40">Amount (₱)</th><th className="w-12 p-3"></th></tr></thead>
-                <tbody>{lineItems.map((item, index) => <tr key={item.id || index} className="border-t border-slate-100 dark:border-slate-800">
+                <tbody>{lineItems.map((item, index) => {
+                  const natureSelectValue = item.natureBilling === 'Advances'
+                    ? `Advances:${item.advanceCategory || 'other'}`
+                    : 'Income';
+                  const catDefault = item.natureBilling === 'Advances'
+                    ? getDefaultAdvanceAccountFor(item.advanceCategory || 'other')
+                    : { id: '', title: '' };
+                  return (
+                  <tr key={item.id || index} className="border-t border-slate-100 dark:border-slate-800">
                   <td className="p-2"><input aria-label={`Service description ${index + 1}`} value={item.description} onChange={e => setLineItems(items => items.map((row, i) => i === index ? { ...row, description: e.target.value } : row))} placeholder="Service performed / item supplied" className="form-input" /></td>
                   <td className="p-2 space-y-1.5">
-                    <select aria-label={`Nature billing ${index + 1}`} value={item.natureBilling || 'Income'} onChange={e => setLineItems(items => items.map((row, i) => i === index ? { ...row, natureBilling: e.target.value as 'Income' | 'Advances' } : row))} className="form-input">
-                      <option value="Income">Income</option>
-                      <option value="Advances">Advances</option>
+                    <select
+                      aria-label={`Nature billing ${index + 1}`}
+                      value={natureSelectValue}
+                      onChange={e => {
+                        const val = e.target.value;
+                        if (val === 'Income') {
+                          setLineItems(items => items.map((row, i) => i === index ? { ...row, natureBilling: 'Income', advanceCategory: undefined, advanceAccountId: '', advanceAccountTitle: '' } : row));
+                        } else {
+                          const cat = (val.split(':')[1] || 'other') as 'bir' | 'statutory' | 'other';
+                          const def = getDefaultAdvanceAccountFor(cat);
+                          setLineItems(items => items.map((row, i) => i === index ? { ...row, natureBilling: 'Advances', advanceCategory: cat, advanceAccountId: def.id, advanceAccountTitle: def.title } : row));
+                        }
+                      }}
+                      className="form-input"
+                    >
+                      <option value="Income">Income (Professional Fee)</option>
+                      <option value="Advances:bir">BIR Tax Advances</option>
+                      <option value="Advances:statutory">Statutory Advances (SSS / PHIC / HDMF)</option>
+                      <option value="Advances:other">Other Client Advances</option>
                     </select>
                     {item.natureBilling === 'Advances' && (
                       <select
                         aria-label={`Advance account ${index + 1}`}
-                        value={item.advanceAccountId || defaultAdvanceAccountId}
+                        value={item.advanceAccountId || catDefault.id}
                         onChange={e => {
                           const opt = advanceAccountOptions.find(a => String(a.id) === e.target.value);
                           setLineItems(items => items.map((row, i) => i === index ? { ...row, advanceAccountId: opt ? String(opt.id) : '', advanceAccountTitle: opt ? opt.name : '' } : row));
                         }}
                         className="mt-1 w-full rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-[10px] font-semibold text-slate-700 dark:text-slate-200"
                       >
-                        <option value="">{defaultAdvanceAccountTitle ? `Default: ${defaultAdvanceAccountTitle}` : 'Select Advance Account...'}</option>
+                        <option value="">{catDefault.title ? `Default: ${catDefault.title}` : 'Select Advance Account...'}</option>
                         {advanceAccountOptions.map(opt => (
                           <option key={opt.id} value={String(opt.id)}>{opt.id} — {opt.name}</option>
                         ))}
@@ -1046,12 +1173,14 @@ export default function AccountingFirmBilling() {
                   </td>
                   <td className="p-2"><input aria-label={`Amount ${index + 1}`} type="number" min="0" step="0.01" value={item.amount ?? 0} onChange={e => setLineItems(items => items.map((row, i) => i === index ? { ...row, amount: Math.max(0, Number(e.target.value) || 0) } : row))} placeholder="0.00" className="form-input text-right" /></td>
                   <td className="p-2"><button type="button" disabled={lineItems.length === 1} onClick={() => setLineItems(items => items.filter((_, i) => i !== index))} className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 disabled:opacity-30" title="Remove line"><Trash2 className="w-4 h-4" /></button></td>
-                </tr>)}</tbody>
+                </tr>
+                  );
+                })}</tbody>
               </table>
             </div>
             <div className="mt-2 space-y-1 text-[10px] text-slate-500">
               <p>Income lines post to <strong>{defaultIncomeAccountTitle || 'a postable Revenue account'}</strong> in the Sales Journal.</p>
-              <p>All Advances lines post to the company's saved default <strong>{defaultAdvanceAccountTitle || 'Advance Account Title'}</strong> in the Sales Journal.</p>
+              <p>Each BIR Tax, Statutory, or Other Client Advance line is excluded from Output VAT and credited in full to its linked Advance Account.</p>
               {advanceAccountOptions.length > 0 && !defaultAdvanceAccountId && <p className="text-amber-700 dark:text-amber-300">Select and save the company default Advance Account above before recording any Advances lines.</p>}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
@@ -1309,37 +1438,90 @@ export default function AccountingFirmBilling() {
         onDelete={(id) => { if (!canBillingAction('delete')) { showToast('Your profile does not have permission to delete billing templates.'); return; } import('../../lib/invoiceTemplates').then(m => { m.deleteTemplate(currentClientId!, id); setTemplateId('builtin-standard-blue'); }); }} />
           </div>
 
-      {showAdvancesModal && (
+      {showAdvancesModal && (() => {
+        const counts = {
+          all: unbilledAdvances.length,
+          bir: unbilledAdvances.filter((p: any) => p.advanceCategory === 'bir').length,
+          statutory: unbilledAdvances.filter((p: any) => p.advanceCategory === 'statutory').length,
+          other: unbilledAdvances.filter((p: any) => p.advanceCategory === 'other').length,
+        };
+        const visibleAdvances = unbilledAdvances.filter((p: any) => {
+          if (advancesTab !== 'all' && p.advanceCategory !== advancesTab) return false;
+          const q = advancesSearch.trim().toLowerCase();
+          if (!q) return true;
+          return `${p.date || ''} ${p.invoiceNo || ''} ${p.supplierName || ''} ${p.accountTitle || ''} ${p.transactionDetails || ''}`.toLowerCase().includes(q);
+        });
+        const allVisibleSelected = visibleAdvances.length > 0 && visibleAdvances.every((p: any) => selectedAdvancePurchaseIds.includes(String(p.id)));
+        const toggleSelectAllVisible = () => {
+          const visibleIds = visibleAdvances.map((p: any) => String(p.id));
+          if (allVisibleSelected) {
+            setSelectedAdvancePurchaseIds(prev => prev.filter(id => !visibleIds.includes(id)));
+          } else {
+            setSelectedAdvancePurchaseIds(prev => Array.from(new Set([...prev, ...visibleIds])));
+          }
+        };
+        return (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
             <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-black text-slate-900 dark:text-white">Pull Unbilled Client Advances</h3>
-                <p className="text-xs text-slate-500">Select SSS, HDMF, PhilHealth, BIR tax, or client receivable disbursements from Purchases / Cash Disbursements.</p>
+                <p className="text-xs text-slate-500">Filter by BIR Taxes, Statutory (SSS / PHIC / HDMF), or Other advances from Purchases / Cash Disbursements.</p>
               </div>
-              <button type="button" onClick={() => setShowAdvancesModal(false)} className="p-1 text-slate-400 hover:text-slate-700">
+              <button type="button" onClick={() => setShowAdvancesModal(false)} className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-4 border-b border-slate-100 dark:border-slate-800">
+            <div className="px-4 pt-3 pb-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 p-1">
+                  {([
+                    { id: 'all', label: `All (${counts.all})` },
+                    { id: 'bir', label: `BIR Taxes (${counts.bir})` },
+                    { id: 'statutory', label: `Statutory · SSS / PHIC / HDMF (${counts.statutory})` },
+                    { id: 'other', label: `Other (${counts.other})` },
+                  ] as const).map(tab => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setAdvancesTab(tab.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors cursor-pointer ${
+                        advancesTab === tab.id
+                          ? tab.id === 'bir'
+                            ? 'bg-amber-500 text-slate-950 shadow-sm'
+                            : tab.id === 'statutory'
+                            ? 'bg-cyan-600 text-white shadow-sm'
+                            : 'bg-indigo-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                {visibleAdvances.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllVisible}
+                    className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    {allVisibleSelected ? 'Unselect visible' : `Select all visible (${visibleAdvances.length})`}
+                  </button>
+                )}
+              </div>
               <input
                 type="text"
                 value={advancesSearch}
                 onChange={e => setAdvancesSearch(e.target.value)}
-                placeholder="Search by payee, PRN / ref #, account, or details..."
+                placeholder="Search by payee, BIR form, PRN / ref #, account, or details..."
                 className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
               />
             </div>
             <div className="overflow-y-auto flex-1 divide-y divide-slate-100 dark:divide-slate-800">
-              {unbilledAdvances
-                .filter((p: any) => {
-                  const q = advancesSearch.trim().toLowerCase();
-                  if (!q) return true;
-                  return `${p.date || ''} ${p.invoiceNo || ''} ${p.supplierName || ''} ${p.accountTitle || ''} ${p.transactionDetails || ''}`.toLowerCase().includes(q);
-                })
-                .map((p: any) => {
+              {visibleAdvances.map((p: any) => {
                   const pid = String(p.id);
                   const checked = selectedAdvancePurchaseIds.includes(pid);
+                  const cat: 'bir' | 'statutory' | 'other' = p.advanceCategory || 'other';
                   return (
                     <label key={pid} className="flex items-center justify-between gap-3 px-5 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/40 cursor-pointer text-xs">
                       <div className="flex items-start gap-3 min-w-0">
@@ -1350,30 +1532,43 @@ export default function AccountingFirmBilling() {
                           className="mt-0.5 rounded border-slate-300 text-indigo-600"
                         />
                         <div className="min-w-0">
-                          <div className="font-bold text-slate-900 dark:text-white truncate">
-                            {p.supplierName || p.accountTitle || 'Client Advance'} {p.invoiceNo ? `· ${p.invoiceNo}` : ''}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                              cat === 'bir'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                                : cat === 'statutory'
+                                ? 'bg-cyan-100 text-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}>
+                              {cat === 'bir' ? 'BIR Tax' : cat === 'statutory' ? 'Statutory' : 'Other'}
+                            </span>
+                            <span className="font-bold text-slate-900 dark:text-white truncate">
+                              {p.supplierName || p.accountTitle || 'Client Advance'} {p.invoiceNo ? `· ${p.invoiceNo}` : ''}
+                            </span>
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate">
+                          <div className="text-[11px] text-slate-500 truncate mt-0.5">
                             {p.date} · {p.accountTitle}{p.transactionDetails ? ` · ${p.transactionDetails}` : ''}
                           </div>
                         </div>
                       </div>
-                      <div className="font-mono font-bold text-slate-900 dark:text-white shrink-0">
+                      <div className="font-mono tabular-nums font-bold text-slate-900 dark:text-white shrink-0">
                         {money(Number(p.amount || 0))}
                       </div>
                     </label>
                   );
                 })}
-              {unbilledAdvances.length === 0 && (
+              {visibleAdvances.length === 0 && (
                 <div className="p-8 text-center text-xs text-slate-400">
-                  No unbilled client advances found in Purchases / Cash Disbursements. Record client SSS, HDMF, PhilHealth, or BIR disbursements under an Advances / Receivable account to pull them here automatically.
+                  {unbilledAdvances.length === 0
+                    ? 'No unbilled client advances found in Purchases / Cash Disbursements. Record client SSS, HDMF, PhilHealth, or BIR disbursements under an Advances / Receivable account to pull them here automatically.'
+                    : 'No unbilled advances match the selected category or search filter.'}
                 </div>
               )}
             </div>
             <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <span className="text-xs text-slate-500">{selectedAdvancePurchaseIds.length} selected</span>
               <div className="flex items-center gap-2">
-                <button type="button" onClick={() => setShowAdvancesModal(false)} className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:bg-slate-100">Cancel</button>
+                <button type="button" onClick={() => setShowAdvancesModal(false)} className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">Cancel</button>
                 <button
                   type="button"
                   disabled={selectedAdvancePurchaseIds.length === 0}
@@ -1386,7 +1581,8 @@ export default function AccountingFirmBilling() {
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

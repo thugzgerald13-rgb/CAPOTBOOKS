@@ -113,6 +113,8 @@ export interface BillingInvoiceLineItem {
   description: string;
   /** Billing nature controls the Sales Journal account credited for this line. */
   natureBilling?: 'Income' | 'Advances';
+  /** Accounting-firm sub-classification for client advances (BIR tax vs Statutory vs Other). */
+  advanceCategory?: 'bir' | 'statutory' | 'other';
   /** Postable Trade & Other Receivables account linked to Advances billing. */
   advanceAccountId?: string;
   advanceAccountTitle?: string;
