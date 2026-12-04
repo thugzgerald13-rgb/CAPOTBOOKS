@@ -2,7 +2,9 @@ import { useState, useEffect, useRef } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { getNextDocumentSerial } from '../lib/documentSequences';
-import { FileSignature, Plus, Trash2, Check, X, ChevronDown, ChevronUp, Save, FolderOpen, Paperclip, RefreshCw } from 'lucide-react';
+import { FileSignature, Plus, Trash2, Check, X, ChevronDown, ChevronUp, Save, FolderOpen, Paperclip, RefreshCw, Ban, Eye } from 'lucide-react';
+import { Modal } from './ui/Modal';
+import { supabase } from '../lib/supabase';
 import { DEFAULT_GJ_COLUMNS } from './GeneralJournal';
 import { JournalVoucher as JournalVoucherType, JournalVoucherLine, JournalEntry } from '../types';
 import { addIntervalISO, loadJVTemplates, persistJVTemplates, readJVAttachment, type JVTemplate, type JVAttachment, type RecurrenceFrequency } from '../lib/glPosting';
@@ -240,35 +242,90 @@ export function JournalVoucher() {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!canJournalVoucherAction('delete')) { showToast('Your profile does not have permission to delete journal vouchers.'); return; }
-    const target = vouchers.find(v => v.id === id);
-    if (target) {
-      const { isDateInLockedPeriod } = await import('../lib/specialJournals');
-      if (isDateInLockedPeriod(currentClientId, target.date)) {
-        alert(`Cannot delete ${target.reference}: period ${target.date.slice(0, 7)} is locked under RR No. 9-2009. Post a Reversing JV in an open period instead.`);
-        return;
-      }
-      if (!window.confirm(`BIR RR No. 9-2009 recommends reversing posted entries rather than deleting them.\n\nDelete ${target.reference} anyway? (This action will be recorded in the audit log.)`)) {
-        return;
-      }
-    }
+  const [voidTarget, setVoidTarget] = useState<JournalVoucherType | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [isVoiding, setIsVoiding] = useState(false);
+  const [showVoided, setShowVoided] = useState(false);
+  const [voidedLoading, setVoidedLoading] = useState(false);
+  const [voidedVouchers, setVoidedVouchers] = useState<Array<{
+    id: string;
+    date: string;
+    reference: string;
+    memo: string;
+    voidedAt: string | null;
+    voidReason: string | null;
+  }>>([]);
+
+  const loadVoidedVouchers = async () => {
+    if (!currentClientId) { setVoidedVouchers([]); return; }
+    setVoidedLoading(true);
     try {
-      await deleteJournalVoucher(currentClientId, id);
-      if (target) {
-        const { logAudit } = await import('../lib/accessControl');
-        logAudit({
-          userEmail: 'accountant',
-          action: 'DELETE_JV',
-          entity: 'journal_voucher',
-          entityId: id,
-          clientId: currentClientId,
-          beforeData: { reference: target.reference, date: target.date, memo: target.memo },
-          details: `Deleted voucher ${target.reference} (${target.date})`,
-        });
+      const { data, error } = await supabase
+        .from('journal_vouchers')
+        .select('id, date, reference, memo, voided_at, void_reason')
+        .eq('client_id', currentClientId)
+        .eq('is_voided', true)
+        .order('voided_at', { ascending: false })
+        .limit(100);
+      if (error || !Array.isArray(data)) {
+        setVoidedVouchers([]);
+        return;
       }
+      setVoidedVouchers(data.map((r: any) => ({
+        id: String(r.id),
+        date: String(r.date || ''),
+        reference: String(r.reference || ''),
+        memo: String(r.memo || ''),
+        voidedAt: r.voided_at || null,
+        voidReason: r.void_reason || null,
+      })));
     } catch {
+      setVoidedVouchers([]);
+    } finally {
+      setVoidedLoading(false);
+    }
+  };
+
+  React.useEffect(() => {
+    if (showVoided) void loadVoidedVouchers();
+  }, [showVoided, currentClientId]);
+
+  const openVoidModal = async (target: JournalVoucherType) => {
+    if (!canJournalVoucherAction('delete')) { showToast('Your profile does not have permission to void journal vouchers.'); return; }
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+    if (isDateInLockedPeriod(currentClientId, target.date)) {
+      showToast(`Cannot void ${target.reference}: period ${target.date.slice(0, 7)} is locked under RR No. 9-2009. Post a Reversing JV in an open period instead.`);
       return;
+    }
+    setVoidTarget(target);
+    setVoidReason('');
+  };
+
+  const confirmVoidVoucher = async () => {
+    if (!voidTarget || isVoiding) return;
+    setIsVoiding(true);
+    const reason = voidReason.trim() || 'Voided from Journal Voucher register';
+    try {
+      await deleteJournalVoucher(currentClientId, voidTarget.id, reason);
+      const { logAudit } = await import('../lib/accessControl');
+      logAudit({
+        userEmail: 'accountant',
+        action: 'VOID_JV',
+        entity: 'journal_voucher',
+        entityId: voidTarget.id,
+        clientId: currentClientId,
+        beforeData: { reference: voidTarget.reference, date: voidTarget.date, memo: voidTarget.memo },
+        details: `Voided voucher ${voidTarget.reference} (${voidTarget.date}): ${reason}`,
+      });
+      showToast(`Voided voucher ${voidTarget.reference}. Recorded in the immutable audit trail.`);
+      setVoidTarget(null);
+      setVoidReason('');
+      if (showVoided) void loadVoidedVouchers();
+    } catch (e: any) {
+      console.error(e);
+      showToast(e?.message || 'Failed to void voucher.');
+    } finally {
+      setIsVoiding(false);
     }
   };
   // ---- Run 010 / T010 handlers ----
@@ -492,7 +549,21 @@ export function JournalVoucher() {
 
       </section>}
 
-      <h3 className="text-sm font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-3">Voucher Register</h3>
+      <div className="flex items-center justify-between gap-2 mb-3">
+        <h3 className="text-sm font-black text-slate-700 dark:text-slate-300 uppercase tracking-wider">Voucher Register</h3>
+        <button
+          type="button"
+          onClick={() => setShowVoided(prev => !prev)}
+          className={`inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${
+            showVoided
+              ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300'
+              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300'
+          }`}
+        >
+          <Eye className="w-3.5 h-3.5" />
+          {showVoided ? 'Hide Voided' : 'Show Voided'}
+        </button>
+      </div>
       <div className="space-y-2">
         {vouchers.length === 0 && (
           <div className="text-center py-8 text-slate-400 text-sm">No journal vouchers saved yet.</div>
@@ -535,8 +606,8 @@ export function JournalVoucher() {
                       Reverse JV
                     </button>
                   )}
-                  {canJournalVoucherAction('delete') && <button onClick={(e) => { e.stopPropagation(); void handleDelete(v.id); }} className="p-1 text-slate-300 hover:text-red-500 rounded transition">
-                    <Trash2 className="w-3.5 h-3.5" />
+                  {canJournalVoucherAction('delete') && <button type="button" onClick={(e) => { e.stopPropagation(); void openVoidModal(v); }} title="Void voucher (recorded in audit log)" className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-md transition">
+                    <Ban className="w-3 h-3" /> Void
                   </button>}
                   {isExpanded ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
                 </div>
@@ -569,6 +640,92 @@ export function JournalVoucher() {
           );
         })}
       </div>
+
+      {showVoided && (
+        <div className="mt-6 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/10 p-4">
+          <div className="flex items-center justify-between mb-3">
+            <div className="text-xs font-black uppercase tracking-wider text-rose-700 dark:text-rose-300">
+              Voided Journal Vouchers (BIR Audit Trail · Read-Only)
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadVoidedVouchers()}
+              disabled={voidedLoading}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:underline disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${voidedLoading ? 'animate-spin' : ''}`} />
+              {voidedLoading ? 'Loading…' : 'Refresh'}
+            </button>
+          </div>
+          {voidedVouchers.length === 0 ? (
+            <div className="text-xs text-slate-500 dark:text-slate-400 py-2">
+              {voidedLoading ? 'Loading voided vouchers…' : 'No voided journal vouchers recorded for this client.'}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {voidedVouchers.map(v => (
+                <div key={v.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-rose-200/70 dark:border-rose-900/50 bg-white dark:bg-slate-900/60 px-3.5 py-2.5 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300">VOID</span>
+                      <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{v.reference}</span>
+                      <span className="font-mono text-slate-500">{v.date}</span>
+                      {v.memo && <span className="italic text-slate-500 dark:text-slate-400">"{v.memo}"</span>}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Voided {v.voidedAt ? new Date(v.voidedAt).toLocaleString() : '—'}
+                      {v.voidReason ? ` · Reason: ${v.voidReason}` : ''}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <Modal
+        open={Boolean(voidTarget)}
+        onClose={() => { if (!isVoiding) { setVoidTarget(null); setVoidReason(''); } }}
+        title={`Void Voucher ${voidTarget?.reference || ''}`}
+      >
+        <div className="space-y-4 text-xs text-slate-600 dark:text-slate-300">
+          <p>
+            BIR RR No. 9-2009 / Annex B prohibits erasing posted journal vouchers. Confirming will soft-void this voucher, remove it from active ledger balances, and preserve it in the immutable audit trail.
+          </p>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Reason for voiding <span className="text-slate-400 font-normal">(optional)</span>
+            </label>
+            <input
+              type="text"
+              value={voidReason}
+              onChange={(e) => setVoidReason(e.target.value)}
+              placeholder="e.g., Incorrect account posting, duplicate entry"
+              className="form-input w-full"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={isVoiding}
+              onClick={() => { setVoidTarget(null); setVoidReason(''); }}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isVoiding}
+              onClick={() => void confirmVoidVoucher()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+            >
+              <Ban className="w-3.5 h-3.5" />
+              {isVoiding ? 'Voiding…' : 'Confirm Void'}
+            </button>
+          </div>
+        </div>
+      </Modal>
           </div>
     </div>
   );

@@ -51,9 +51,9 @@ interface AccountingContextType {
   saveClient: (id: string, clientData: Client) => Promise<void>;
   saveClientProfile: (id: string, clientData: Client) => Promise<void>;
   savePurchase: (id: string, purchase: any) => Promise<void>;
-  deletePurchase: (id: string) => Promise<void>;
+  deletePurchase: (id: string, reason?: string) => Promise<void>;
   saveSale: (id: string, sale: any) => Promise<void>;
-  deleteSale: (id: string) => Promise<void>;
+  deleteSale: (id: string, reason?: string) => Promise<void>;
   saveCoaColumns: (columns: any[]) => Promise<void>;
   saveCoaAccounts: (accounts: any[], format?: 'numeric' | 'alphanumeric') => Promise<void>;
   saveJournalColumn: (...args: any[]) => Promise<void>;
@@ -63,7 +63,7 @@ interface AccountingContextType {
   deleteJournalColumn: (...args: any[]) => Promise<void>;
   deleteJournalEntry: (...args: any[]) => Promise<void>;
   saveJournalVoucher: (clientId: string, voucher: any, gjEntries?: any[]) => Promise<void>;
-  deleteJournalVoucher: (clientId: string, voucherId: string) => Promise<void>;
+  deleteJournalVoucher: (clientId: string, voucherId: string, reason?: string) => Promise<void>;
   saveInventoryColumn: (column: any) => Promise<void>;
   deleteInventoryColumn: (columnId: string) => Promise<void>;
   saveInventoryItem: (item: any) => Promise<void>;
@@ -72,7 +72,7 @@ interface AccountingContextType {
   saveTinEntry: (entry: any, partyType: 'customer' | 'supplier') => Promise<void>;
   deleteTinEntry: (id: string, partyType: 'customer' | 'supplier') => Promise<void>;
   saveBillingInvoice: (id: string, invoice: any) => Promise<void>;
-  deleteBillingInvoice: (id: string) => Promise<void>;
+  deleteBillingInvoice: (id: string, reason?: string) => Promise<void>;
   addClient: (name: string) => Promise<string | null>;
   deleteClient: (id: string) => Promise<void>;
   saveBusinessProfile: (profile: BusinessProfile) => Promise<void>;
@@ -1627,15 +1627,16 @@ export function AccountingProvider({
   const isMissingVoidRpc = (err: any) =>
     err?.code === '42883' || String(err?.message || '').includes('Could not find the function');
 
-  const deleteSale = async (id: string) => {
+  const deleteSale = async (id: string, reason?: string) => {
     if (!user || !currentClientId) return;
     const existing = (clients[currentClientId]?.sales || []).find((s: any) => String(s.id) === String(id));
+    const voidReason = String(reason || '').trim() || 'Voided from workspace';
     // BIR Annex B: prefer database-enforced soft-void + immutable audit trail; fall back only if migration not yet applied.
     const { error: voidError } = await supabase.rpc('void_posted_record', {
       p_table: 'sales',
       p_client_id: currentClientId,
       p_record_id: String(id),
-      p_reason: 'Voided from workspace',
+      p_reason: voidReason,
     });
     if (voidError) {
       if (!isMissingVoidRpc(voidError)) throw voidError;
@@ -1910,13 +1911,14 @@ export function AccountingProvider({
     updateClientState(clientId, { journalVouchers: vouchers, gjEntries: nextGj });
   };
 
-  const deleteJournalVoucher = async (clientId: string, voucherId: string) => {
+  const deleteJournalVoucher = async (clientId: string, voucherId: string, reason?: string) => {
     if (!user || !clientId) return;
+    const voidReason = String(reason || '').trim() || 'Voided journal voucher';
     const { error: voidError } = await supabase.rpc('void_posted_record', {
       p_table: 'journal_vouchers',
       p_client_id: clientId,
       p_record_id: String(voucherId),
-      p_reason: 'Voided journal voucher',
+      p_reason: voidReason,
     });
     if (voidError) {
       if (!isMissingVoidRpc(voidError)) throw voidError;
@@ -2017,14 +2019,15 @@ export function AccountingProvider({
     updateClientState(currentClientId, { billingInvoices: next });
   };
 
-  const deleteBillingInvoice = async (id: string) => {
+  const deleteBillingInvoice = async (id: string, reason?: string) => {
     if (!user || !currentClientId) return;
     const prevInv = ((clients[currentClientId]?.billingInvoices || []) as any[]).find(i => String(i.id) === String(id));
+    const voidReason = String(reason || '').trim() || 'Voided billing invoice';
     const { error: voidError } = await supabase.rpc('void_posted_record', {
       p_table: 'billing_invoices',
       p_client_id: currentClientId,
       p_record_id: String(id),
-      p_reason: 'Voided billing invoice',
+      p_reason: voidReason,
     });
     if (voidError) {
       if (!isMissingVoidRpc(voidError)) throw voidError;
@@ -2277,14 +2280,15 @@ export function AccountingProvider({
     setClients(prev => ({ ...prev, [currentClientId]: { ...prev[currentClientId], purchases: [...(prev[currentClientId]?.purchases || []).filter((p:any)=>String(p.id)!==String(id)), hydrated] } as Client }));
   };
 
-  const deletePurchase = async (id: string) => {
+  const deletePurchase = async (id: string, reason?: string) => {
     if (!user || !currentClientId) return;
     const existing = (clients[currentClientId]?.purchases || []).find((p:any) => String(p.id) === String(id));
+    const voidReason = String(reason || '').trim() || 'Voided from workspace';
     const { error: voidError } = await supabase.rpc('void_posted_record', {
       p_table: 'purchases',
       p_client_id: currentClientId,
       p_record_id: String(id),
-      p_reason: 'Voided from workspace',
+      p_reason: voidReason,
     });
     if (voidError) {
       if (!isMissingVoidRpc(voidError)) throw voidError;
