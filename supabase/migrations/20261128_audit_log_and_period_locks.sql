@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
   before_data JSONB,
   after_data JSONB,
   details TEXT,
+  ip_address TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
@@ -57,18 +58,29 @@ CREATE TRIGGER trg_audit_logs_immutable
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "audit_logs_insert_authenticated" ON public.audit_logs;
-CREATE POLICY "audit_logs_insert_authenticated"
+DROP POLICY IF EXISTS "audit_logs_insert_tenant" ON public.audit_logs;
+CREATE POLICY "audit_logs_insert_tenant"
   ON public.audit_logs
   FOR INSERT
   TO authenticated
-  WITH CHECK (auth.uid() IS NOT NULL);
+  WITH CHECK (
+    auth.uid() IS NOT NULL
+    AND (
+      client_id IS NULL
+      OR EXISTS (SELECT 1 FROM public.clients c WHERE c.id = audit_logs.client_id AND c.user_id = auth.uid())
+    )
+  );
 
 DROP POLICY IF EXISTS "audit_logs_select_authenticated" ON public.audit_logs;
-CREATE POLICY "audit_logs_select_authenticated"
+DROP POLICY IF EXISTS "audit_logs_select_tenant" ON public.audit_logs;
+CREATE POLICY "audit_logs_select_tenant"
   ON public.audit_logs
   FOR SELECT
   TO authenticated
-  USING (auth.uid() IS NOT NULL);
+  USING (
+    (client_id IS NOT NULL AND EXISTS (SELECT 1 FROM public.clients c WHERE c.id = audit_logs.client_id AND c.user_id = auth.uid()))
+    OR (client_id IS NULL AND user_id = auth.uid())
+  );
 
 -- Server-side per-client accounting period lock
 CREATE TABLE IF NOT EXISTS public.accounting_period_locks (
@@ -81,16 +93,18 @@ CREATE TABLE IF NOT EXISTS public.accounting_period_locks (
 ALTER TABLE public.accounting_period_locks ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "period_locks_select_authenticated" ON public.accounting_period_locks;
-CREATE POLICY "period_locks_select_authenticated"
+DROP POLICY IF EXISTS "period_locks_select_tenant" ON public.accounting_period_locks;
+CREATE POLICY "period_locks_select_tenant"
   ON public.accounting_period_locks
   FOR SELECT
   TO authenticated
-  USING (auth.uid() IS NOT NULL);
+  USING (EXISTS (SELECT 1 FROM public.clients c WHERE c.id = accounting_period_locks.client_id AND c.user_id = auth.uid()));
 
 DROP POLICY IF EXISTS "period_locks_upsert_authenticated" ON public.accounting_period_locks;
-CREATE POLICY "period_locks_upsert_authenticated"
+DROP POLICY IF EXISTS "period_locks_write_tenant" ON public.accounting_period_locks;
+CREATE POLICY "period_locks_write_tenant"
   ON public.accounting_period_locks
   FOR ALL
   TO authenticated
-  USING (auth.uid() IS NOT NULL)
-  WITH CHECK (auth.uid() IS NOT NULL);
+  USING (EXISTS (SELECT 1 FROM public.clients c WHERE c.id = accounting_period_locks.client_id AND c.user_id = auth.uid()))
+  WITH CHECK (EXISTS (SELECT 1 FROM public.clients c WHERE c.id = accounting_period_locks.client_id AND c.user_id = auth.uid()));

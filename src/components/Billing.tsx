@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
+import { getNextDocumentSerial } from '../lib/documentSequences';
 import { formatTIN } from '../lib/utils';
 import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye } from 'lucide-react';
 import { getTransmissionByInvoice } from '../lib/eisStore';
@@ -601,12 +602,12 @@ export function Billing() {
 
       const dueTermDays = daysBetween(template.date, template.dueDate);
       const priorBills = invoices.filter(inv => inv.parentInvoiceId === template.id).length;
-      let sequence = priorBills + 2;
-      let generatedBillNo = `${template.invoiceNo}-${String(sequence).padStart(2, '0')}`;
-      while (invoices.some(inv => inv.invoiceNo.trim().toLowerCase() === generatedBillNo.toLowerCase())) {
-        sequence += 1;
-        generatedBillNo = `${template.invoiceNo}-${String(sequence).padStart(2, '0')}`;
-      }
+      const { serial: generatedBillNo } = await getNextDocumentSerial(currentClientId, 'SI', {
+        prefix: 'SI',
+        year: Number(String(scheduledDate || '').slice(0, 4)) || new Date().getFullYear(),
+        minDigits: 6,
+        existingNumbers: invoices.map(inv => inv.invoiceNo),
+      });
 
       const generated: BillingInvoice = {
         ...template,

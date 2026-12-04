@@ -6,7 +6,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { getEgressMetrics } from '../db/localDb';
 import { Client } from '../types';
 import { useAuth } from '../context/AuthContext';
-import { loadAuditLog, ALL_PERMISSIONS, ROLES, can } from '../lib/accessControl';
+import { loadAuditLog, fetchAuditLog, type AuditLogEntry, ALL_PERMISSIONS, ROLES, can } from '../lib/accessControl';
 import { FEATURE_FLAGS, getFlags, setFeatureFlag, buildBackup, parseBackup } from '../lib/featureFlags';
 import { VariantAssignmentsPanel } from './VariantAssignmentsPanel';
 import { FEATURE_VISIBILITY_ITEMS, loadGlobalFeatureVisibility, saveFeatureVisibility, useFeatureVisibility, loadDeveloperFeatureRules, saveDeveloperFeatureRule, type FeatureAccessRule, type FeatureRuleScope } from '../lib/featureVisibility';
@@ -787,6 +787,22 @@ export function AdminSettings() {
     }
   };
   const [flags, setFlags] = useState<Record<string, boolean>>(() => getFlags());
+  const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>(() => loadAuditLog());
+  const [auditLoading, setAuditLoading] = useState(false);
+
+  const refreshAuditLogs = async () => {
+    setAuditLoading(true);
+    try {
+      const rows = await fetchAuditLog(currentClient?.id || undefined, 50);
+      setAuditEntries(rows);
+    } finally {
+      setAuditLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void refreshAuditLogs();
+  }, [currentClient?.id]);
   const toggleFlag = (key: string) => { const v = !flags[key]; setFeatureFlag(key, v); setFlags(getFlags()); };
   const handleFullBackup = () => {
     const blob = new Blob([buildBackup({ users, localStorage: Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('capot.'))) })], { type: 'application/json' });
@@ -1147,13 +1163,25 @@ export function AdminSettings() {
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Audit Trail (recent)</div>
+                <div className="flex items-center justify-between mb-3">
+                  <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Audit Trail (Supabase Immutable Log)</div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshAuditLogs()}
+                    disabled={auditLoading}
+                    className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
+                    {auditLoading ? 'Syncing…' : 'Refresh'}
+                  </button>
+                </div>
                 <div className="max-h-48 overflow-y-auto space-y-1.5">
-                  {loadAuditLog().slice(0, 10).length === 0 && <div className="text-[11px] text-slate-400">No audit entries yet. Actions will be logged here.</div>}
-                  {loadAuditLog().slice(0, 10).map(e => (
+                  {auditEntries.slice(0, 25).length === 0 && <div className="text-[11px] text-slate-400">No audit entries yet. Actions will be logged here.</div>}
+                  {auditEntries.slice(0, 25).map(e => (
                     <div key={e.id} className="text-[11px] border-l-2 border-cyan-400 pl-2 py-0.5">
                       <span className="font-bold text-slate-700 dark:text-slate-200">{e.userEmail}</span>
                       <span className="text-slate-500"> · {e.action} · {e.entity}</span>
+                      {e.details && <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{e.details}</div>}
                       <div className="text-[9px] text-slate-400">{new Date(e.timestamp).toLocaleString()}</div>
                     </div>
                   ))}

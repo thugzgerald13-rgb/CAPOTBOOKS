@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
+import { getNextDocumentSerial } from '../lib/documentSequences';
 import { FileSignature, Plus, Trash2, Check, X, ChevronDown, ChevronUp, Save, FolderOpen, Paperclip, RefreshCw } from 'lucide-react';
 import { DEFAULT_GJ_COLUMNS } from './GeneralJournal';
 import { JournalVoucher as JournalVoucherType, JournalVoucherLine, JournalEntry } from '../types';
@@ -114,7 +115,7 @@ export function JournalVoucher() {
         if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
       }
     }
-    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+    return `${prefix}${String(maxSeq + 1).padStart(6, '0')}`;
   })();
 
   const effectiveReference = reference.trim() || nextSequentialJvRef;
@@ -155,10 +156,21 @@ export function JournalVoucher() {
       credit: parseFloat(l.credit) || 0
     }));
 
+    let finalReference = effectiveReference;
+    if (!reference.trim()) {
+      const { serial } = await getNextDocumentSerial(currentClientId, 'JV', {
+        prefix: 'JV',
+        year: Number((date || today).slice(0, 4)) || new Date().getFullYear(),
+        minDigits: 6,
+        existingNumbers: vouchers.map((v) => String(v.reference || '')),
+      });
+      finalReference = serial;
+    }
+
     const newVoucher = {
       id: crypto.randomUUID(),
       date,
-      reference: effectiveReference,
+      reference: finalReference,
       memo,
       lines: finalLines,
       ...(isRecurring ? { isRecurring: true, recurrenceFrequency, nextDate: addIntervalISO(date, recurrenceFrequency) } : {}),

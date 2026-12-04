@@ -17,6 +17,7 @@ import {
 } from '../db/localDb';
 import { getCache, setCache, broadcastInvalidate } from '../lib/cacheDB';
 import { loadPreselectedOnboardingCategory } from '../components/LandingPage';
+import { logAudit } from '../lib/accessControl';
 
 interface AccountingContextType {
   clients: Record<string, Client>;
@@ -548,13 +549,13 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     } catch (e) { console.warn('[localDb] persist failed (non-fatal)', e); }
   })();
 
-  const pRows = getDeltaRows(activeEntry, 'purchases');
-  const sRows = getDeltaRows(activeEntry, 'sales');
+  const pRows = getDeltaRows(activeEntry, 'purchases').filter((r: any) => !r.is_voided);
+  const sRows = getDeltaRows(activeEntry, 'sales').filter((r: any) => !r.is_voided);
   const ccRows = getDeltaRows(activeEntry, 'coa_columns');
   const caRows = getDeltaRows(activeEntry, 'coa_accounts');
   const jcRows = getDeltaRows(activeEntry, 'journal_columns');
   const jeRows = getDeltaRows(activeEntry, 'journal_entries');
-  const jvRows = getDeltaRows(activeEntry, 'journal_vouchers');
+  const jvRows = getDeltaRows(activeEntry, 'journal_vouchers').filter((r: any) => !r.is_voided);
   const jvlRows = getDeltaRows(activeEntry, 'journal_voucher_lines');
   const icRows = (inventoryColumns as any).data || [];
   const iiRows = (inventoryItems as any).data || [];
@@ -565,7 +566,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   const tdRows = (taxDeadlines as any).data || [];
   const baRows = (bankAccounts as any).data || [];
   const alsRows = (assetLapsingSchedule as any).data || [];
-  const biRows = (billingInvoices as any).data || [];
+  const biRows = ((billingInvoices as any).data || []).filter((r: any) => !r.is_voided);
   const snapshotRows = (snapshots as any).data || [];
 
   const linesByVoucher = new Map<string, any[]>();
@@ -1609,23 +1610,55 @@ export function AccountingProvider({
       createdAt: existingSale?.createdAt || sale?.createdAt || new Date().toISOString(),
       attachment: sale.attachment ? { ...sale.attachment, storagePath, data: undefined } : undefined,
     };
+    logAudit({
+      clientId: currentClientId,
+      userEmail: user.email || 'user',
+      action: existingSale ? 'UPDATE_SALE' : 'CREATE_SALE',
+      entity: 'sales',
+      entityId: String(id),
+      beforeData: existingSale ? { date: existingSale.date, ref: existingSale.ref, amount: existingSale.amount, vatType: existingSale.vatType } : null,
+      afterData: { date: sale.date, ref: sale.ref, amount: sale.amount, vatType: sale.vatType, buyerName: sale.buyerName },
+      details: `${existingSale ? 'Updated' : 'Recorded'} sale ${sale.ref || id} (₱${Number(sale.amount || 0).toFixed(2)})`,
+    });
     const next = [...(clients[currentClientId]?.sales || []).filter((x: any) => String(x.id) !== String(id)), hydrated];
     updateClientState(currentClientId, { sales: next });
   };
 
+  const isMissingVoidRpc = (err: any) =>
+    err?.code === '42883' || String(err?.message || '').includes('Could not find the function');
+
   const deleteSale = async (id: string) => {
     if (!user || !currentClientId) return;
     const existing = (clients[currentClientId]?.sales || []).find((s: any) => String(s.id) === String(id));
-    let storagePath = existing?.attachment?.storagePath || null;
-    if (!storagePath) {
-      const { data: existingRow } = await supabase.from('sales').select('attachment_storage_path').eq('client_id', currentClientId).eq('id', String(id)).maybeSingle();
-      storagePath = existingRow?.attachment_storage_path || null;
-    }
-    const { error } = await supabase.from('sales').delete().eq('client_id', currentClientId).eq('id', String(id));
-    if (error) throw error;
-    if (storagePath) {
-      const { error: storageError } = await supabase.storage.from('client-files').remove([storagePath]);
-      if (storageError) console.warn('Income attachment cleanup failed', storageError);
+    // BIR Annex B: prefer database-enforced soft-void + immutable audit trail; fall back only if migration not yet applied.
+    const { error: voidError } = await supabase.rpc('void_posted_record', {
+      p_table: 'sales',
+      p_client_id: currentClientId,
+      p_record_id: String(id),
+      p_reason: 'Voided from workspace',
+    });
+    if (voidError) {
+      if (!isMissingVoidRpc(voidError)) throw voidError;
+      let storagePath = existing?.attachment?.storagePath || null;
+      if (!storagePath) {
+        const { data: existingRow } = await supabase.from('sales').select('attachment_storage_path').eq('client_id', currentClientId).eq('id', String(id)).maybeSingle();
+        storagePath = existingRow?.attachment_storage_path || null;
+      }
+      const { error } = await supabase.from('sales').delete().eq('client_id', currentClientId).eq('id', String(id));
+      if (error) throw error;
+      if (storagePath) {
+        const { error: storageError } = await supabase.storage.from('client-files').remove([storagePath]);
+        if (storageError) console.warn('Income attachment cleanup failed', storageError);
+      }
+      logAudit({
+        clientId: currentClientId,
+        userEmail: user.email || 'user',
+        action: 'VOID_SALE',
+        entity: 'sales',
+        entityId: String(id),
+        beforeData: existing ? { date: existing.date, ref: existing.ref, amount: existing.amount } : null,
+        details: `Removed sale ${existing?.ref || id}`,
+      });
     }
     await recordNormalizedMutation('sales', currentClientId, 'delete', { id: String(id) });
     invalidateQueries('sales', currentClientId).catch(() => {});
@@ -1879,8 +1912,17 @@ export function AccountingProvider({
 
   const deleteJournalVoucher = async (clientId: string, voucherId: string) => {
     if (!user || !clientId) return;
-    const { error } = await supabase.from('journal_vouchers').delete().eq('client_id', clientId).eq('id', String(voucherId));
-    if (error) throw error;
+    const { error: voidError } = await supabase.rpc('void_posted_record', {
+      p_table: 'journal_vouchers',
+      p_client_id: clientId,
+      p_record_id: String(voucherId),
+      p_reason: 'Voided journal voucher',
+    });
+    if (voidError) {
+      if (!isMissingVoidRpc(voidError)) throw voidError;
+      const { error } = await supabase.from('journal_vouchers').delete().eq('client_id', clientId).eq('id', String(voucherId));
+      if (error) throw error;
+    }
     const { error: gjError } = await supabase.from('journal_entries').delete().eq('client_id', clientId).eq('journal_type', 'GJ').eq('auto_source', `journal_voucher:${voucherId}`);
     if (gjError) throw gjError;
     updateClientState(clientId, {
@@ -1960,14 +2002,44 @@ export function AccountingProvider({
       ({ error } = await supabase.from('billing_invoices').upsert(row, { onConflict: 'id' }));
     }
     if (error) throw error;
+    const prevInv = ((clients[currentClientId]?.billingInvoices || []) as any[]).find(i => String(i.id) === String(id));
+    logAudit({
+      clientId: currentClientId,
+      userEmail: user.email || 'user',
+      action: prevInv ? 'UPDATE_BILLING_INVOICE' : 'CREATE_BILLING_INVOICE',
+      entity: 'billing_invoices',
+      entityId: String(id),
+      beforeData: prevInv ? { invoiceNo: prevInv.invoiceNo, amount: prevInv.amount, status: prevInv.status } : null,
+      afterData: { invoiceNo: invoice.invoiceNo, amount: invoice.amount, status: invoice.status, customerName: invoice.customerName },
+      details: `${prevInv ? 'Updated' : 'Issued'} invoice ${invoice.invoiceNo || id} (₱${Number(invoice.amount || 0).toFixed(2)})`,
+    });
     const next = [...((clients[currentClientId]?.billingInvoices || []) as any[]).filter(i => String(i.id) !== String(id)), invoice];
     updateClientState(currentClientId, { billingInvoices: next });
   };
 
   const deleteBillingInvoice = async (id: string) => {
     if (!user || !currentClientId) return;
-    const { error } = await supabase.from('billing_invoices').delete().eq('client_id', currentClientId).eq('id', String(id));
-    if (error) throw error;
+    const prevInv = ((clients[currentClientId]?.billingInvoices || []) as any[]).find(i => String(i.id) === String(id));
+    const { error: voidError } = await supabase.rpc('void_posted_record', {
+      p_table: 'billing_invoices',
+      p_client_id: currentClientId,
+      p_record_id: String(id),
+      p_reason: 'Voided billing invoice',
+    });
+    if (voidError) {
+      if (!isMissingVoidRpc(voidError)) throw voidError;
+      const { error } = await supabase.from('billing_invoices').delete().eq('client_id', currentClientId).eq('id', String(id));
+      if (error) throw error;
+      logAudit({
+        clientId: currentClientId,
+        userEmail: user.email || 'user',
+        action: 'VOID_BILLING_INVOICE',
+        entity: 'billing_invoices',
+        entityId: String(id),
+        beforeData: prevInv ? { invoiceNo: prevInv.invoiceNo, amount: prevInv.amount, status: prevInv.status } : null,
+        details: `Removed billing invoice ${prevInv?.invoiceNo || id}`,
+      });
+    }
     updateClientState(currentClientId, { billingInvoices: ((clients[currentClientId]?.billingInvoices || []) as any[]).filter(i => String(i.id) !== String(id)) });
   };
 
@@ -2191,6 +2263,16 @@ export function AccountingProvider({
       delete cleanedPurchase.paymentEntries;
       delete cleanedPurchase.otherPaymentEntries;
     }
+    logAudit({
+      clientId: currentClientId,
+      userEmail: user.email || 'user',
+      action: existingPurchase ? 'UPDATE_PURCHASE' : 'CREATE_PURCHASE',
+      entity: 'purchases',
+      entityId: String(id),
+      beforeData: existingPurchase ? { date: existingPurchase.date, invoiceNo: existingPurchase.invoiceNo, amount: existingPurchase.amount, supplierName: existingPurchase.supplierName } : null,
+      afterData: { date: purchase.date, invoiceNo: purchase.invoiceNo, amount: purchase.amount, supplierName: purchase.supplierName, vatType: purchase.vatType },
+      details: `${existingPurchase ? 'Updated' : 'Recorded'} purchase ${purchase.invoiceNo || id} (₱${Number(purchase.amount || 0).toFixed(2)})`,
+    });
     const hydrated = { ...cleanedPurchase, createdAt: existingPurchase?.createdAt || purchase?.createdAt || new Date().toISOString(), attachment: purchase.attachment ? { ...purchase.attachment, storagePath, data: undefined } : undefined };
     setClients(prev => ({ ...prev, [currentClientId]: { ...prev[currentClientId], purchases: [...(prev[currentClientId]?.purchases || []).filter((p:any)=>String(p.id)!==String(id)), hydrated] } as Client }));
   };
@@ -2198,18 +2280,36 @@ export function AccountingProvider({
   const deletePurchase = async (id: string) => {
     if (!user || !currentClientId) return;
     const existing = (clients[currentClientId]?.purchases || []).find((p:any) => String(p.id) === String(id));
-    let path = existing?.attachment?.storagePath || null;
-    if (!path) {
-      const { data: existingRow } = await supabase.from('purchases').select('attachment_storage_path').eq('client_id', currentClientId).eq('id', String(id)).maybeSingle();
-      path = existingRow?.attachment_storage_path || null;
+    const { error: voidError } = await supabase.rpc('void_posted_record', {
+      p_table: 'purchases',
+      p_client_id: currentClientId,
+      p_record_id: String(id),
+      p_reason: 'Voided from workspace',
+    });
+    if (voidError) {
+      if (!isMissingVoidRpc(voidError)) throw voidError;
+      let path = existing?.attachment?.storagePath || null;
+      if (!path) {
+        const { data: existingRow } = await supabase.from('purchases').select('attachment_storage_path').eq('client_id', currentClientId).eq('id', String(id)).maybeSingle();
+        path = existingRow?.attachment_storage_path || null;
+      }
+      const { error } = await supabase.from('purchases').delete().eq('client_id', currentClientId).eq('id', String(id));
+      if (error) throw error;
+      if (path) {
+        const { error: storageError } = await supabase.storage.from('client-files').remove([path]);
+        if (storageError) console.warn('Purchase attachment cleanup failed', storageError);
+      }
+      logAudit({
+        clientId: currentClientId,
+        userEmail: user.email || 'user',
+        action: 'VOID_PURCHASE',
+        entity: 'purchases',
+        entityId: String(id),
+        beforeData: existing ? { date: existing.date, invoiceNo: existing.invoiceNo, amount: existing.amount } : null,
+        details: `Removed purchase ${existing?.invoiceNo || id}`,
+      });
     }
-    const { error } = await supabase.from('purchases').delete().eq('client_id', currentClientId).eq('id', String(id));
-    if (error) throw error;
     invalidateQueries('purchases', currentClientId).catch(() => {});
-    if (path) {
-      const { error: storageError } = await supabase.storage.from('client-files').remove([path]);
-      if (storageError) console.warn('Purchase attachment cleanup failed', storageError);
-    }
     await recordNormalizedMutation('purchases', currentClientId, 'delete', { id: String(id) });
     setClients(prev => ({ ...prev, [currentClientId]: { ...prev[currentClientId], purchases: (prev[currentClientId]?.purchases || []).filter((p:any)=>String(p.id)!==String(id)) } as Client }));
   };

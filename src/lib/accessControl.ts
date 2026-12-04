@@ -99,7 +99,7 @@ export function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
     try {
       const { data: sessionData } = await supabase.auth.getUser();
       const userId = sessionData?.user?.id ?? null;
-      await supabase.from('audit_logs').insert({
+      const payload = {
         id: record.id,
         client_id: record.clientId ?? null,
         user_id: userId,
@@ -110,8 +110,14 @@ export function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
         before_data: record.beforeData ?? null,
         after_data: record.afterData ?? null,
         details: record.details ?? null,
+        ip_address: record.ip ?? null,
         created_at: record.timestamp,
-      });
+      };
+      const { error: insertErr } = await supabase.from('audit_logs').insert(payload);
+      if (insertErr && String(insertErr.message || '').includes('ip_address')) {
+        const { ip_address: _omit, ...legacyPayload } = payload;
+        await supabase.from('audit_logs').insert(legacyPayload);
+      }
     } catch {
       // Table may not yet be migrated in dev; local cache retains the entry.
     }
@@ -125,13 +131,19 @@ export function loadAuditLog(): AuditLogEntry[] {
 /** Fetch authoritative server-side audit log entries from Supabase and refresh local cache. */
 export async function fetchAuditLog(clientId?: string, limit = 200): Promise<AuditLogEntry[]> {
   try {
-    let query = supabase
-      .from('audit_logs')
-      .select('id, created_at, user_email, action, entity, entity_id, client_id, before_data, after_data, details')
-      .order('created_at', { ascending: false })
-      .limit(limit);
-    if (clientId) query = query.eq('client_id', clientId);
-    const { data, error } = await query;
+    const runQuery = (cols: string) => {
+      let q = supabase
+        .from('audit_logs')
+        .select(cols)
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (clientId) q = q.eq('client_id', clientId);
+      return q;
+    };
+    let { data, error } = await runQuery('id, created_at, user_email, action, entity, entity_id, client_id, before_data, after_data, details, ip_address');
+    if (error && String(error.message || '').includes('ip_address')) {
+      ({ data, error } = await runQuery('id, created_at, user_email, action, entity, entity_id, client_id, before_data, after_data, details'));
+    }
     if (error || !Array.isArray(data)) return loadAuditLog();
     const mapped: AuditLogEntry[] = data.map((row: any) => ({
       id: String(row.id),
@@ -144,6 +156,7 @@ export async function fetchAuditLog(clientId?: string, limit = 200): Promise<Aud
       beforeData: row.before_data ?? undefined,
       afterData: row.after_data ?? undefined,
       details: row.details ?? undefined,
+      ip: row.ip_address ?? undefined,
     }));
     try {
       localStorage.setItem(AUDIT_KEY, JSON.stringify(mapped.slice(0, MAX_CACHE_ENTRIES)));
