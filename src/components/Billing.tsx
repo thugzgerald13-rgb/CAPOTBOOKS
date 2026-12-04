@@ -9,8 +9,8 @@ import { supabase } from '../lib/supabase';
 import { getTransmissionByInvoice } from '../lib/eisStore';
 import { EmptyState } from './ui/EmptyState';
 import { DEFAULT_CRJ_COLUMNS } from './CashReceiptsJournal';
-import { BillingInvoice, BillingInvoiceLineItem, JournalEntry } from '../types';
-import { copyPaymentMessage, openPaymentReminderEmail, downloadTemplatedInvoicePdf, printTemplatedInvoice } from '../lib/invoicePdf';
+import { BillingInvoice, BillingInvoiceLineItem, DebitCreditMemo, JournalEntry } from '../types';
+import { copyPaymentMessage, openPaymentReminderEmail, downloadTemplatedInvoicePdf, printTemplatedInvoice, downloadCreditDebitMemoPdf, printCreditDebitMemo } from '../lib/invoicePdf';
 import { toast } from './ui/Toast';
 import { SoaTab } from './SoaTab';
 import { TemplateEditor } from './TemplateEditor';
@@ -67,7 +67,7 @@ function allocateBillingLineGrossAmounts(lines: BillingInvoiceLineItem[], grossT
 }
 
 export function Billing() {
-  const { currentClient, currentClientId, saveClient, saveBillingInvoice, deleteBillingInvoice, saveSale, deleteSale, saveJournalEntry, saveTinEntry, showToast, businessProfile } = useAccounting();
+  const { currentClient, currentClientId, saveClient, saveBillingInvoice, deleteBillingInvoice, saveDebitCreditMemo, deleteDebitCreditMemo, saveSale, deleteSale, saveJournalEntry, saveTinEntry, showToast, businessProfile } = useAccounting();
   const navigate = useNavigate();
   const { canAction: canBillingAction, canDropdownOption: canBillingDropdown } = useGranularPermissions('billing');
   const { canAction: canEisAction } = useGranularPermissions('eis_center');
@@ -122,6 +122,9 @@ export function Billing() {
   }, [defaultBillingVatType]);
   const [lineItems, setLineItems] = useState<BillingInvoiceLineItem[]>([{ id: crypto.randomUUID(), description: '', natureBilling: 'Income', advanceAccountId: '', advanceAccountTitle: '', postingAccountTitle: '', qty: 1, unitPrice: 0, amount: 0 }]);
   const [discountPercent, setDiscountPercent] = useState('0');
+  const [customerClassification, setCustomerClassification] = useState<'regular' | 'senior_citizen' | 'pwd'>('regular');
+  const [scPwdIdNo, setScPwdIdNo] = useState('');
+  const [scPwdName, setScPwdName] = useState('');
   const [isRecurring, setIsRecurring] = useState(false);
   const [recurrenceFrequency, setRecurrenceFrequency] = useState<'Monthly' | 'Quarterly' | 'Annually'>('Monthly');
   const [recordedInvoice, setRecordedInvoice] = useState<BillingInvoice | null>(null);
@@ -140,7 +143,20 @@ export function Billing() {
   const [payingId, setPayingId] = useState<string | null>(null);
   const [payPaymentType, setPayPaymentType] = useState('Cash');
   // The E-Invoice tab is intentionally hidden; EIS actions remain available where permitted.
-  const [activeTab, setActiveTab] = useState<'billing' | 'soa'>('billing');
+  const [activeTab, setActiveTab] = useState<'billing' | 'soa' | 'memos'>('billing');
+  const [memoType, setMemoType] = useState<'credit' | 'debit'>('credit');
+  const [memoNo, setMemoNo] = useState('');
+  const [memoDate, setMemoDate] = useState(today);
+  const [memoInvoiceId, setMemoInvoiceId] = useState('');
+  const [memoInvoiceNo, setMemoInvoiceNo] = useState('');
+  const [memoPartyName, setMemoPartyName] = useState('');
+  const [memoPartyTin, setMemoPartyTin] = useState('');
+  const [memoPartyAddress, setMemoPartyAddress] = useState('');
+  const [memoVatType, setMemoVatType] = useState('VATable');
+  const [memoAmount, setMemoAmount] = useState('');
+  const [memoReason, setMemoReason] = useState('');
+  const [isSavingMemo, setIsSavingMemo] = useState(false);
+  const debitCreditMemos: DebitCreditMemo[] = currentClient?.debitCreditMemos || [];
   const [templateId, setTemplateId] = useState<string>('builtin-standard-blue');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingTpl, setEditingTpl] = useState<InvoiceTemplate | null>(null);
@@ -477,6 +493,10 @@ export function Billing() {
       vatType,
       lineItems: normalizedLines,
       discountPercent: discountRate,
+      customerClassification,
+      scPwdIdNo: customerClassification !== 'regular' ? scPwdIdNo.trim() || undefined : undefined,
+      scPwdName: customerClassification !== 'regular' ? (scPwdName.trim() || customerName.trim()) || undefined : undefined,
+      scPwdDiscount: customerClassification !== 'regular' ? Math.round(discountAmount * 100) / 100 : 0,
       description: normalizedLines.map(item => item.description).join('; '),
       amount: Math.round(grossAmount * 100) / 100,
       netOfVat: Math.round(netOfVat * 100) / 100,
@@ -518,6 +538,51 @@ export function Billing() {
     if (invoiceStep === 3) setInvoiceStep(4);
   };
 
+  const handleSaveMemo = async () => {
+    if (isSavingMemo) return;
+    const amt = Number(memoAmount || 0);
+    if (!memoPartyName.trim() || amt <= 0) {
+      showToast('Enter the counterparty name and a positive adjustment amount.');
+      return;
+    }
+    const id = `memo_${Date.now()}`;
+    const generatedNo = memoNo.trim() || `${memoType === 'debit' ? 'DM' : 'CM'}-${String(debitCreditMemos.length + 1).padStart(4, '0')}`;
+    const net = memoVatType === 'VATable' ? +(amt / 1.12).toFixed(2) : amt;
+    const vat = memoVatType === 'VATable' ? +(amt - net).toFixed(2) : 0;
+    const payload: DebitCreditMemo = {
+      id,
+      type: memoType,
+      memoNo: generatedNo,
+      partyType: 'customer',
+      invoiceId: memoInvoiceId,
+      invoiceNumber: memoInvoiceNo.trim(),
+      supplierName: memoPartyName.trim(),
+      customerName: memoPartyName.trim(),
+      customerTin: memoPartyTin.trim(),
+      customerAddress: memoPartyAddress.trim(),
+      vatType: memoVatType,
+      netOfVat: net,
+      vatAmount: vat,
+      date: memoDate || today,
+      amount: amt,
+      reason: memoReason.trim() || `${memoType === 'debit' ? 'Debit' : 'Credit'} adjustment`,
+      createdAt: new Date().toISOString(),
+    };
+    setIsSavingMemo(true);
+    try {
+      await saveDebitCreditMemo(id, payload);
+      setMemoNo('');
+      setMemoAmount('');
+      setMemoReason('');
+      showToast(`${memoType === 'debit' ? 'Debit' : 'Credit'} Memo ${generatedNo} saved and posted.`);
+    } catch (error) {
+      console.error('Failed to save memo:', error);
+      showToast('Could not save memo. Check period locks and connection.');
+    } finally {
+      setIsSavingMemo(false);
+    }
+  };
+
   const resetInvoiceForm = () => {
     const nextToday = new Date().toISOString().split('T')[0];
     setInvoiceStep(1);
@@ -531,6 +596,9 @@ export function Billing() {
     setVatType('VATable');
     setLineItems([{ id: crypto.randomUUID(), description: '', natureBilling: 'Income', advanceAccountId: '', advanceAccountTitle: '', postingAccountTitle: defaultIncomeAccountTitle, qty: 1, unitPrice: 0, amount: 0 }]);
     setDiscountPercent('0');
+    setCustomerClassification('regular');
+    setScPwdIdNo('');
+    setScPwdName('');
     setIsRecurring(false);
     setRecurrenceFrequency('Monthly');
     setRecordedInvoice(null);
@@ -796,6 +864,7 @@ export function Billing() {
           {([
             ['billing', 'Billing Invoice', canInvoiceTab],
             ['soa', 'SOA', canSoaTab],
+            ['memos', 'Credit / Debit Memos', canInvoiceTab],
           ] as const).filter(([, , allowed]) => allowed).map(([key, label]) => (
             <button key={key} onClick={() => setActiveTab(key)} className={`px-4 py-2 rounded-lg text-xs font-bold transition ${activeTab === key ? 'bg-indigo-600 text-white shadow' : 'text-slate-600 dark:text-slate-300 hover:text-indigo-600'}`}>
               {label}
@@ -815,6 +884,134 @@ export function Billing() {
       </div>
 
       {activeTab === 'soa' && canSoaTab && <SoaTab />}
+      {activeTab === 'memos' && canInvoiceTab && (
+        <div className="space-y-6">
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/30 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div>
+                <h2 className="text-base font-black text-slate-900 dark:text-white">Issue BIR Credit Memo / Debit Memo</h2>
+                <p className="text-xs text-slate-500">Adjust an issued invoice with automatic VAT breakdown, balanced DB GL posting, and BIR Annex B PDF export.</p>
+              </div>
+              <div className="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-lg">
+                <button type="button" onClick={() => setMemoType('credit')} className={`px-3 py-1.5 rounded-md text-xs font-bold ${memoType === 'credit' ? 'bg-indigo-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>Credit Memo (CM)</button>
+                <button type="button" onClick={() => setMemoType('debit')} className={`px-3 py-1.5 rounded-md text-xs font-bold ${memoType === 'debit' ? 'bg-teal-600 text-white' : 'text-slate-600 dark:text-slate-300'}`}>Debit Memo (DM)</button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div>
+                <label className="form-label">Reference Invoice (optional)</label>
+                <select
+                  value={memoInvoiceId}
+                  onChange={e => {
+                    const invId = e.target.value;
+                    setMemoInvoiceId(invId);
+                    const inv = invoices.find(i => i.id === invId);
+                    if (inv) {
+                      setMemoInvoiceNo(inv.invoiceNo);
+                      setMemoPartyName(inv.customerName);
+                      setMemoPartyTin(inv.customerTin || '');
+                      setMemoPartyAddress(inv.customerAddress || '');
+                      setMemoVatType(inv.vatType || 'VATable');
+                    }
+                  }}
+                  className="form-input"
+                >
+                  <option value="">— Select existing invoice —</option>
+                  {invoices.map(inv => <option key={inv.id} value={inv.id}>{inv.invoiceNo} · {inv.customerName} ({money(inv.amount)})</option>)}
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Memo No. (auto if blank)</label>
+                <input value={memoNo} onChange={e => setMemoNo(e.target.value)} placeholder={memoType === 'debit' ? 'DM-0001' : 'CM-0001'} className="form-input font-mono" />
+              </div>
+              <div>
+                <label className="form-label">Memo Date</label>
+                <input type="date" value={memoDate} onChange={e => setMemoDate(e.target.value)} className="form-input" />
+              </div>
+              <div>
+                <label className="form-label">Customer / Party Name *</label>
+                <input value={memoPartyName} onChange={e => setMemoPartyName(e.target.value)} placeholder="Registered Customer Name" className="form-input" />
+              </div>
+              <div>
+                <label className="form-label">Customer TIN</label>
+                <input value={memoPartyTin} onChange={e => setMemoPartyTin(e.target.value)} placeholder="000-000-000-00000" className="form-input font-mono" />
+              </div>
+              <div>
+                <label className="form-label">Ref. Invoice No.</label>
+                <input value={memoInvoiceNo} onChange={e => setMemoInvoiceNo(e.target.value)} placeholder="INV-0001" className="form-input font-mono" />
+              </div>
+              <div>
+                <label className="form-label">VAT Treatment</label>
+                <select value={memoVatType} onChange={e => setMemoVatType(e.target.value)} className="form-input">
+                  <option value="VATable">VATable (12%)</option>
+                  <option value="VAT-Exempt">VAT-Exempt</option>
+                  <option value="Zero-Rated">Zero-Rated</option>
+                  <option value="Non-VAT">Non-VAT</option>
+                </select>
+              </div>
+              <div>
+                <label className="form-label">Adjustment Amount (₱) *</label>
+                <input type="number" min="0" step="0.01" value={memoAmount} onChange={e => setMemoAmount(e.target.value)} placeholder="0.00" className="form-input text-right font-mono" />
+              </div>
+              <div>
+                <label className="form-label">Reason / Particulars</label>
+                <input value={memoReason} onChange={e => setMemoReason(e.target.value)} placeholder="Sales return, price adjustment, or billing correction" className="form-input" />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button type="button" disabled={isSavingMemo} onClick={() => { void handleSaveMemo(); }} className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold disabled:opacity-50">
+                <Save className="w-4 h-4" /> {isSavingMemo ? 'Saving…' : `Save ${memoType === 'debit' ? 'Debit' : 'Credit'} Memo`}
+              </button>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/30 overflow-hidden">
+            <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-black text-slate-900 dark:text-white">Issued Credit &amp; Debit Memos ({debitCreditMemos.length})</h3>
+            </div>
+            {debitCreditMemos.length === 0 ? (
+              <div className="p-6 text-xs text-slate-500">No Credit or Debit Memos issued yet.</div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800 text-slate-500 uppercase text-[10px]">
+                    <tr>
+                      <th className="p-3 text-left">Type</th>
+                      <th className="p-3 text-left">Memo No.</th>
+                      <th className="p-3 text-left">Date</th>
+                      <th className="p-3 text-left">Ref. Invoice</th>
+                      <th className="p-3 text-left">Customer</th>
+                      <th className="p-3 text-left">Reason</th>
+                      <th className="p-3 text-right">Amount</th>
+                      <th className="p-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {debitCreditMemos.map(m => (
+                      <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="p-3"><span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${m.type === 'debit' ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300' : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'}`}>{m.type}</span></td>
+                        <td className="p-3 font-mono font-bold">{m.memoNo || m.id.slice(-6)}</td>
+                        <td className="p-3 font-mono">{m.date}</td>
+                        <td className="p-3 font-mono">{m.invoiceNumber || '—'}</td>
+                        <td className="p-3 font-semibold">{m.customerName || m.supplierName}</td>
+                        <td className="p-3 text-slate-500 max-w-xs truncate">{m.reason}</td>
+                        <td className="p-3 text-right font-mono font-bold tabular-nums">{money(m.amount)}</td>
+                        <td className="p-3 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button type="button" onClick={() => downloadCreditDebitMemoPdf(m, businessProfile || undefined, selectedTemplate)} className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 text-slate-700 dark:text-slate-200 font-bold text-[11px] inline-flex items-center gap-1"><FileDown className="w-3 h-3" /> PDF</button>
+                            <button type="button" onClick={() => printCreditDebitMemo(m, businessProfile || undefined, selectedTemplate)} className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-bold inline-flex items-center gap-1"><Printer className="w-3 h-3" /> Print</button>
+                            <button type="button" onClick={() => { void deleteDebitCreditMemo(m.id); }} className="p-1 text-slate-400 hover:text-rose-600" title="Delete memo"><Trash2 className="w-3.5 h-3.5" /></button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      )}
       {activeTab === 'billing' && canInvoiceTab && (<>
       {canBillingAction('add') && <section className="mb-6 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/30 overflow-hidden">
         <div className="p-4 md:p-5 border-b border-slate-100 dark:border-slate-800">
@@ -931,6 +1128,32 @@ export function Billing() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
               <div className="space-y-3">
                 <div><label className="form-label">Discount (%)</label><input type="number" min="0" max="100" step="0.01" value={discountPercent} onChange={e => setDiscountPercent(String(Math.min(100, Math.max(0, Number(e.target.value) || 0))))} className="form-input max-w-xs" /></div>
+                <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 space-y-2">
+                  <label className="form-label">BIR Customer Classification (RA 9994 / RA 10754)</label>
+                  <select
+                    value={customerClassification}
+                    onChange={e => {
+                      const val = e.target.value as 'regular' | 'senior_citizen' | 'pwd';
+                      setCustomerClassification(val);
+                      if (val === 'senior_citizen' || val === 'pwd') {
+                        setDiscountPercent('20');
+                        setVatType('VAT-Exempt');
+                        if (!scPwdName && customerName) setScPwdName(customerName);
+                      }
+                    }}
+                    className="form-input max-w-xs"
+                  >
+                    <option value="regular">Regular Customer</option>
+                    <option value="senior_citizen">Senior Citizen (20% Discount + VAT-Exempt)</option>
+                    <option value="pwd">Person with Disability / PWD (20% Discount + VAT-Exempt)</option>
+                  </select>
+                  {customerClassification !== 'regular' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                      <input type="text" value={scPwdIdNo} onChange={e => setScPwdIdNo(e.target.value)} placeholder="OSCA / PWD ID No." className="form-input font-mono text-xs" />
+                      <input type="text" value={scPwdName} onChange={e => setScPwdName(e.target.value)} placeholder="Cardholder Full Name" className="form-input text-xs" />
+                    </div>
+                  )}
+                </div>
                 <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-slate-600 dark:text-slate-300"><input type="checkbox" className="w-4 h-4 rounded" checked={isRecurring} onChange={e => setIsRecurring(e.target.checked)} /> Set as recurring bill</label>
                 {isRecurring && <div className="space-y-1"><label className="form-label">Bill frequency</label><select value={recurrenceFrequency} onChange={e => setRecurrenceFrequency(e.target.value as 'Monthly' | 'Quarterly' | 'Annually')} className="form-input max-w-xs"><option value="Monthly">Monthly</option><option value="Quarterly">Quarterly</option><option value="Annually">Annually</option></select><p className="text-[10px] text-slate-500">Next bill: {addInterval(date, recurrenceFrequency)}. On that date, use Generate Next Bill in the recurring schedule to create the next bill with a new Invoice No.</p></div>}
               </div>

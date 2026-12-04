@@ -11,6 +11,14 @@ import { adjustDeadlineForWeekend } from '../lib/complianceUtils';
 import { generateWorkflowDeadlines } from '../lib/taxEngine';
 import { supabase } from '../lib/supabase';
 import { downloadBirFormPdf, validateBirForm } from '../lib/birFormPdf';
+import { parseIsoDateParts, lastDayOfMonthUtc } from '../lib/accountingBalances';
+import {
+  downloadBir2307Pdf,
+  printBir2307Html,
+  downloadBir2316Pdf,
+  printBir2316Html,
+  buildProfileAddress,
+} from '../lib/birCertificatePdf';
 import { EBIR_FORMS, getApplicableEBirForms, computeEBirFormValues, downloadEBirFormXml, downloadEBirProfileXml, printEBirForm } from '../lib/eBirForms';
 import { useNavigate } from 'react-router-dom';
 
@@ -256,6 +264,15 @@ export function BIRForms() {
   }, [applicableEbirForms, ebirForm]);
   const [ebirYear, setEbirYear] = useState(new Date().getFullYear());
   const [ebirMonth, setEbirMonth] = useState(new Date().getMonth() + 1);
+  const [cert2316Form, setCert2316Form] = useState({
+    employeeName: '',
+    employeeTin: '',
+    employeeAddress: '',
+    grossCompensation: '',
+    nonTaxable13thMonth: '',
+    nonTaxableMandatoryContrib: '',
+    taxWithheld: '',
+  });
   const [ebirQuarter, setEbirQuarter] = useState(1);
   const birFormPermissionId: Record<string, string> = {
     '2550Q': '2550q',
@@ -377,23 +394,19 @@ export function BIRForms() {
     }
   }, [activePage, currentClientId, setCurrentClientId, ownerClientId]);
 
-  // Utility to determine date quarter
+  // Utility to determine date quarter (UTC-safe ISO parsing; avoids browser timezone shifts)
   const getQuarterNum = (dateStr: string) => {
-    if (!dateStr) return 1;
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return 1;
-    const month = date.getMonth(); // 0 to 11
-    if (month < 3) return 1;
-    if (month < 6) return 2;
-    if (month < 9) return 3;
+    const parts = parseIsoDateParts(dateStr);
+    if (!parts) return 1;
+    if (parts.month <= 3) return 1;
+    if (parts.month <= 6) return 2;
+    if (parts.month <= 9) return 3;
     return 4;
   };
 
   const getMonthNum = (dateStr: string) => {
-    if (!dateStr) return 1;
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return 1;
-    return date.getMonth() + 1; // 1 to 12
+    const parts = parseIsoDateParts(dateStr);
+    return parts ? parts.month : 1;
   };
 
   // BIR forms only need transactions for the selected filing period.
@@ -419,8 +432,8 @@ export function BIRForms() {
         : (selectedQuarter - 1) * 3 + 1;
       const endMonth = monthly ? selectedMonth : startMonth + 2;
       const startDate = `${selectedYear}-${String(startMonth).padStart(2, '0')}-01`;
-      const endDate = new Date(selectedYear, endMonth, 0);
-      const endDateString = `${selectedYear}-${String(endMonth).padStart(2, '0')}-${String(endDate.getDate()).padStart(2, '0')}`;
+      const endDay = lastDayOfMonthUtc(selectedYear, endMonth);
+      const endDateString = `${selectedYear}-${String(endMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`;
 
       const [salesRes, purchasesRes] = await Promise.all([
         supabase
@@ -492,28 +505,28 @@ export function BIRForms() {
       };
     }
 
-    // Filter Sales (excluding non-revenue Client Advances reimbursements)
+    // Filter Sales (excluding non-revenue Client Advances reimbursements; UTC-safe ISO parsing)
     const salesList = birSales.filter(s => {
       if (String(s.vatType || '').toLowerCase() === 'advances') return false;
-      const d = new Date(s.date);
-      if (isNaN(d.getTime())) return false;
-      const isYear = d.getFullYear() === selectedYear;
+      const parts = parseIsoDateParts(s.date);
+      if (!parts) return false;
+      const isYear = parts.year === selectedYear;
       if (['1601-C', '0619-E'].includes(activeFormType)) {
-        return isYear && getMonthNum(s.date) === selectedMonth;
+        return isYear && parts.month === selectedMonth;
       } else {
-        return isYear && getQuarterNum(s.date) === selectedQuarter;
+        return isYear && Math.ceil(parts.month / 3) === selectedQuarter;
       }
     });
 
-    // Filter Purchases
+    // Filter Purchases (UTC-safe ISO parsing)
     const purchasesList = birPurchases.filter(p => {
-      const d = new Date(p.date);
-      if (isNaN(d.getTime())) return false;
-      const isYear = d.getFullYear() === selectedYear;
+      const parts = parseIsoDateParts(p.date);
+      if (!parts) return false;
+      const isYear = parts.year === selectedYear;
       if (['1601-C', '0619-E'].includes(activeFormType)) {
-        return isYear && getMonthNum(p.date) === selectedMonth;
+        return isYear && parts.month === selectedMonth;
       } else {
-        return isYear && getQuarterNum(p.date) === selectedQuarter;
+        return isYear && Math.ceil(parts.month / 3) === selectedQuarter;
       }
     });
 
@@ -738,12 +751,12 @@ export function BIRForms() {
         const allSales = (currentClient?.sales || []) as any[];
         const allPurchases = (currentClient?.purchases || []) as any[];
         const inPeriod = (r: any) => {
-          const d = r.date ? new Date(r.date) : null;
-          if (!d || d.getFullYear() !== ebirYear) return false;
-          if (ebirFormDef.period === 'monthly') return (d.getMonth() + 1) === ebirMonth;
+          const parts = parseIsoDateParts(r.date);
+          if (!parts || parts.year !== ebirYear) return false;
+          if (ebirFormDef.period === 'monthly') return parts.month === ebirMonth;
           if (ebirFormDef.period === 'quarterly') {
             const qStart = (ebirQuarter - 1) * 3 + 1;
-            return (d.getMonth() + 1) >= qStart && (d.getMonth() + 1) <= qStart + 2;
+            return parts.month >= qStart && parts.month <= qStart + 2;
           }
           return true;
         };
@@ -851,6 +864,149 @@ export function BIRForms() {
           </div>
         );
         } catch (e) { console.error('eBIRForms panel error:', e); return null; }
+      })()}
+      {/* Phase 2 BIR Annex B: BIR Form 2307 (CWT) & Form 2316 (Compensation WHT) Certificates */}
+      {(() => {
+        const activeProf = (currentClient || businessProfile || {}) as any;
+        const payorName = activeProf.registeredName || activeProf.tradeName || activeProf.name || 'Taxpayer';
+        const payorTin = activeProf.tin || '';
+        const payorBranchCode = activeProf.branchCode || '00000';
+        const payorAddress = buildProfileAddress(activeProf);
+        const payorVatStatus = String(activeProf.vatRegistrationType || '').toLowerCase().includes('non') ? 'non-vat' : 'vat';
+        const qStart = (ebirQuarter - 1) * 3 + 1;
+        const qEnd = qStart + 2;
+        const periodFrom = `${String(qStart).padStart(2, '0')}/01/${ebirYear}`;
+        const periodTo = `${String(qEnd).padStart(2, '0')}/${String(lastDayOfMonthUtc(ebirYear, qEnd)).padStart(2, '0')}/${ebirYear}`;
+
+        const payeeMap = new Map<string, { tin: string; name: string; address: string; rows: Map<string, { atc: string; desc: string; m1: number; m2: number; m3: number; tax: number }> }>();
+        for (const p of ((currentClient?.purchases || []) as any[])) {
+          const wht = Number(p.whtAmount || 0);
+          if (wht <= 0) continue;
+          const parts = parseIsoDateParts(p.date);
+          if (!parts || parts.year !== ebirYear || parts.month < qStart || parts.month > qEnd) continue;
+          const pKey = `${String(p.supplierTin || '').trim()}|${String(p.supplierName || '').trim()}`;
+          const entry = payeeMap.get(pKey) || { tin: p.supplierTin || '', name: p.supplierName || 'Unnamed Payee', address: p.supplierAddress || '', rows: new Map() };
+          const atc = String(p.atcCode || 'WC160').trim();
+          const row = entry.rows.get(atc) || { atc, desc: p.accountTitle || p.transactionDetails || 'Income Payment Subject to EWT', m1: 0, m2: 0, m3: 0, tax: 0 };
+          const base = Number(p.amount || 0) - Number(p.inputTax || 0);
+          const idx = parts.month - qStart;
+          if (idx === 0) row.m1 += base;
+          else if (idx === 1) row.m2 += base;
+          else row.m3 += base;
+          row.tax += wht;
+          entry.rows.set(atc, row);
+          payeeMap.set(pKey, entry);
+        }
+        const cert2307Payees = Array.from(payeeMap.values());
+
+        const build2316Payload = () => {
+          const gross = Number(cert2316Form.grossCompensation || 0);
+          const nonTax13 = Number(cert2316Form.nonTaxable13thMonth || 0);
+          const nonTaxMand = Number(cert2316Form.nonTaxableMandatoryContrib || 0);
+          const totalNonTax = nonTax13 + nonTaxMand;
+          const taxable = Math.max(0, gross - totalNonTax);
+          const withheld = Number(cert2316Form.taxWithheld || 0);
+          return {
+            taxYear: ebirYear,
+            periodFrom: '01/01',
+            periodTo: '12/31',
+            employeeTin: cert2316Form.employeeTin,
+            employeeName: cert2316Form.employeeName || 'Employee',
+            employeeAddress: cert2316Form.employeeAddress,
+            employerTin: payorTin,
+            employerBranchCode: payorBranchCode,
+            employerName: payorName,
+            employerAddress: payorAddress,
+            grossCompensation: gross,
+            nonTaxable13thMonth: nonTax13,
+            nonTaxableDeMinimis: 0,
+            nonTaxableMandatoryContrib: nonTaxMand,
+            nonTaxableOther: 0,
+            totalNonTaxable: totalNonTax,
+            taxableCompensation: taxable,
+            taxDue: withheld,
+            taxWithheldPresentEmployer: withheld,
+            totalTaxWithheld: withheld,
+          };
+        };
+
+        return (
+          <div className="mb-6 grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* BIR Form 2307 Card */}
+            <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-800 dark:text-slate-100">BIR Form 2307 — Creditable Tax Withheld</h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Auto-compiled for Q{ebirQuarter} {ebirYear} ({periodFrom} – {periodTo}) from purchases with EWT.</p>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">{cert2307Payees.length} payee{cert2307Payees.length === 1 ? '' : 's'}</span>
+              </div>
+              {cert2307Payees.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">No EWT purchases recorded for Q{ebirQuarter} {ebirYear}. Record purchases with Withholding Tax or open Alphalist to issue Form 2307.</p>
+              ) : (
+                <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-xl">
+                  {cert2307Payees.map((payee, idx) => {
+                    const rows = Array.from(payee.rows.values()).map(r => ({
+                      incomePayment: r.desc,
+                      atc: r.atc,
+                      month1: r.m1,
+                      month2: r.m2,
+                      month3: r.m3,
+                      total: r.m1 + r.m2 + r.m3,
+                      taxWithheld: r.tax,
+                    }));
+                    const totalWht = rows.reduce((s, r) => s + r.taxWithheld, 0);
+                    const payload = {
+                      periodFrom,
+                      periodTo,
+                      payeeTin: payee.tin,
+                      payeeName: payee.name,
+                      payeeAddress: payee.address,
+                      payorTin,
+                      payorBranchCode,
+                      payorName,
+                      payorAddress,
+                      payorVatStatus: payorVatStatus as 'vat' | 'non-vat',
+                      rows,
+                    };
+                    return (
+                      <div key={idx} className="p-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-800 dark:text-slate-100 truncate">{payee.name}</div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">{payee.tin || 'No TIN'} · WHT ₱{totalWht.toLocaleString('en-US', { minimumFractionDigits: 2 })}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button type="button" onClick={() => downloadBir2307Pdf(payload)} className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">2307 PDF</button>
+                          <button type="button" onClick={() => printBir2307Html(payload)} className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-bold">Print</button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* BIR Form 2316 Quick Generator Card */}
+            <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-800 dark:text-slate-100">BIR Form 2316 — Compensation Tax Certificate</h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">Generate annual Form 2316 for year {ebirYear} (for payroll-linked batch generation, see Payroll Hub → Reports).</p>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <input type="text" placeholder="Employee Full Name" value={cert2316Form.employeeName} onChange={e => setCert2316Form(prev => ({ ...prev, employeeName: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100" />
+                <input type="text" placeholder="Employee TIN (XXX-XXX-XXX)" value={cert2316Form.employeeTin} onChange={e => setCert2316Form(prev => ({ ...prev, employeeTin: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-mono" />
+                <input type="number" step="0.01" placeholder="Gross Compensation (₱)" value={cert2316Form.grossCompensation} onChange={e => setCert2316Form(prev => ({ ...prev, grossCompensation: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-mono" />
+                <input type="number" step="0.01" placeholder="13th Month / Exempt (₱)" value={cert2316Form.nonTaxable13thMonth} onChange={e => setCert2316Form(prev => ({ ...prev, nonTaxable13thMonth: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-mono" />
+                <input type="number" step="0.01" placeholder="SSS / PHIC / HDMF EE (₱)" value={cert2316Form.nonTaxableMandatoryContrib} onChange={e => setCert2316Form(prev => ({ ...prev, nonTaxableMandatoryContrib: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-mono" />
+                <input type="number" step="0.01" placeholder="Total Tax Withheld (₱)" value={cert2316Form.taxWithheld} onChange={e => setCert2316Form(prev => ({ ...prev, taxWithheld: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-mono" />
+              </div>
+              <div className="flex items-center gap-2">
+                <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => downloadBir2316Pdf(build2316Payload())} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40">Download 2316 PDF</button>
+                <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => printBir2316Html(build2316Payload())} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold disabled:opacity-40">Print 2316</button>
+              </div>
+            </div>
+          </div>
+        );
       })()}
       <div className="mb-4 flex justify-end">
         <button type="button" onClick={handleDownloadBirPdf} disabled={!canExport || !canViewActiveBirForm} title={canExport && canViewActiveBirForm ? 'Download Form PDF' : 'Export or BIR form permission not granted'} className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl bg-blue-600 hover:bg-blue-700 text-white shadow-sm disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed hidden">
@@ -1775,8 +1931,9 @@ export function BIRForms() {
                     <span className="font-bold block text-[8px] text-slate-500 uppercase leading-none">2 Due Date</span>
                     <div className="font-mono text-center text-[10px] font-black mt-1">
                       {(() => {
-                        const dueDate = new Date(selectedYear, selectedMonth, 10);
-                        return dueDate.toLocaleDateString('en-US', { month: '2-digit', day: '2-digit', year: 'numeric' });
+                        const nextM = selectedMonth === 12 ? 1 : selectedMonth + 1;
+                        const nextY = selectedMonth === 12 ? selectedYear + 1 : selectedYear;
+                        return `${String(nextM).padStart(2, '0')}/10/${nextY}`;
                       })()}
                     </div>
                   </div>

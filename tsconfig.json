@@ -23,6 +23,13 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src"],
-  "exclude": ["src/lib/glPosting.ts", "dist", "node_modules", "supabase", "app"]
+  "include": [
+    "src"
+  ],
+  "exclude": [
+    "dist",
+    "node_modules",
+    "supabase",
+    "app"
+  ]
 }

@@ -1652,3 +1652,342 @@ export function auditLedgerIntegrity(client: Client): LedgerIntegrityReport {
     unmappedCount: suspenseEntries.length,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Phase 2 BIR Annex B: PostgreSQL Double-Entry Engine (`post_balanced_gl_batch`)
+// ---------------------------------------------------------------------------
+
+export interface DbGlPostingLine {
+  account_id: string;
+  debit: number;
+  credit: number;
+  party_type?: 'customer' | 'supplier' | null;
+  party_name?: string | null;
+  particulars?: string | null;
+}
+
+const round2 = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
+/**
+ * Resolve a fallback COA account ID by label or account type so every DB GL line
+ * carries a non-empty account_id.
+ */
+function resolveDbAccountId(
+  preferredLabel: string | undefined,
+  accounts: CoaAccount[],
+  fallbackId: string,
+  fallbackKeywords: string[] = []
+): string {
+  if (preferredLabel) {
+    const exact = findAccountByLabel(preferredLabel, accounts);
+    if (exact?.id) return String(exact.id);
+  }
+  for (const kw of fallbackKeywords) {
+    const found = findAccountByLabel(kw, accounts);
+    if (found?.id) return String(found.id);
+  }
+  return fallbackId;
+}
+
+/**
+ * Build strictly balanced DB GL posting lines (ΣDebits = ΣCredits) for a Sale.
+ * Excludes non-revenue Client Advances if amount <= 0.
+ */
+export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPostingLine[] {
+  const gross = round2(Number(sale?.amount || 0));
+  if (gross <= 0) return [];
+
+  const vatType = String(sale?.vatType || '').toLowerCase();
+  const isVatable = vatType === 'vatable' || vatType === 'vat' || vatType === 'vatable sales';
+  const outputTax = isVatable ? round2(Number(sale?.outputTax || 0)) : 0;
+  const whtAmount = String(sale?.withholdingOption || '').toLowerCase() === 'with'
+    ? round2(Number(sale?.whtAmount || 0))
+    : 0;
+  const netRevenue = round2(gross - outputTax);
+  const netDebit = round2(gross - whtAmount);
+  const paymentType = String(sale?.paymentType || '').toLowerCase();
+  const isCreditSale = paymentType.includes('account') || paymentType.includes('credit') || paymentType.includes('receivable');
+  const buyerName = String(sale?.buyerName || '').trim() || null;
+  const particulars = String(sale?.desc || sale?.description || sale?.buyerName || 'Sales transaction').trim();
+
+  const lines: DbGlPostingLine[] = [];
+
+  // Debit leg: Cash / Bank / Accounts Receivable
+  const debitAcctId = isCreditSale
+    ? resolveDbAccountId('Accounts Receivable', accounts, '112000', ['Accounts Receivable', 'Receivable'])
+    : resolveDbAccountId(sale?.paymentType, accounts, '111000', ['Cash on Hand', 'Cash in Bank', 'Cash']);
+
+  if (netDebit > 0) {
+    lines.push({
+      account_id: debitAcctId,
+      debit: netDebit,
+      credit: 0,
+      party_type: buyerName ? 'customer' : null,
+      party_name: buyerName,
+      particulars,
+    });
+  }
+
+  // Optional Debit leg: Creditable Withholding Tax (BIR Form 2307)
+  if (whtAmount > 0) {
+    const cwtId = resolveDbAccountId('Creditable Withholding Tax', accounts, '112500', ['Creditable Withholding Tax', 'CWT']);
+    lines.push({
+      account_id: cwtId,
+      debit: whtAmount,
+      credit: 0,
+      party_type: buyerName ? 'customer' : null,
+      party_name: buyerName,
+      particulars: `CWT — ${particulars}`,
+    });
+  }
+
+  // Credit leg: Revenue / Income (or Advances Receivable if advances)
+  const revenueAcctId = vatType === 'advances'
+    ? resolveDbAccountId(sale?.incomeType, accounts, '112800', ['Advances to Clients', 'Due from Clients', 'Accounts Receivable'])
+    : resolveDbAccountId(sale?.incomeType, accounts, '410000', ['Sales', 'Service Revenue', 'Professional Fees', 'Revenue']);
+
+  if (netRevenue > 0) {
+    lines.push({
+      account_id: revenueAcctId,
+      debit: 0,
+      credit: netRevenue,
+      party_type: buyerName ? 'customer' : null,
+      party_name: buyerName,
+      particulars,
+    });
+  }
+
+  // Optional Credit leg: Output VAT Payable
+  if (outputTax > 0) {
+    const vatId = resolveDbAccountId('Output VAT', accounts, '212000', ['Output VAT', 'Output Tax', 'VAT Payable']);
+    lines.push({
+      account_id: vatId,
+      debit: 0,
+      credit: outputTax,
+      party_type: buyerName ? 'customer' : null,
+      party_name: buyerName,
+      particulars: `Output VAT — ${particulars}`,
+    });
+  }
+
+  return lines;
+}
+
+/**
+ * Build strictly balanced DB GL posting lines (ΣDebits = ΣCredits) for a Purchase / AP Bill.
+ */
+export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[]): DbGlPostingLine[] {
+  const baseAmt = round2(Number(purchase?.amount || 0));
+  const inputTax = round2(Number(purchase?.inputTax || 0));
+  const exemptAmt = round2(Number(purchase?.exemptAmount || 0));
+  const zeroRatedAmt = round2(Number(purchase?.zeroRatedAmount || 0));
+  const whtAmount = String(purchase?.withholdingOption || '').toLowerCase() === 'with'
+    ? round2(Number(purchase?.whtAmount || 0))
+    : 0;
+
+  // Determine total debits (expense/asset base + input VAT)
+  const expenseNet = round2(baseAmt + exemptAmt + zeroRatedAmt);
+  const totalGross = round2(expenseNet + inputTax);
+  if (totalGross <= 0) return [];
+
+  const supplierName = String(purchase?.supplierName || '').trim() || null;
+  const particulars = String(purchase?.transactionDetails || purchase?.accountTitle || supplierName || 'Purchase transaction').trim();
+  const paymentMethod = String(purchase?.paymentMethod || '').toLowerCase();
+  const isAp = paymentMethod.includes('account') || (paymentMethod === '' && String(purchase?.entrySource || '') === 'ap');
+
+  const lines: DbGlPostingLine[] = [];
+
+  // Debit leg(s): Expense / Asset account(s)
+  const splitEntries = Array.isArray(purchase?.paymentEntries) && purchase.paymentEntries.length > 1
+    ? purchase.paymentEntries
+    : null;
+
+  if (splitEntries) {
+    let splitSum = 0;
+    for (const entry of splitEntries) {
+      const amt = round2(Number(entry?.amount || 0));
+      if (amt <= 0) continue;
+      splitSum = round2(splitSum + amt);
+      lines.push({
+        account_id: resolveDbAccountId(entry?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
+        debit: amt,
+        credit: 0,
+        party_type: supplierName ? 'supplier' : null,
+        party_name: supplierName,
+        particulars: `${entry?.accountTitle || 'Expense'} — ${particulars}`,
+      });
+    }
+    const remainder = round2(expenseNet - splitSum);
+    if (remainder > 0.005) {
+      lines.push({
+        account_id: resolveDbAccountId(purchase?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
+        debit: remainder,
+        credit: 0,
+        party_type: supplierName ? 'supplier' : null,
+        party_name: supplierName,
+        particulars,
+      });
+    }
+  } else if (expenseNet > 0) {
+    lines.push({
+      account_id: resolveDbAccountId(purchase?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
+      debit: expenseNet,
+      credit: 0,
+      party_type: supplierName ? 'supplier' : null,
+      party_name: supplierName,
+      particulars,
+    });
+  }
+
+  // Optional Debit leg: Input VAT
+  if (inputTax > 0) {
+    const inputVatId = resolveDbAccountId('Input VAT', accounts, '114000', ['Input VAT', 'Input Tax']);
+    lines.push({
+      account_id: inputVatId,
+      debit: inputTax,
+      credit: 0,
+      party_type: supplierName ? 'supplier' : null,
+      party_name: supplierName,
+      particulars: `Input VAT — ${particulars}`,
+    });
+  }
+
+  // Credit leg: Cash / Bank / Accounts Payable (net of EWT)
+  const netPayable = round2(totalGross - whtAmount);
+  const creditAcctId = isAp
+    ? resolveDbAccountId('Accounts Payable', accounts, '211000', ['Accounts Payable', 'Payable'])
+    : resolveDbAccountId(purchase?.bankName || purchase?.paymentMethod, accounts, '111000', ['Cash in Bank', 'Cash on Hand', 'Cash']);
+
+  if (netPayable > 0) {
+    lines.push({
+      account_id: creditAcctId,
+      debit: 0,
+      credit: netPayable,
+      party_type: supplierName ? 'supplier' : null,
+      party_name: supplierName,
+      particulars,
+    });
+  }
+
+  // Optional Credit leg: Expanded Withholding Tax Payable
+  if (whtAmount > 0) {
+    const whtId = resolveDbAccountId('Withholding Tax Payable', accounts, '213000', ['Withholding Tax Payable', 'Expanded Withholding Tax Payable', 'EWT Payable']);
+    lines.push({
+      account_id: whtId,
+      debit: 0,
+      credit: whtAmount,
+      party_type: supplierName ? 'supplier' : null,
+      party_name: supplierName,
+      particulars: `EWT (${purchase?.atcCode || 'WHT'}) — ${particulars}`,
+    });
+  }
+
+  return lines;
+}
+
+/**
+ * Build strictly balanced DB GL posting lines for a Journal Voucher.
+ */
+export function buildDbGlLinesForJournalVoucher(voucher: any, accounts: CoaAccount[]): DbGlPostingLine[] {
+  const rawLines = Array.isArray(voucher?.lines) ? voucher.lines : [];
+  const lines: DbGlPostingLine[] = [];
+  for (const l of rawLines) {
+    const dr = round2(Number(l?.debit || 0));
+    const cr = round2(Number(l?.credit || 0));
+    if ((dr > 0 && cr === 0) || (cr > 0 && dr === 0)) {
+      const acctId = String(l?.accountId || '').trim() ||
+        resolveDbAccountId(l?.accountName, accounts, SUSPENSE_ACCOUNT_ID);
+      lines.push({
+        account_id: acctId,
+        debit: dr,
+        credit: cr,
+        particulars: String(voucher?.memo || l?.accountName || 'Journal Voucher').trim(),
+      });
+    }
+  }
+  return lines;
+}
+
+/**
+ * Build strictly balanced DB GL posting lines for a Customer Credit/Debit Memo.
+ */
+export function buildDbGlLinesForDebitCreditMemo(memo: any, accounts: CoaAccount[]): DbGlPostingLine[] {
+  const gross = round2(Number(memo?.amount || 0));
+  if (gross <= 0) return [];
+  const vatAmt = round2(Number(memo?.vatAmount || 0));
+  const netAmt = round2(memo?.netOfVat != null ? Number(memo.netOfVat) : (gross - vatAmt));
+  const partyName = String(memo?.customerName || memo?.supplierName || '').trim() || null;
+  const particulars = `${memo?.type || 'Credit'} Memo ${memo?.memoNo || memo?.id} (Ref: ${memo?.invoiceNumber || 'N/A'}) — ${memo?.reason || ''}`.trim();
+
+  const arId = resolveDbAccountId('Accounts Receivable', accounts, '112000', ['Accounts Receivable']);
+  const revAdjId = memo?.type === 'Credit'
+    ? resolveDbAccountId('Sales Returns and Allowances', accounts, '419000', ['Sales Returns', 'Sales Discounts', 'Sales', 'Service Revenue'])
+    : resolveDbAccountId('Sales', accounts, '410000', ['Sales', 'Service Revenue', 'Revenue']);
+  const vatId = resolveDbAccountId('Output VAT', accounts, '212000', ['Output VAT', 'VAT Payable']);
+
+  const lines: DbGlPostingLine[] = [];
+  if (memo?.type === 'Credit') {
+    // Credit Memo reduces AR: Dr Sales Returns/Allowances + Dr Output VAT, Cr AR
+    if (netAmt > 0) lines.push({ account_id: revAdjId, debit: netAmt, credit: 0, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
+    if (vatAmt > 0) lines.push({ account_id: vatId, debit: vatAmt, credit: 0, party_type: partyName ? 'customer' : null, party_name: partyName, particulars: `Output VAT Adj — ${particulars}` });
+    lines.push({ account_id: arId, debit: 0, credit: gross, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
+  } else {
+    // Debit Memo increases AR: Dr AR, Cr Revenue + Cr Output VAT
+    lines.push({ account_id: arId, debit: gross, credit: 0, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
+    if (netAmt > 0) lines.push({ account_id: revAdjId, debit: 0, credit: netAmt, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
+    if (vatAmt > 0) lines.push({ account_id: vatId, debit: 0, credit: vatAmt, party_type: partyName ? 'customer' : null, party_name: partyName, particulars: `Output VAT Adj — ${particulars}` });
+  }
+  return lines;
+}
+
+/**
+ * Invoke PostgreSQL `public.post_balanced_gl_batch(...)` so ΣDebits = ΣCredits and
+ * accounting period locks are enforced atomically at the database layer.
+ * Gracefully degrades ONLY when the SQL RPC has not been applied yet (42883).
+ */
+export async function postBalancedGlBatchToDb(
+  supabaseClient: any,
+  params: {
+    clientId: string;
+    sourceType: string;
+    sourceId: string;
+    postingDate: string;
+    reference?: string | null;
+    memo?: string | null;
+    lines: DbGlPostingLine[];
+  }
+): Promise<{ batchId: string | null; skipped?: boolean }> {
+  const cleanLines = (params.lines || []).filter(l => (l.debit > 0 && l.credit === 0) || (l.credit > 0 && l.debit === 0));
+  if (cleanLines.length < 2) {
+    return { batchId: null, skipped: true };
+  }
+
+  const totalDr = round2(cleanLines.reduce((s, l) => s + round2(l.debit), 0));
+  const totalCr = round2(cleanLines.reduce((s, l) => s + round2(l.credit), 0));
+  if (Math.abs(totalDr - totalCr) >= 0.01 || totalDr <= 0) {
+    throw new Error(`Unbalanced GL batch blocked before DB post: Debits (₱${totalDr.toFixed(2)}) <> Credits (₱${totalCr.toFixed(2)})`);
+  }
+
+  const postingDate = normalizeIsoDate(params.postingDate) || new Date().toISOString().slice(0, 10);
+  const { data, error } = await supabaseClient.rpc('post_balanced_gl_batch', {
+    p_client_id: params.clientId,
+    p_source_type: params.sourceType,
+    p_source_id: String(params.sourceId),
+    p_posting_date: postingDate,
+    p_reference: params.reference || null,
+    p_memo: params.memo || null,
+    p_lines: cleanLines,
+  });
+
+  if (error) {
+    const msg = String(error?.message || '');
+    const isMissingRpc = error?.code === '42883' || msg.includes('Could not find the function') || msg.includes('post_balanced_gl_batch');
+    if (isMissingRpc && error?.code !== '23514' && error?.code !== '55000' && error?.code !== '42501') {
+      console.warn('[GL Engine] post_balanced_gl_batch RPC not deployed yet; skipping DB GL batch write:', msg);
+      return { batchId: null, skipped: true };
+    }
+    throw error;
+  }
+
+  return { batchId: data ? String(data) : null };
+}

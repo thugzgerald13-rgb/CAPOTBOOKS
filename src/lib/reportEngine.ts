@@ -645,7 +645,7 @@ export function extractSourceRows(
           bankName: p.bankName || '',
           entrySource: p.entrySource || 'invoiced',
           vatType: p.vatType || 'non-vat',
-          netOfVat: Math.max(0, amount - inputTax),
+          netOfVat: amount - inputTax,
           inputTax,
           exemptAmount: toNum(p.exemptAmount),
           zeroRatedAmount: toNum(p.zeroRatedAmount),

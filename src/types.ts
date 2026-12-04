@@ -150,6 +150,11 @@ export interface BillingInvoice {
   customerEmail?: string;
   lineItems?: BillingInvoiceLineItem[];
   discountPercent?: number;
+  /** BIR EOPT / RA 9994 & RA 10754 customer classification for SC/PWD discounts. */
+  customerClassification?: 'Regular' | 'Senior Citizen' | 'PWD';
+  scPwdIdNo?: string;
+  scPwdName?: string;
+  scPwdDiscount?: number;
   status: 'Outstanding' | 'Partial' | 'Paid';
   /** Cumulative amount collected so far (supports partial reimbursements / retainers). */
   amountPaid?: number;
@@ -231,6 +236,7 @@ export interface Client {
   name: string; // Display name
   proprietor?: string;
   tin?: string;
+  branchCode?: string;
   taxpayerClassification?: string;
   taxpayerSubClassification?: TaxpayerSubClassification;
   taxpayerTier?: TaxpayerSizeTier;
@@ -511,6 +517,7 @@ export interface BusinessProfile {
   name: string;
   address?: string;
   tin?: string;
+  branchCode?: string;
   taxpayerClassification?: TaxpayerClassificationType;
   taxpayerSubClassification?: TaxpayerSubClassification;
   taxpayerTier?: TaxpayerSizeTier;
@@ -787,10 +794,18 @@ export interface WithholdingTaxEntry {
 
 export interface DebitCreditMemo {
   id: string;
-  type: 'Debit' | 'Credit'; // Debit reduces payables, Credit increases payables
+  memoNo?: string;
+  type: 'Debit' | 'Credit'; // Debit increases receivable / reduces payable; Credit reduces receivable / increases payable
+  partyType?: 'customer' | 'supplier';
   invoiceId: string; // target invoice being modified
   invoiceNumber: string;
   supplierName: string;
+  customerName?: string;
+  customerTin?: string;
+  customerAddress?: string;
+  vatType?: string;
+  netOfVat?: number;
+  vatAmount?: number;
   date: string;
   amount: number;
   reason: string;

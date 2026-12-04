@@ -3,8 +3,8 @@
 // branded PDF and a copyable payment message (GCash/Maya/bank) since no live
 // payment gateway is connected yet.
 import { jsPDF } from 'jspdf';
-import type { BillingInvoice } from '../types';
-import type { BusinessProfile } from '../types';
+import type { BillingInvoice, BusinessProfile, DebitCreditMemo } from '../types';
+import { formatBirTin5 } from './birCertificatePdf';
 
 const money = (n: number) => `₱${Math.abs(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -47,6 +47,24 @@ function profileField(profile: BusinessProfile | undefined, key: string): string
   return String((profile as Record<string, any>)[key] ?? '').trim();
 }
 
+/** Formats BIR Annex B / EOPT compliant seller TIN line with 5-digit branch code:
+ *  VAT REG TIN: XXX-XXX-XXX-00000 or NON-VAT REG TIN: XXX-XXX-XXX-00000.
+ */
+export function formatBirTinHeader(profile?: BusinessProfile, vatTypeOverride?: string): string {
+  const rawTin = profileField(profile, 'tin');
+  if (!rawTin) return '';
+  const branch = profileField(profile, 'branchCode') || '00000';
+  const formatted = formatBirTin5(rawTin, branch);
+  const regType = String(profileField(profile, 'vatRegistrationType') || '').toLowerCase();
+  const isNonVat =
+    regType.includes('non-vat') ||
+    regType.includes('nonvat') ||
+    regType === 'percentage' ||
+    regType === 'exempt' ||
+    (!regType && /non-vat|nonvat|exempt/i.test(String(vatTypeOverride || '')));
+  return `${isNonVat ? 'NON-VAT REG TIN' : 'VAT REG TIN'}: ${formatted}`;
+}
+
 /** Branded A4 invoice PDF. Triggers a browser download. */
 export function downloadInvoicePdf(inv: BillingInvoice, profile?: BusinessProfile) {
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
@@ -61,8 +79,8 @@ export function downloadInvoicePdf(inv: BillingInvoice, profile?: BusinessProfil
   doc.setFontSize(22); doc.setFont('helvetica', 'bold');
   doc.text(profileField(profile, 'tradeName') || 'CAPOT Books', margin, 40);
   doc.setFontSize(9); doc.setFont('helvetica', 'normal');
-  const tin = profileField(profile, 'tin');
-  if (tin) doc.text(`TIN: ${tin}`, margin, 56);
+  const tinHeader = formatBirTinHeader(profile, inv.vatType);
+  if (tinHeader) doc.text(tinHeader, margin, 56);
   doc.setFontSize(17); doc.setFont('helvetica', 'bold');
   doc.text(`BILL NO.: ${inv.invoiceNo}`, pageW - margin, 52, { align: 'right' });
   doc.setFontSize(10); doc.setFont('helvetica', 'normal');
@@ -235,7 +253,7 @@ function drawHeader(doc: jsPDF, tpl: InvoiceTemplate, profile: BusinessProfile |
   const company = tpl.companyNameOverride || profileField(profile, 'tradeName') || profileField(profile, 'registeredName') || profileField(profile, 'name') || 'CAPOT Books';
   const addr = tpl.showSellerAddress !== false ? sellerAddress(profile) : '';
   const contact = sellerContact(profile);
-  const tin = tpl.showSellerTin !== false ? profileField(profile, 'tin') : '';
+  const tin = tpl.showSellerTin !== false ? formatBirTinHeader(profile) : '';
 
   if (layout === 'left-accent') {
     // Full-height left vertical accent strip
@@ -257,7 +275,7 @@ function drawHeader(doc: jsPDF, tpl: InvoiceTemplate, profile: BusinessProfile |
     if (tpl.tagline) { doc.text(tpl.tagline, textX, y); y += 11; }
     if (addr) { doc.text(addr, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
     if (contact) { doc.text(contact, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
-    if (tin) { doc.text(`TIN: ${tin}`, textX, y); y += 11; }
+    if (tin) { doc.text(tin, textX, y); y += 11; }
     const bottomY = Math.max(y + 6, 98);
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(1);
@@ -286,7 +304,7 @@ function drawHeader(doc: jsPDF, tpl: InvoiceTemplate, profile: BusinessProfile |
     if (tpl.tagline) { doc.text(tpl.tagline, textX, y); y += 11; }
     if (addr) { doc.text(addr, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
     if (contact) { doc.text(contact, textX, y, { maxWidth: pageW - textX - margin }); y += 11; }
-    if (tin) { doc.text(`TIN: ${tin}`, textX, y); y += 11; }
+    if (tin) { doc.text(tin, textX, y); y += 11; }
     const bottomY = Math.max(y + 8, 98);
     if (layout === 'classic') {
       doc.setDrawColor(r, g, b);
@@ -321,7 +339,7 @@ function drawHeader(doc: jsPDF, tpl: InvoiceTemplate, profile: BusinessProfile |
   if (tpl.tagline) { doc.text(tpl.tagline, cx, y, { align: 'center' }); y += 12; }
   if (addr) { doc.text(addr, cx, y, { align: 'center', maxWidth: pageW - margin * 2 }); y += 12; }
   if (contact) { doc.text(contact, cx, y, { align: 'center', maxWidth: pageW - margin * 2 }); y += 12; }
-  if (tin) { doc.text(`TIN: ${tin}`, cx, y, { align: 'center' }); y += 12; }
+  if (tin) { doc.text(tin, cx, y, { align: 'center' }); y += 12; }
   return BAND_H;
 }
 
@@ -511,9 +529,12 @@ export function downloadTemplatedInvoicePdf(inv: BillingInvoice, profile: Busine
     drawPesoAmount(doc, value, right, y);
     y += 15;
   };
+  const isScPwd = inv.customerClassification === 'senior_citizen' || inv.customerClassification === 'pwd' || !!inv.scPwdIdNo || Number(inv.scPwdDiscount || 0) > 0;
+  const scPwdDiscountAmt = Number(inv.scPwdDiscount || 0);
   if (tpl.showVatBreakdown !== false) {
     totals('Subtotal (VAT-inclusive)', subtotal);
-    if (discountAmount > 0) totals(`Discount (${discountPercent.toFixed(2).replace(/\.00$/, '')}%)`, -discountAmount);
+    if (scPwdDiscountAmt > 0) totals(inv.customerClassification === 'pwd' ? 'PWD Discount (20%)' : 'Senior Citizen Discount (20%)', -scPwdDiscountAmt);
+    else if (discountAmount > 0) totals(`Discount (${discountPercent.toFixed(2).replace(/\.00$/, '')}%)`, -discountAmount);
     if (inv.vatType === 'VATable') {
       totals('Net of VAT', Number(inv.netOfVat) || 0);
       totals('Output VAT (12%)', Number(inv.outputTax) || 0);
@@ -527,7 +548,23 @@ export function downloadTemplatedInvoicePdf(inv: BillingInvoice, profile: Busine
   doc.setFont(tpl.fontFamily || 'helvetica', 'bold'); doc.setFontSize(12); doc.setTextColor(pr, pg, pb);
   doc.text('TOTAL DUE', right - 155, y + 7, { align: 'right' });
   drawPesoAmount(doc, inv.amount, right, y + 7);
-  y += 40;
+  y += 32;
+  if (isScPwd) {
+    if (y > pageH - 110) { doc.addPage(); y = 60; }
+    doc.setDrawColor(148, 163, 184);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(tableX, y, tableW, 44, 3, 3, 'FD');
+    doc.setFont(tpl.fontFamily || 'helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(30, 41, 59);
+    const badgeLabel = inv.customerClassification === 'pwd' ? 'PWD DISCOUNT COMPLIANCE (RA 10754)' : 'SENIOR CITIZEN DISCOUNT COMPLIANCE (RA 9994)';
+    doc.text(badgeLabel, tableX + 8, y + 13);
+    doc.setFont(tpl.fontFamily || 'helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(51, 65, 85);
+    doc.text(`OSCA / PWD ID No.: ${inv.scPwdIdNo || '________________'}`, tableX + 8, y + 26);
+    doc.text(`Cardholder Name: ${inv.scPwdName || inv.customerName || '________________'}`, tableX + 210, y + 26);
+    doc.text('Signature: ________________________', tableX + 8, y + 38);
+    y += 54;
+  } else {
+    y += 8;
+  }
   drawFooter(doc, tpl, profile, y, margin, pageW);
   doc.save(`bill-${String(inv.invoiceNo || inv.id).replace(/[^a-z0-9-_]+/gi, '-')}.pdf`);
 }
@@ -562,13 +599,22 @@ export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProf
     lineRows = items.map(i => `<tr><td>${htmlEscape(i.description)}</td><td class="num">${fmtAmt(Number(i.amount ?? (i.qty * i.unitPrice)))}</td></tr>`).join('');
   }
 
+  const isScPwd = inv.customerClassification === 'senior_citizen' || inv.customerClassification === 'pwd' || !!inv.scPwdIdNo || Number(inv.scPwdDiscount || 0) > 0;
   const totalRows = [
+    ...(Number(inv.scPwdDiscount || 0) > 0 ? [
+      `<tr><td>${inv.customerClassification === 'pwd' ? 'PWD Discount (20%)' : 'Senior Citizen Discount (20%)'}</td><td class="num">-${fmtAmt(Number(inv.scPwdDiscount || 0))}</td></tr>`,
+    ] : []),
     ...(tpl.showVatBreakdown && inv.vatType === 'VATable' ? [
       `<tr><td>Net of VAT</td><td class="num">${fmtAmt(inv.netOfVat)}</td></tr>`,
       `<tr><td>12% Output VAT</td><td class="num">${fmtAmt(inv.outputTax)}</td></tr>`,
     ] : []),
     `<tr class="grand"><td>TOTAL AMOUNT DUE</td><td class="num">${fmtAmt(inv.amount)}</td></tr>`,
   ].join('');
+  const scPwdHtml = isScPwd ? `<div style="margin-top:14px;border:1px solid #94a3b8;background:#f8fafc;border-radius:6px;padding:8px 12px;font-size:10px">
+    <div style="font-weight:bold;color:#0f172a;margin-bottom:4px">${inv.customerClassification === 'pwd' ? 'PWD DISCOUNT COMPLIANCE (RA 10754)' : 'SENIOR CITIZEN DISCOUNT COMPLIANCE (RA 9994)'}</div>
+    <div><strong>OSCA / PWD ID No.:</strong> ${htmlEscape(inv.scPwdIdNo || '________________')} &nbsp;&nbsp; <strong>Cardholder Name:</strong> ${htmlEscape(inv.scPwdName || inv.customerName || '________________')}</div>
+    <div style="margin-top:6px"><strong>Cardholder Signature:</strong> ____________________________</div>
+  </div>` : '';
 
   const headerStyle = layout === 'modern'
     ? `background:${tpl.primaryColor};color:#fff;padding:18px 20px;border-radius:8px;`
@@ -613,7 +659,7 @@ export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProf
           ${tpl.tagline ? `<div style="font-size:11px;opacity:.85">${htmlEscape(tpl.tagline)}</div>` : ''}
           ${tpl.showSellerAddress !== false && address ? `<div style="font-size:10px;opacity:.85">${htmlEscape(address)}</div>` : ''}
           ${contact ? `<div style="font-size:10px;opacity:.85">${htmlEscape(contact)}</div>` : ''}
-          ${tpl.showSellerTin !== false ? `<div style="font-size:10px;opacity:.85">TIN: ${htmlEscape(profileField(profile, 'tin'))}</div>` : ''}
+          ${tpl.showSellerTin !== false && formatBirTinHeader(profile, inv.vatType) ? `<div style="font-size:10px;opacity:.85;font-weight:bold">${htmlEscape(formatBirTinHeader(profile, inv.vatType))}</div>` : ''}
         </div>
       </div>
       <div class="doc">
@@ -628,6 +674,7 @@ export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProf
     </section>
     <table><thead><tr><th>Description</th><th class="num">Amount</th></tr></thead><tbody>${lineRows}</tbody></table>
     <table class="totals"><tbody>${totalRows}</tbody></table>
+    ${scPwdHtml}
     <div class="bottom">
       <div class="paybox">
         ${tpl.paymentQrDataUrl ? `<img src="${tpl.paymentQrDataUrl}" alt="Payment QR">` : ''}
@@ -787,4 +834,193 @@ export function downloadSoaPdf(soa: SoaRecord, profile: BusinessProfile | undefi
 
   drawFooter(doc, tpl, profile, y, margin, pageW);
   doc.save(`soa-${soa.clientName.replace(/[^a-z0-9]+/gi, '-')}-${soa.periodFrom}.pdf`);
+}
+
+
+/** BIR Annex B / EOPT Credit Memo & Debit Memo A4 PDF Generator. */
+export function downloadCreditDebitMemoPdf(
+  memo: DebitCreditMemo,
+  profile?: BusinessProfile,
+  tpl?: InvoiceTemplate,
+) {
+  const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const margin = 48;
+  const tableX = margin;
+  const tableW = pageW - margin * 2;
+  const right = tableX + tableW - 8;
+  const isDebit = memo.type === 'debit';
+  const docTitle = isDebit ? 'DEBIT MEMO' : 'CREDIT MEMO';
+  const memoNo = memo.memoNo || `${isDebit ? 'DM' : 'CM'}-${String(memo.id || '').slice(-6)}`;
+  const activeTpl: InvoiceTemplate = tpl || {
+    id: 'memo-default',
+    name: docTitle,
+    primaryColor: isDebit ? '#0f766e' : '#4338ca',
+    secondaryColor: '#f1f5f9',
+    documentTitle: docTitle,
+    layoutStyle: 'minimal',
+    fontFamily: 'helvetica',
+    showLogo: false,
+    showSellerTin: true,
+    showSellerAddress: true,
+    showBuyerTin: true,
+    showBuyerAddress: true,
+    showVatBreakdown: true,
+    showWithholding: false,
+    showQrPlaceholder: false,
+  } as InvoiceTemplate;
+
+  let y = drawHeader(doc, activeTpl, profile, pageW, margin) + 22;
+  const titleBottom = drawDocTitleMeta(
+    doc,
+    activeTpl,
+    `${docTitle} NO.: ${memoNo}`,
+    [`Date: ${memo.date || '—'}`, `Ref. Invoice #: ${memo.invoiceNumber || '—'}`],
+    pageW,
+    margin,
+    y + 2,
+  );
+
+  let partyY = y + 2;
+  doc.setTextColor(30, 41, 59);
+  doc.setFontSize(9.5); doc.setFont('helvetica', 'bold');
+  doc.text(memo.partyType === 'supplier' ? 'SUPPLIER' : 'ISSUED TO', margin, partyY);
+  partyY += 14;
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(10.5);
+  doc.text(memo.customerName || memo.supplierName || '—', margin, partyY);
+  partyY += 13;
+  if (memo.customerTin) { doc.setFontSize(9); doc.text(`TIN: ${memo.customerTin}`, margin, partyY); partyY += 12; }
+  if (memo.customerAddress) {
+    doc.setFontSize(9);
+    const addrLines = doc.splitTextToSize(memo.customerAddress, tableW * 0.55);
+    doc.text(addrLines, margin, partyY);
+    partyY += addrLines.length * 11 + 2;
+  }
+  y = Math.max(titleBottom, partyY) + 18;
+
+  // Details Table
+  doc.setFillColor(241, 245, 249);
+  doc.rect(tableX, y, tableW, 22, 'F');
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(71, 85, 105);
+  doc.text('PARTICULARS / REASON FOR ADJUSTMENT', tableX + 8, y + 14);
+  doc.text('AMOUNT', right, y + 14, { align: 'right' });
+  y += 22;
+
+  const reasonText = `${isDebit ? 'Debit adjustment' : 'Credit adjustment'} referencing Invoice #${memo.invoiceNumber || 'N/A'} — ${memo.reason || 'Billing / price adjustment'}`;
+  const wrapped = doc.splitTextToSize(reasonText, tableW - 140);
+  const rowH = Math.max(26, wrapped.length * 13 + 12);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); doc.setTextColor(30, 41, 59);
+  doc.text(wrapped, tableX + 8, y + 15);
+  drawPesoAmount(doc, Number(memo.amount || 0), right, y + 15);
+  doc.setDrawColor(226, 232, 240);
+  doc.line(tableX, y + rowH, tableX + tableW, y + rowH);
+  y += rowH + 18;
+
+  // VAT Breakdown
+  const vatType = memo.vatType || 'VATable';
+  const gross = Number(memo.amount || 0);
+  const net = memo.netOfVat != null ? Number(memo.netOfVat) : (vatType === 'VATable' ? +(gross / 1.12).toFixed(2) : gross);
+  const vat = memo.vatAmount != null ? Number(memo.vatAmount) : (vatType === 'VATable' ? +(gross - net).toFixed(2) : 0);
+
+  doc.setFontSize(9.5); doc.setTextColor(51, 65, 85);
+  if (vatType === 'VATable') {
+    doc.text('Net of VAT Adjustment', right - 155, y, { align: 'right' });
+    drawPesoAmount(doc, net, right, y);
+    y += 15;
+    doc.text('12% VAT Adjustment', right - 155, y, { align: 'right' });
+    drawPesoAmount(doc, vat, right, y);
+    y += 16;
+  } else {
+    doc.text(`${vatType} Adjustment`, right - 155, y, { align: 'right' });
+    drawPesoAmount(doc, gross, right, y);
+    y += 16;
+  }
+
+  doc.setFillColor(241, 245, 249);
+  doc.rect(tableX, y - 10, tableW, 27, 'F');
+  doc.setFont('helvetica', 'bold'); doc.setFontSize(11.5); doc.setTextColor(15, 23, 42);
+  doc.text(`TOTAL ${docTitle} AMOUNT`, right - 155, y + 7, { align: 'right' });
+  drawPesoAmount(doc, gross, right, y + 7);
+  y += 42;
+
+  // Signature lines
+  doc.setDrawColor(148, 163, 184);
+  doc.line(margin, y + 26, margin + 180, y + 26);
+  doc.line(pageW - margin - 180, y + 26, pageW - margin, y + 26);
+  doc.setFont('helvetica', 'normal'); doc.setFontSize(8); doc.setTextColor(71, 85, 105);
+  doc.text('Prepared / Approved By', margin + 90, y + 38, { align: 'center' });
+  doc.text('Received / Conformed By', pageW - margin - 90, y + 38, { align: 'center' });
+
+  doc.save(`${isDebit ? 'debit-memo' : 'credit-memo'}-${String(memoNo).replace(/[^a-z0-9-_]+/gi, '-')}.pdf`);
+}
+
+/** Opens browser print preview for a BIR-compliant Credit Memo or Debit Memo. */
+export function printCreditDebitMemo(
+  memo: DebitCreditMemo,
+  profile?: BusinessProfile,
+  tpl?: InvoiceTemplate,
+) {
+  const win = window.open('', '_blank', 'width=900,height=700');
+  if (!win) throw new Error('Pop-up blocked — allow pop-ups to print this memo.');
+  const isDebit = memo.type === 'debit';
+  const docTitle = isDebit ? 'DEBIT MEMO' : 'CREDIT MEMO';
+  const memoNo = memo.memoNo || `${isDebit ? 'DM' : 'CM'}-${String(memo.id || '').slice(-6)}`;
+  const company = tpl?.companyNameOverride || profileField(profile, 'tradeName') || profileField(profile, 'registeredName') || profileField(profile, 'name') || 'CAPOTBOOKS Business';
+  const tinHeader = formatBirTinHeader(profile, memo.vatType);
+  const address = sellerAddress(profile);
+  const fmtAmt = (n: number) => `&#8369;${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const gross = Number(memo.amount || 0);
+  const vatType = memo.vatType || 'VATable';
+  const net = memo.netOfVat != null ? Number(memo.netOfVat) : (vatType === 'VATable' ? +(gross / 1.12).toFixed(2) : gross);
+  const vat = memo.vatAmount != null ? Number(memo.vatAmount) : (vatType === 'VATable' ? +(gross - net).toFixed(2) : 0);
+
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${docTitle} ${htmlEscape(memoNo)}</title><style>
+    body{font:12px Arial,Helvetica,sans-serif;color:#1e293b;margin:28px;background:#fff}
+    header{border-top:4px solid ${isDebit ? '#0f766e' : '#4338ca'};border-bottom:1px solid #cbd5e1;padding:12px 0;display:flex;justify-content:space-between;gap:20px;margin-bottom:18px}
+    .company{font-size:17px;font-weight:bold}
+    .doc{text-align:right}
+    .doc h1{margin:0 0 4px;font-size:18px;color:${isDebit ? '#0f766e' : '#4338ca'}}
+    table{width:100%;border-collapse:collapse;margin-top:16px}
+    th,td{padding:8px;border-bottom:1px solid #cbd5e1;text-align:left}
+    th{background:#f1f5f9;font-size:10px;text-transform:uppercase}
+    .num{text-align:right;font-family:monospace;white-space:nowrap}
+    .totals{width:52%;margin-left:auto;margin-top:14px;background:#f8fafc;border-radius:6px}
+    .totals td{border:0;padding:6px 10px}
+    .grand{font-weight:bold;border-top:2px solid #0f172a!important;font-size:13px}
+    .sigs{display:grid;grid-template-columns:1fr 1fr;gap:48px;margin-top:48px;text-align:center}
+    .sigline{border-top:1px solid #475569;padding-top:4px;font-size:11px;font-weight:bold}
+    @media print{@page{margin:10mm}body{margin:0}}
+  </style></head><body>
+    <header>
+      <div>
+        <div class="company">${htmlEscape(company)}</div>
+        ${address ? `<div style="font-size:10px;color:#475569">${htmlEscape(address)}</div>` : ''}
+        ${tinHeader ? `<div style="font-size:10px;font-weight:bold;color:#0f172a">${htmlEscape(tinHeader)}</div>` : ''}
+      </div>
+      <div class="doc">
+        <h1>${docTitle}</h1>
+        <div><strong>No.:</strong> ${htmlEscape(memoNo)}</div>
+        <div>Date: ${htmlEscape(memo.date)} · Ref. Invoice: ${htmlEscape(memo.invoiceNumber || '—')}</div>
+      </div>
+    </header>
+    <div>
+      <strong>${memo.partyType === 'supplier' ? 'Supplier' : 'Issued To'}:</strong> ${htmlEscape(memo.customerName || memo.supplierName || '—')}<br>
+      ${memo.customerTin ? `<strong>TIN:</strong> ${htmlEscape(memo.customerTin)}<br>` : ''}
+      ${memo.customerAddress ? `${htmlEscape(memo.customerAddress)}` : ''}
+    </div>
+    <table>
+      <thead><tr><th>Particulars / Reason</th><th class="num">Amount</th></tr></thead>
+      <tbody><tr><td>${htmlEscape(memo.reason || `${docTitle} adjustment for Invoice #${memo.invoiceNumber || 'N/A'}`)}</td><td class="num">${fmtAmt(gross)}</td></tr></tbody>
+    </table>
+    <table class="totals"><tbody>
+      ${vatType === 'VATable' ? `<tr><td>Net of VAT</td><td class="num">${fmtAmt(net)}</td></tr><tr><td>12% VAT</td><td class="num">${fmtAmt(vat)}</td></tr>` : `<tr><td>${htmlEscape(vatType)}</td><td class="num">${fmtAmt(gross)}</td></tr>`}
+      <tr class="grand"><td>TOTAL ${docTitle}</td><td class="num">${fmtAmt(gross)}</td></tr>
+    </tbody></table>
+    <div class="sigs">
+      <div><div class="sigline">Prepared / Approved By</div></div>
+      <div><div class="sigline">Received / Conformed By</div></div>
+    </div>
+    <script>window.onload=function(){window.focus();window.print();};</script>
+  </body></html>`);
+  win.document.close();
 }

@@ -18,12 +18,65 @@ const num = (v: any) => {
   return String(v).includes('(') ? -Math.abs(n) : n;
 };
 
+/** Parse ISO (YYYY-MM-DD), MM/DD/YYYY, or YYYY/MM/DD calendar dates without local-timezone shifts. */
+export function parseIsoDateParts(raw: unknown): { year: number; month: number; day: number } | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    const year = Number(iso[1]), month = Number(iso[2]), day = Number(iso[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) return { year, month, day };
+  }
+  const mdy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (mdy) {
+    const month = Number(mdy[1]), day = Number(mdy[2]), year = Number(mdy[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) return { year, month, day };
+  }
+  const ymdSlash = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+  if (ymdSlash) {
+    const year = Number(ymdSlash[1]), month = Number(ymdSlash[2]), day = Number(ymdSlash[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) return { year, month, day };
+  }
+  return null;
+}
+
+/** UTC epoch milliseconds for a calendar date string (timezone-safe). */
+export function parseIsoDayUtc(raw: unknown): number | null {
+  const parts = parseIsoDateParts(raw);
+  if (!parts) return null;
+  return Date.UTC(parts.year, parts.month - 1, parts.day);
+}
+
+/** Extract { year, month } (1..12) from a date string without timezone drift. */
+export function extractYearMonth(raw: unknown): { year: number; month: number } | null {
+  const parts = parseIsoDateParts(raw);
+  if (parts) return { year: parts.year, month: parts.month };
+  const s = String(raw ?? '').trim();
+  const ym = s.match(/^(\d{4})-(\d{2})$/);
+  if (ym) {
+    const year = Number(ym[1]), month = Number(ym[2]);
+    if (month >= 1 && month <= 12) return { year, month };
+  }
+  return null;
+}
+
+/** Last calendar day (28..31) of a given year and 1-based month using UTC math. */
+export function lastDayOfMonthUtc(year: number, month: number): number {
+  return new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+/** Format numeric (year, month 1..12, day) as canonical YYYY-MM-DD. */
+export function formatIsoDateUtc(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 function entryYear(date: string): number | null {
   if (!date) return null;
+  const parts = parseIsoDateParts(date);
+  if (parts) return parts.year;
   const m = String(date).match(/(?:^|[-/])(\d{4})(?:[-/]|$)/);
   if (m) return Number(m[1]);
-  const d = new Date(date);
-  return Number.isNaN(d.getTime()) ? null : d.getFullYear();
+  return null;
 }
 
 export function getCurrentYear(client: Client): number {
@@ -238,15 +291,20 @@ export function getProfitAndLossForPeriod(client: Client, startISO: string, endE
 
 /** Monthly revenue/expenses for the last `monthsBack` months (oldest first) —
  *  used for Dashboard sparklines. End month is the current (partial) month. */
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
 export function getMonthlyPnL(client: Client, monthsBack = 6): { label: string; revenue: number; expenses: number }[] {
   const now = new Date();
-  const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const baseYear = now.getUTCFullYear();
+  const baseMonthIdx = now.getUTCMonth(); // 0..11
   const out: { label: string; revenue: number; expenses: number }[] = [];
   for (let i = monthsBack - 1; i >= 0; i--) {
-    const start = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const end = new Date(now.getFullYear(), now.getMonth() - i + 1, 1);
-    const p = getProfitAndLossForPeriod(client, iso(start), iso(end));
-    out.push({ label: start.toLocaleString('en-US', { month: 'short' }), revenue: p.revenueTotal, expenses: p.costTotal + p.expenseTotal });
+    const startDate = new Date(Date.UTC(baseYear, baseMonthIdx - i, 1));
+    const endDate = new Date(Date.UTC(baseYear, baseMonthIdx - i + 1, 1));
+    const startIso = formatIsoDateUtc(startDate.getUTCFullYear(), startDate.getUTCMonth() + 1, 1);
+    const endIso = formatIsoDateUtc(endDate.getUTCFullYear(), endDate.getUTCMonth() + 1, 1);
+    const p = getProfitAndLossForPeriod(client, startIso, endIso);
+    out.push({ label: SHORT_MONTHS[startDate.getUTCMonth()], revenue: p.revenueTotal, expenses: p.costTotal + p.expenseTotal });
   }
   return out;
 }
@@ -258,35 +316,25 @@ export function getMonthlyPnL(client: Client, monthsBack = 6): { label: string; 
 // balance (e.g. the Dashboard's Accounts Receivable / Accounts Payable
 // cards) must agree exactly, so they share this same balance formula.
 
-/** Normalize YYYY-MM-DD, MM/DD/YYYY, or Date-parseable strings to canonical YYYY-MM-DD. */
+/** Normalize YYYY-MM-DD, MM/DD/YYYY, or YYYY/MM/DD strings to canonical YYYY-MM-DD (UTC-safe). */
 function normalizeDateISO(raw: unknown): string {
+  const parts = parseIsoDateParts(raw);
+  if (parts) return formatIsoDateUtc(parts.year, parts.month, parts.day);
   const s = String(raw ?? '').trim();
   if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const slash = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (slash) {
-    return `${slash[3]}-${slash[1].padStart(2, '0')}-${slash[2].padStart(2, '0')}`;
-  }
-  const ymdSlash = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})/);
-  if (ymdSlash) {
-    return `${ymdSlash[1]}-${ymdSlash[2].padStart(2, '0')}-${ymdSlash[3].padStart(2, '0')}`;
-  }
-  const d = new Date(s);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const parsed = new Date(s);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return formatIsoDateUtc(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, parsed.getUTCDate());
 }
 
 export function normalizeIsoDate(raw: unknown): string {
+  const parts = parseIsoDateParts(raw);
+  if (parts) return formatIsoDateUtc(parts.year, parts.month, parts.day);
   const s = String(raw ?? '').trim();
   if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
-  const slash = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s);
-  if (slash) {
-    return `${slash[3]}-${slash[1].padStart(2, '0')}-${slash[2].padStart(2, '0')}`;
-  }
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
-    return `${parsed.getUTCFullYear()}-${String(parsed.getUTCMonth() + 1).padStart(2, '0')}-${String(parsed.getUTCDate()).padStart(2, '0')}`;
+    return formatIsoDateUtc(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, parsed.getUTCDate());
   }
   return s.slice(0, 10);
 }
@@ -327,8 +375,8 @@ export function glAccountBalanceBefore(account: GeneralLedgerAccount, cutoffDate
  */
 export function glAccountCurrentBalance(account: GeneralLedgerAccount): number {
   const now = new Date();
-  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-  const cutoff = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  const tomorrow = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+  const cutoff = formatIsoDateUtc(tomorrow.getUTCFullYear(), tomorrow.getUTCMonth() + 1, tomorrow.getUTCDate());
   return glAccountBalanceBefore(account, cutoff);
 }
 

@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
+import { downloadBir2316Pdf, printBir2316Html } from '../lib/birCertificatePdf';
+import { parseIsoDateParts } from '../lib/accountingBalances';
 import './PayrollHub.css';
 import {
   Calculator,
@@ -477,6 +479,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
       }))
   );
   const [selectedPayrollId, setSelectedPayrollId] = useState<string>('');
+  const [bir2316Year, setBir2316Year] = useState<number>(new Date().getFullYear());
 
   useEffect(() => {
     if (payrolls.length > 0 && !payrolls.some((period) => period.id === selectedPayrollId)) {
@@ -2428,6 +2431,98 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                       </div>
                     ))}
                   </div>
+                </div>
+              </div>
+
+              {/* Phase 2 BIR Annex B: BIR Form 2316 Annual Certificates */}
+              <div className="eh-panel">
+                <div className="eh-section-title">
+                  <div>
+                    <h2>BIR Form 2316 — Annual Compensation Certificates</h2>
+                    <div className="eh-muted">Aggregates YTD gross compensation, mandatory EE contributions (SSS, PhilHealth, Pag-IBIG), and withholding tax across processed payroll periods.</div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs font-semibold text-slate-600">Tax Year</label>
+                    <input
+                      type="number"
+                      value={bir2316Year}
+                      onChange={(e) => setBir2316Year(Number(e.target.value) || new Date().getFullYear())}
+                      className="eh-input w-24 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="eh-table-wrap">
+                  <table className="eh-table">
+                    <thead>
+                      <tr>
+                        <th>Employee</th>
+                        <th>TIN</th>
+                        <th className="eh-right">YTD Gross</th>
+                        <th className="eh-right">Non-Taxable (EE)</th>
+                        <th className="eh-right">Taxable Comp.</th>
+                        <th className="eh-right">Tax Withheld</th>
+                        <th className="eh-right">Certificate</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {employees.length === 0 && (
+                        <tr><td colSpan={7} className="eh-muted">Add employees and process payroll periods to generate BIR Form 2316 certificates.</td></tr>
+                      )}
+                      {employees.map((emp) => {
+                        const empRows = payrolls
+                          .filter((p) => {
+                            const parts = parseIsoDateParts((p as any).endDate || (p as any).startDate || (p as any).createdAt);
+                            return !parts || parts.year === bir2316Year;
+                          })
+                          .flatMap((p) => (p.rows || []).filter((r) => r.employeeId === emp.employeeId));
+                        const gross = empRows.reduce((s, r) => s + Number(r.grossPay || 0), 0);
+                        const mandEe = empRows.reduce((s, r) => s + Number(r.sssEe || 0) + Number(r.philHealthEe || 0) + Number(r.pagIbigEe || 0), 0);
+                        const wht = empRows.reduce((s, r) => s + Number(r.withholdingTax || 0), 0);
+                        const nonTax13 = Math.min(90000, Math.round((gross / 12) * 100) / 100);
+                        const totalNonTax = Math.round((mandEe + (emp.isMwe ? Math.max(0, gross - mandEe) : 0)) * 100) / 100;
+                        const taxable = Math.max(0, Math.round((gross - totalNonTax) * 100) / 100);
+                        const certData = {
+                          taxYear: bir2316Year,
+                          periodFrom: '01/01',
+                          periodTo: '12/31',
+                          employeeTin: (emp as any).tin || '',
+                          employeeName: emp.fullName,
+                          employeeAddress: (emp as any).address || '',
+                          isMwe: Boolean((emp as any).isMwe),
+                          employerTin: currentCompany.tin || '',
+                          employerBranchCode: (currentClient as any)?.branchCode || '00000',
+                          employerName: currentCompany.name,
+                          employerAddress: currentCompany.address,
+                          grossCompensation: gross,
+                          nonTaxable13thMonth: emp.isMwe ? 0 : Math.min(nonTax13, 0),
+                          nonTaxableDeMinimis: 0,
+                          nonTaxableMandatoryContrib: mandEe,
+                          nonTaxableOther: emp.isMwe ? Math.max(0, gross - mandEe) : 0,
+                          totalNonTaxable: totalNonTax,
+                          taxableCompensation: taxable,
+                          taxDue: wht,
+                          taxWithheldPresentEmployer: wht,
+                          totalTaxWithheld: wht,
+                        };
+                        return (
+                          <tr key={emp.employeeId}>
+                            <td><b>{emp.fullName}</b> <span className="eh-muted">({emp.employeeId})</span></td>
+                            <td className="font-mono text-xs">{(emp as any).tin || '—'}</td>
+                            <td className="eh-right font-mono">{peso(gross)}</td>
+                            <td className="eh-right font-mono">{peso(totalNonTax)}</td>
+                            <td className="eh-right font-mono">{peso(taxable)}</td>
+                            <td className="eh-right font-mono">{peso(wht)}</td>
+                            <td className="eh-right">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button type="button" className="eh-btn" onClick={() => downloadBir2316Pdf(certData)}>2316 PDF</button>
+                                <button type="button" className="eh-btn" onClick={() => printBir2316Html(certData)}>Print</button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 

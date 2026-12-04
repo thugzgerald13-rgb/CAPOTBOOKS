@@ -11,6 +11,7 @@ import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { supabase } from '../lib/supabase';
 import { FileText, Receipt, ShoppingCart, Boxes, FileDown, Plus, Trash2, Undo2, Search, Printer, FileSpreadsheet, ArrowLeft, Lock, Unlock } from 'lucide-react';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
+import { parseIsoDateParts, lastDayOfMonthUtc } from '../lib/accountingBalances';
 
 /**
  * BIR RELIEF (Reconciliation of Listings for Enforcement) — SLSP.
@@ -80,8 +81,9 @@ const fmt = (n: number) => (Number(n) || 0).toFixed(2);
 const csvQ = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
 const monthKeyOf = (y: number, m: number) => `${y}-${String(m).padStart(2, '0')}`;
 // Samples use the LAST day of the tax month, MM/DD/YYYY (e.g. 03/31/2026).
+const MONTH_NAMES_PH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const taxMonthDate = (y: number, m: number) =>
-  `${String(m).padStart(2, '0')}/${String(new Date(y, m, 0).getDate()).padStart(2, '0')}/${y}`;
+  `${String(m).padStart(2, '0')}/${String(lastDayOfMonthUtc(y, m)).padStart(2, '0')}/${y}`;
 // Detail amounts: zero is written as "0", everything else with 2 decimals.
 const fmtD = (n: number) => ((Number(n) || 0) === 0 ? '0' : (Number(n) || 0).toFixed(2));
 const up = (s?: string) => String(s || '').toUpperCase();
@@ -495,8 +497,8 @@ export function Relief() {
     const useSnapshot = historyRecords && historyPeriod === monthKeyOf(year, month);
     const sales = (useSnapshot ? historyRecords!.sales : (currentClient?.sales || [])) as any[];
     const inMonth = sales.filter(s => {
-      const d = s.date ? new Date(s.date) : null;
-      return d && d.getFullYear() === year && (d.getMonth() + 1) === month;
+      const parts = parseIsoDateParts(s.date);
+      return parts !== null && parts.year === year && parts.month === month;
     });
     const map = new Map<string, any>();
     for (const s of inMonth) {
@@ -549,8 +551,8 @@ export function Relief() {
     const useSnapshot = historyRecords && historyPeriod === monthKeyOf(year, month);
     const purchases = (useSnapshot ? historyRecords!.purchases : (currentClient?.purchases || [])) as any[];
     const inMonth = purchases.filter(p => {
-      const d = p.date ? new Date(p.date) : null;
-      return d && d.getFullYear() === year && (d.getMonth() + 1) === month;
+      const parts = parseIsoDateParts(p.date);
+      return parts !== null && parts.year === year && parts.month === month;
     });
     const withTin = inMonth.filter(p => (p.supplierTin || '').trim() !== '');
     const noTinList = inMonth.filter(p => (p.supplierTin || '').trim() === '');
@@ -911,7 +913,7 @@ export function Relief() {
           <Field label="Month">
             <Select value={String(month)} onChange={e => { void changePeriod(year, Number(e.target.value)); }}>
               {Array.from({ length: 12 }, (_, i) => i + 1).map(m => (
-                <option key={m} value={m}>{new Date(year, m - 1, 1).toLocaleString('en-PH', { month: 'long' })}</option>
+                <option key={m} value={m}>{MONTH_NAMES_PH[m - 1] || `Month ${m}`}</option>
               ))}
             </Select>
           </Field>

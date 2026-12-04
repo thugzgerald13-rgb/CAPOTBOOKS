@@ -6,7 +6,19 @@ import { toast } from '../components/ui/Toast';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from './AuthContext';
 import { handleSupabaseError, OperationType } from '../lib/supabaseUtils';
-import { syncGeneralLedger, syncCashDisbursementsJournal, syncSalesJournal, syncCashReceiptsJournal, syncPurchasesJournal } from '../lib/glPosting';
+import {
+  syncGeneralLedger,
+  syncCashDisbursementsJournal,
+  syncSalesJournal,
+  syncCashReceiptsJournal,
+  syncPurchasesJournal,
+  buildDbGlLinesForSale,
+  buildDbGlLinesForPurchase,
+  buildDbGlLinesForJournalVoucher,
+  buildDbGlLinesForDebitCreditMemo,
+  postBalancedGlBatchToDb,
+} from '../lib/glPosting';
+import { getCoaAccounts } from '../lib/accountingBalances';
 import { DEFAULT_INDUSTRY, getDefaultAccountsForIndustry, sortAccountsChronologically } from '../lib/journalDefaults';
 import { buildSeededPlData, normalizeIndustry } from '../lib/incomeStatementTemplates';
 import { buildSeededBsData } from '../lib/balanceSheetTemplates';
@@ -73,6 +85,8 @@ interface AccountingContextType {
   deleteTinEntry: (id: string, partyType: 'customer' | 'supplier') => Promise<void>;
   saveBillingInvoice: (id: string, invoice: any) => Promise<void>;
   deleteBillingInvoice: (id: string, reason?: string) => Promise<void>;
+  saveDebitCreditMemo: (id: string, memo: any) => Promise<void>;
+  deleteDebitCreditMemo: (id: string) => Promise<void>;
   addClient: (name: string) => Promise<string | null>;
   deleteClient: (id: string) => Promise<void>;
   saveBusinessProfile: (profile: BusinessProfile) => Promise<void>;
@@ -164,6 +178,7 @@ const buildMatchingClient = (profileData: BusinessProfile, existing: Client | un
     id: ownerId,
     name,
     tin: profileData.tin || '',
+    branchCode: profileData.branchCode || existing?.branchCode || '00000',
     taxpayerClassification: profileData.taxpayerClassification || '',
     taxpayerSubClassification: profileData.taxpayerSubClassification || existing?.taxpayerSubClassification || 'sole_proprietor',
     taxpayerTier: profileData.taxpayerTier || existing?.taxpayerTier || 'micro',
@@ -306,9 +321,12 @@ const TAX_DEADLINES_COLUMNS = 'id,form_type,title,period,due_date,status,tax_sta
 const BANK_ACCOUNTS_COLUMNS = 'id,bank_name,account_number,balance';
 const ASSET_LAPSING_COLUMNS = 'id,date_purchased,invoice_no,description,cost,useful_life_years,salvage_value';
 const BILLING_INVOICES_BASE_COLUMNS = 'id,date,due_date,invoice_no,customer_tin,customer_name,customer_address,customer_email,vat_type,line_items,discount_percent,template_id,amount,net_of_vat,output_tax,description,status,payment_type,date_paid,is_recurring,recurrence_frequency,next_billing_date,parent_invoice_id';
-const BILLING_INVOICES_COLUMNS = BILLING_INVOICES_BASE_COLUMNS + ',amount_paid,payments';
+const BILLING_INVOICES_COLUMNS = BILLING_INVOICES_BASE_COLUMNS + ',amount_paid,payments,customer_classification,sc_pwd_id_no,sc_pwd_name,sc_pwd_discount';
+const DEBIT_CREDIT_MEMOS_BASE_COLUMNS = 'id,type,invoice_id,invoice_number,supplier_name,date,amount,reason,created_at';
+const DEBIT_CREDIT_MEMOS_COLUMNS = DEBIT_CREDIT_MEMOS_BASE_COLUMNS + ',memo_no,party_type,customer_name,customer_tin,customer_address,vat_type,net_of_vat,vat_amount';
 const BILLING_PARTIAL_CACHE_KEY = 'capot.billingPartialCache.v1';
-const isMissingBillingPartialColumn = (error: any) => /amount_paid|payments/i.test(String(error?.message || error?.details || '')) || error?.code === '42703' || error?.code === 'PGRST204';
+const isMissingBillingPartialColumn = (error: any) => /amount_paid|payments|customer_classification|sc_pwd_id_no|sc_pwd_name|sc_pwd_discount/i.test(String(error?.message || error?.details || '')) || error?.code === '42703' || error?.code === 'PGRST204';
+const isMissingOptionalTableOrColumn = (error: any) => error?.code === '42703' || error?.code === '42P01' || error?.code === 'PGRST204' || error?.code === 'PGRST205';
 const readBillingPartialCache = (): Record<string, { amountPaid?: number; payments?: any[] }> => {
   try { return JSON.parse(localStorage.getItem(BILLING_PARTIAL_CACHE_KEY) || '{}') || {}; } catch { return {}; }
 };
@@ -504,19 +522,28 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
       return res;
     })(),
     cachedFullFetch('financial_report_snapshots', SNAPSHOTS_COLUMNS),
+    (async () => {
+      const res: any = await cachedFullFetch('debit_credit_memos', DEBIT_CREDIT_MEMOS_COLUMNS);
+      if (res.error && isMissingOptionalTableOrColumn(res.error)) {
+        const fallback: any = await supabase.from('debit_credit_memos').select(DEBIT_CREDIT_MEMOS_BASE_COLUMNS).eq('client_id', clientId);
+        if (fallback.error && isMissingOptionalTableOrColumn(fallback.error)) return { data: [], error: null };
+        return fallback;
+      }
+      return res;
+    })(),
   ];
 
   const [deltaResults, inventoryColumns, inventoryItems, inventoryMovements, folders, files,
-    tinEntries, taxDeadlines, bankAccounts, assetLapsingSchedule, billingInvoices, snapshots] =
+    tinEntries, taxDeadlines, bankAccounts, assetLapsingSchedule, billingInvoices, snapshots, debitCreditMemos] =
     await Promise.all([Promise.all(deltaQueryPromises), ...fullQueryPromises]);
 
   const responses = [...deltaResults, inventoryColumns, inventoryItems, inventoryMovements,
-    folders, files, tinEntries, taxDeadlines, bankAccounts, assetLapsingSchedule, billingInvoices, snapshots];
+    folders, files, tinEntries, taxDeadlines, bankAccounts, assetLapsingSchedule, billingInvoices, snapshots, debitCreditMemos];
   const responseNames = [
     ...DELTA_SYNC_TABLES.map(t => t.table),
     'inventory_columns', 'inventory_items', 'inventory_movements', 'app_folders', 'app_files',
     'tin_entries', 'tax_deadlines', 'bank_accounts', 'asset_lapsing_schedule', 'billing_invoices',
-    'financial_report_snapshots',
+    'financial_report_snapshots', 'debit_credit_memos',
   ];
   const failedResponseIndex = responses.findIndex((r: any) => r.error);
   if (failedResponseIndex >= 0) {
@@ -568,6 +595,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   const alsRows = (assetLapsingSchedule as any).data || [];
   const biRows = ((billingInvoices as any).data || []).filter((r: any) => !r.is_voided);
   const snapshotRows = (snapshots as any).data || [];
+  const dcmRows = (debitCreditMemos as any).data || [];
 
   const linesByVoucher = new Map<string, any[]>();
   jvlRows.forEach((r:any) => { const a=linesByVoucher.get(r.journal_voucher_id)||[]; a.push({ id:strId(r.id), accountId:r.account_id||'', accountName:r.account_name||'', debit:Number(r.debit||0), credit:Number(r.credit||0) }); linesByVoucher.set(r.journal_voucher_id,a); });
@@ -598,7 +626,8 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     taxDeadlines: tdRows.map((r:any)=>({id:strId(r.id),formType:r.form_type,title:r.title,period:r.period,dueDate:rowDate(r.due_date),status:r.status,taxStatus:r.tax_status||undefined,amountDue:r.amount_due==null?undefined:Number(r.amount_due),dateFiled:rowDate(r.date_filed)||undefined,datePaid:rowDate(r.date_paid)||undefined,referenceNo:r.reference_no||undefined,confirmationNo:r.confirmation_no||undefined,notes:r.notes||undefined})),
     bankAccounts: baRows.map((r:any)=>({id:strId(r.id),bankName:r.bank_name,accountNumber:r.account_number,balance:Number(r.balance||0)})),
     assetLapsingSchedule: alsRows.map((r:any)=>({id:strId(r.id),datePurchased:rowDate(r.date_purchased),invoiceNo:r.invoice_no||'',description:r.description,cost:Number(r.cost||0),usefulLifeYears:Number(r.useful_life_years||0),salvageValue:Number(r.salvage_value||0)})),
-    billingInvoices: biRows.map((r:any)=>({id:strId(r.id),date:rowDate(r.date),dueDate:rowDate(r.due_date),invoiceNo:r.invoice_no,customerTin:r.customer_tin||'',customerName:r.customer_name||'',customerAddress:r.customer_address||'',customerEmail:r.customer_email||undefined,vatType:r.vat_type||'',lineItems:Array.isArray(r.line_items)?r.line_items:[],discountPercent:Number(r.discount_percent||0),templateId:r.template_id||undefined,amount:Number(r.amount||0),netOfVat:Number(r.net_of_vat||0),outputTax:Number(r.output_tax||0),description:r.description||undefined,status:r.status,paymentType:r.payment_type||undefined,datePaid:rowDate(r.date_paid)||undefined,isRecurring:!!r.is_recurring,recurrenceFrequency:r.recurrence_frequency||undefined,nextBillingDate:rowDate(r.next_billing_date)||undefined,parentInvoiceId:r.parent_invoice_id||undefined,amountPaid:r.amount_paid!=null?Number(r.amount_paid):(readBillingPartialCache()[strId(r.id)]?.amountPaid),payments:Array.isArray(r.payments)?r.payments:(readBillingPartialCache()[strId(r.id)]?.payments)})),
+    billingInvoices: biRows.map((r:any)=>({id:strId(r.id),date:rowDate(r.date),dueDate:rowDate(r.due_date),invoiceNo:r.invoice_no,customerTin:r.customer_tin||'',customerName:r.customer_name||'',customerAddress:r.customer_address||'',customerEmail:r.customer_email||undefined,vatType:r.vat_type||'',lineItems:Array.isArray(r.line_items)?r.line_items:[],discountPercent:Number(r.discount_percent||0),templateId:r.template_id||undefined,amount:Number(r.amount||0),netOfVat:Number(r.net_of_vat||0),outputTax:Number(r.output_tax||0),description:r.description||undefined,status:r.status,paymentType:r.payment_type||undefined,datePaid:rowDate(r.date_paid)||undefined,isRecurring:!!r.is_recurring,recurrenceFrequency:r.recurrence_frequency||undefined,nextBillingDate:rowDate(r.next_billing_date)||undefined,parentInvoiceId:r.parent_invoice_id||undefined,amountPaid:r.amount_paid!=null?Number(r.amount_paid):(readBillingPartialCache()[strId(r.id)]?.amountPaid),payments:Array.isArray(r.payments)?r.payments:(readBillingPartialCache()[strId(r.id)]?.payments),customerClassification:r.customer_classification||'regular',scPwdIdNo:r.sc_pwd_id_no||undefined,scPwdName:r.sc_pwd_name||undefined,scPwdDiscount:r.sc_pwd_discount!=null?Number(r.sc_pwd_discount):undefined})),
+    debitCreditMemos: dcmRows.map((r:any)=>({id:strId(r.id),type:r.type==='debit'?'debit':'credit',memoNo:r.memo_no||undefined,partyType:r.party_type==='supplier'?'supplier':'customer',invoiceId:r.invoice_id||'',invoiceNumber:r.invoice_number||'',supplierName:r.supplier_name||'',customerName:r.customer_name||r.supplier_name||'',customerTin:r.customer_tin||'',customerAddress:r.customer_address||'',vatType:r.vat_type||'VATable',netOfVat:r.net_of_vat!=null?Number(r.net_of_vat):undefined,vatAmount:r.vat_amount!=null?Number(r.vat_amount):undefined,date:rowDate(r.date),amount:Number(r.amount||0),reason:r.reason||'',createdAt:r.created_at||undefined})),
   };
 
   snapshotRows.forEach((r:any)=>{
@@ -1592,6 +1621,21 @@ export function AccountingProvider({
     invalidateQueries('sales', currentClientId).catch(() => {});
     await recordNormalizedMutation('sales', currentClientId, 'put', row);
 
+    // Phase 2 BIR Annex B: verify & post balanced double-entry GL batch at the PostgreSQL layer
+    const saleCoaAccounts = getCoaAccounts(clients[currentClientId]);
+    const saleGlLines = buildDbGlLinesForSale(sale, saleCoaAccounts);
+    if (saleGlLines.length >= 2) {
+      await postBalancedGlBatchToDb({
+        clientId: currentClientId,
+        sourceType: 'sale',
+        sourceId: String(id),
+        postingDate: String(row.date || new Date().toISOString().slice(0, 10)),
+        reference: String(sale.ref || id),
+        memo: String(sale.desc || sale.buyerName || 'Sale'),
+        lines: saleGlLines,
+      });
+    }
+
     // AUTO-ADD CUSTOMER TO TIN LIBRARY (mirrors supplier auto-add in savePurchase).
     try {
       const tinRaw = String(sale.buyerTin || sale.buyer_tin || '').trim();
@@ -1896,6 +1940,19 @@ export function AccountingProvider({
     const keep = new Set(lineRows.map((l: any) => l.id));
     const stale = (oldLines || []).map((l: any) => String(l.id)).filter((id: string) => !keep.has(id));
     if (stale.length) { const { error } = await supabase.from('journal_voucher_lines').delete().eq('client_id', clientId).in('id', stale); if (error) throw error; }
+    // Phase 2 BIR Annex B: enforce balanced double-entry GL batch at the PostgreSQL layer
+    const jvGlLines = buildDbGlLinesForJournalVoucher(voucher);
+    if (jvGlLines.length >= 2) {
+      await postBalancedGlBatchToDb({
+        clientId,
+        sourceType: 'journal_voucher',
+        sourceId: String(voucher.id),
+        postingDate: String(voucher.date || new Date().toISOString().slice(0, 10)),
+        reference: String(voucher.reference || voucher.id),
+        memo: String(voucher.memo || 'Journal Voucher'),
+        lines: jvGlLines,
+      });
+    }
     if (effectiveGjEntries.length) {
       const gjRows = effectiveGjEntries.map(e => ({ ...journalEntryRow(clientId, 'GJ', e), auto: true, auto_source: `journal_voucher:${voucher.id}` }));
       const { error } = await supabase.from('journal_entries').upsert(gjRows, { onConflict: 'id' });
@@ -1997,7 +2054,15 @@ export function AccountingProvider({
   const saveBillingInvoice = async (id: string, invoice: any) => {
     if (!user || !currentClientId) return;
     const row = { id: String(id), client_id: currentClientId, date: invoice.date || null, due_date: invoice.dueDate || null, invoice_no: invoice.invoiceNo || '', customer_tin: invoice.customerTin || null, customer_name: invoice.customerName || null, customer_address: invoice.customerAddress || null, customer_email: invoice.customerEmail || null, vat_type: invoice.vatType || null, line_items: Array.isArray(invoice.lineItems) ? invoice.lineItems : [], discount_percent: Number(invoice.discountPercent || 0), template_id: invoice.templateId || null, amount: Number(invoice.amount || 0), net_of_vat: Number(invoice.netOfVat || 0), output_tax: Number(invoice.outputTax || 0), description: invoice.description || null, status: invoice.status || 'Outstanding', payment_type: invoice.paymentType || null, date_paid: invoice.datePaid || null, is_recurring: !!invoice.isRecurring, recurrence_frequency: invoice.recurrenceFrequency || null, next_billing_date: invoice.nextBillingDate || null, parent_invoice_id: invoice.parentInvoiceId || null };
-    const fullRow = { ...row, amount_paid: Number(invoice.amountPaid || 0), payments: Array.isArray(invoice.payments) ? invoice.payments : [] };
+    const fullRow = {
+      ...row,
+      amount_paid: Number(invoice.amountPaid || 0),
+      payments: Array.isArray(invoice.payments) ? invoice.payments : [],
+      customer_classification: invoice.customerClassification || 'regular',
+      sc_pwd_id_no: invoice.scPwdIdNo || null,
+      sc_pwd_name: invoice.scPwdName || null,
+      sc_pwd_discount: Number(invoice.scPwdDiscount || 0),
+    };
     let { error } = await supabase.from('billing_invoices').upsert(fullRow, { onConflict: 'id' });
     if (error && isMissingBillingPartialColumn(error)) {
       writeBillingPartialCache(String(id), invoice);
@@ -2044,6 +2109,73 @@ export function AccountingProvider({
       });
     }
     updateClientState(currentClientId, { billingInvoices: ((clients[currentClientId]?.billingInvoices || []) as any[]).filter(i => String(i.id) !== String(id)) });
+  };
+
+  const saveDebitCreditMemo = async (id: string, memo: any) => {
+    if (!user || !currentClientId) return;
+    const baseRow = {
+      id: String(id),
+      client_id: currentClientId,
+      type: memo.type === 'debit' ? 'debit' : 'credit',
+      invoice_id: memo.invoiceId || '',
+      invoice_number: memo.invoiceNumber || '',
+      supplier_name: memo.supplierName || memo.customerName || '',
+      date: memo.date || new Date().toISOString().slice(0, 10),
+      amount: Number(memo.amount || 0),
+      reason: memo.reason || '',
+    };
+    const fullRow = {
+      ...baseRow,
+      memo_no: memo.memoNo || null,
+      party_type: memo.partyType === 'supplier' ? 'supplier' : 'customer',
+      customer_name: memo.customerName || memo.supplierName || null,
+      customer_tin: memo.customerTin || null,
+      customer_address: memo.customerAddress || null,
+      vat_type: memo.vatType || 'VATable',
+      net_of_vat: Number(memo.netOfVat || 0),
+      vat_amount: Number(memo.vatAmount || 0),
+    };
+    let { error } = await supabase.from('debit_credit_memos').upsert(fullRow, { onConflict: 'id' });
+    if (error && isMissingOptionalTableOrColumn(error)) {
+      ({ error } = await supabase.from('debit_credit_memos').upsert(baseRow, { onConflict: 'id' }));
+    }
+    if (error) throw error;
+
+    // Phase 2 BIR Annex B: post balanced double-entry GL batch for Credit/Debit Memo
+    const memoCoaAccounts = getCoaAccounts(clients[currentClientId]);
+    const memoGlLines = buildDbGlLinesForDebitCreditMemo(memo, memoCoaAccounts);
+    if (memoGlLines.length >= 2) {
+      await postBalancedGlBatchToDb({
+        clientId: currentClientId,
+        sourceType: memo.type === 'debit' ? 'debit_memo' : 'credit_memo',
+        sourceId: String(id),
+        postingDate: String(baseRow.date),
+        reference: String(memo.memoNo || memo.invoiceNumber || id),
+        memo: String(memo.reason || `${memo.type === 'debit' ? 'Debit' : 'Credit'} Memo`),
+        lines: memoGlLines,
+      });
+    }
+
+    logAudit({
+      clientId: currentClientId,
+      userEmail: user.email || 'user',
+      action: memo.type === 'debit' ? 'SAVE_DEBIT_MEMO' : 'SAVE_CREDIT_MEMO',
+      entity: 'debit_credit_memos',
+      entityId: String(id),
+      afterData: { memoNo: memo.memoNo, invoiceNumber: memo.invoiceNumber, amount: memo.amount, type: memo.type },
+      details: `Issued ${memo.type === 'debit' ? 'Debit' : 'Credit'} Memo ${memo.memoNo || id} for ${memo.invoiceNumber || 'N/A'} (₱${Number(memo.amount || 0).toFixed(2)})`,
+    });
+    const next = [...((clients[currentClientId]?.debitCreditMemos || []) as any[]).filter(m => String(m.id) !== String(id)), { ...memo, id: String(id) }];
+    updateClientState(currentClientId, { debitCreditMemos: next });
+  };
+
+  const deleteDebitCreditMemo = async (id: string) => {
+    if (!user || !currentClientId) return;
+    const { error } = await supabase.from('debit_credit_memos').delete().eq('client_id', currentClientId).eq('id', String(id));
+    if (error) throw error;
+    updateClientState(currentClientId, {
+      debitCreditMemos: ((clients[currentClientId]?.debitCreditMemos || []) as any[]).filter(m => String(m.id) !== String(id)),
+    });
   };
 
   const persistClientProfileOnly = async (id: string, clientData: Client) => {
@@ -2242,6 +2374,21 @@ export function AccountingProvider({
     if (error) throw error;
     invalidateQueries('purchases', currentClientId).catch(() => {});
     await recordNormalizedMutation('purchases', currentClientId, 'put', row);
+
+    // Phase 2 BIR Annex B: verify & post balanced double-entry GL batch at the PostgreSQL layer
+    const purchaseCoaAccounts = getCoaAccounts(clients[currentClientId]);
+    const purchaseGlLines = buildDbGlLinesForPurchase(purchase, purchaseCoaAccounts);
+    if (purchaseGlLines.length >= 2) {
+      await postBalancedGlBatchToDb({
+        clientId: currentClientId,
+        sourceType: 'purchase',
+        sourceId: String(id),
+        postingDate: String(row.date || new Date().toISOString().slice(0, 10)),
+        reference: String(purchase.invoiceNo || id),
+        memo: String(purchase.transactionDetails || purchase.supplierName || 'Purchase'),
+        lines: purchaseGlLines,
+      });
+    }
 
     // ======================================================================
     // AUTO-ADD SUPPLIER TO TIN LIBRARY
@@ -3014,6 +3161,8 @@ export function AccountingProvider({
         deleteTinEntry,
         saveBillingInvoice,
         deleteBillingInvoice,
+        saveDebitCreditMemo,
+        deleteDebitCreditMemo,
         addClient,
         deleteClient,
         saveBusinessProfile,
