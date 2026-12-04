@@ -4,7 +4,9 @@ import { loadFirmEngagements, type FirmClientEngagement } from '../../lib/firmPr
 import { PageHeader } from '../../components/ui/PageHeader';
 import { useAccounting } from '../../context/AccountingContext';
 import { formatTIN } from '../../lib/utils';
-import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye, X } from 'lucide-react';
+import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye, X, Ban } from 'lucide-react';
+import { supabase } from '../../lib/supabase';
+import { getNextDocumentSerial } from '../../lib/documentSequences';
 import { getTransmissionByInvoice } from '../../lib/eisStore';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { DEFAULT_CRJ_COLUMNS } from '../../components/CashReceiptsJournal';
@@ -807,12 +809,12 @@ export default function AccountingFirmBilling() {
 
       const dueTermDays = daysBetween(template.date, template.dueDate);
       const priorBills = invoices.filter(inv => inv.parentInvoiceId === template.id).length;
-      let sequence = priorBills + 2;
-      let generatedBillNo = `${template.invoiceNo}-${String(sequence).padStart(2, '0')}`;
-      while (invoices.some(inv => inv.invoiceNo.trim().toLowerCase() === generatedBillNo.toLowerCase())) {
-        sequence += 1;
-        generatedBillNo = `${template.invoiceNo}-${String(sequence).padStart(2, '0')}`;
-      }
+      const { serial: generatedBillNo } = await getNextDocumentSerial(currentClientId, 'SI', {
+        prefix: 'SI',
+        year: Number(String(scheduledDate || '').slice(0, 4)) || new Date().getFullYear(),
+        minDigits: 6,
+        existingNumbers: invoices.map(inv => inv.invoiceNo),
+      });
 
       const generated: BillingInvoice = {
         ...template,
@@ -914,16 +916,79 @@ export default function AccountingFirmBilling() {
   };
 
 
-  const handleDelete = async (id: string) => {
-    if (!canBillingAction('delete')) { showToast('Your profile does not have permission to delete invoices.'); return; }
-    const invoice = invoices.find(item => item.id === id);
+  const [voidTarget, setVoidTarget] = useState<BillingInvoice | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [isVoiding, setIsVoiding] = useState(false);
+  const [showVoided, setShowVoided] = useState(false);
+  const [voidedLoading, setVoidedLoading] = useState(false);
+  const [voidedInvoices, setVoidedInvoices] = useState<Array<{
+    id: string;
+    invoiceNo: string;
+    date: string;
+    customerName: string;
+    amount: number;
+    voidedAt: string | null;
+    voidReason: string | null;
+  }>>([]);
+
+  const loadVoidedInvoices = async () => {
+    if (!currentClientId) { setVoidedInvoices([]); return; }
+    setVoidedLoading(true);
     try {
-      const postedIds = (invoice?.lineItems || []).map(item => item.salesJournalSaleId).filter((saleId): saleId is string => Boolean(saleId));
-      for (const saleId of postedIds) await deleteSale(saleId);
-      await deleteBillingInvoice(id);
-    } catch (e) {
+      const { data, error } = await supabase
+        .from('billing_invoices')
+        .select('id, invoice_no, date, customer_name, amount, voided_at, void_reason')
+        .eq('client_id', currentClientId)
+        .eq('is_voided', true)
+        .order('voided_at', { ascending: false })
+        .limit(100);
+      if (error || !Array.isArray(data)) {
+        setVoidedInvoices([]);
+        return;
+      }
+      setVoidedInvoices(data.map((r: any) => ({
+        id: String(r.id),
+        invoiceNo: String(r.invoice_no || ''),
+        date: String(r.date || ''),
+        customerName: String(r.customer_name || ''),
+        amount: Number(r.amount || 0),
+        voidedAt: r.voided_at || null,
+        voidReason: r.void_reason || null,
+      })));
+    } catch {
+      setVoidedInvoices([]);
+    } finally {
+      setVoidedLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showVoided) void loadVoidedInvoices();
+  }, [showVoided, currentClientId]);
+
+  const openVoidModal = (invoice: BillingInvoice) => {
+    if (!canBillingAction('delete')) { showToast('Your profile does not have permission to void invoices.'); return; }
+    setVoidTarget(invoice);
+    setVoidReason('');
+  };
+
+  const confirmVoidInvoice = async () => {
+    if (!voidTarget || isVoiding) return;
+    setIsVoiding(true);
+    const reason = voidReason.trim() || 'Voided from Firm Billing workspace';
+    try {
+      const postedIds = (voidTarget.lineItems || []).map(item => item.salesJournalSaleId).filter((saleId): saleId is string => Boolean(saleId));
+      for (const saleId of postedIds) await deleteSale(saleId, reason);
+      await deleteBillingInvoice(voidTarget.id, reason);
+      showToast(`Voided invoice ${voidTarget.invoiceNo}. Recorded in the immutable audit trail.`);
+      setVoidTarget(null);
+      setVoidReason('');
+      if (showVoided) void loadVoidedInvoices();
+    } catch (e: any) {
       console.error(e);
-      showToast('Failed to delete bill and its linked Sales Journal rows.');
+      showToast(e?.message || 'Failed to void bill and its linked Sales Journal rows.');
+    } finally {
+      setIsVoiding(false);
     }
   };
   // Run 007 / T007 — PDF export, payment link copy, email reminder
@@ -1264,6 +1329,18 @@ export default function AccountingFirmBilling() {
           <option value="Paid">Paid</option>
           <option value="Recurring">Recurring Bills</option>
         </select>
+        <button
+          type="button"
+          onClick={() => setShowVoided(prev => !prev)}
+          className={`ml-auto inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-lg border transition-colors ${
+            showVoided
+              ? 'border-rose-300 bg-rose-50 text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300'
+              : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:border-slate-300'
+          }`}
+        >
+          <Eye className="w-3.5 h-3.5" />
+          {showVoided ? 'Hide Voided' : 'Show Voided'}
+        </button>
       </div>
 
       <div className="space-y-3">
@@ -1385,15 +1462,104 @@ export default function AccountingFirmBilling() {
                   <FileDown className="w-3.5 h-3.5" /> PDF
                 </button>}
                 {inv.customerEmail && canBillingAction('edit') && canBillingAction('print') && <button onClick={() => handleEmailNewInvoice(inv)} className="text-xs text-emerald-700 dark:text-emerald-400 font-bold border border-emerald-200 dark:border-emerald-800 rounded-lg px-3 py-1.5 hover:bg-emerald-50 dark:hover:bg-emerald-950/20 transition flex items-center gap-1.5"><Mail className="w-3.5 h-3.5" /> Email</button>}
-                {canBillingAction('delete') && <button onClick={() => handleDelete(inv.id)} className="p-1.5 text-slate-300 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-all">
-                  <Trash2 className="w-4 h-4" />
+                {canBillingAction('delete') && <button type="button" onClick={() => openVoidModal(inv)} title="Void invoice (recorded in audit log)" className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/60 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg transition-all">
+                  <Ban className="w-3.5 h-3.5" /> Void
                 </button>}
               </div>
             </div>
           );
         })}
       </div>
+
+      {showVoided && (
+        <div className="mt-6 rounded-2xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/10 p-4">
+          <div className="flex items-center justify-between mb-3">
+            <div className="text-xs font-black uppercase tracking-wider text-rose-700 dark:text-rose-300">
+              Voided Bills (BIR Audit Trail · Read-Only)
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadVoidedInvoices()}
+              disabled={voidedLoading}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:underline disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${voidedLoading ? 'animate-spin' : ''}`} />
+              {voidedLoading ? 'Loading…' : 'Refresh'}
+            </button>
+          </div>
+          {voidedInvoices.length === 0 ? (
+            <div className="text-xs text-slate-500 dark:text-slate-400 py-3">
+              {voidedLoading ? 'Loading voided bills…' : 'No voided bills recorded for this client.'}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {voidedInvoices.map(v => (
+                <div key={v.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-rose-200/70 dark:border-rose-900/50 bg-white dark:bg-slate-900/60 px-3.5 py-2.5 text-xs">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300">VOID</span>
+                      <span className="font-mono font-bold text-slate-800 dark:text-slate-200">{v.invoiceNo}</span>
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">{v.customerName}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Issued {v.date || '—'} · Voided {v.voidedAt ? new Date(v.voidedAt).toLocaleString() : '—'}
+                      {v.voidReason ? ` · Reason: ${v.voidReason}` : ''}
+                    </div>
+                  </div>
+                  <div className="font-mono tabular-nums text-right font-bold text-slate-500 dark:text-slate-400 line-through">
+                    ₱{v.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       </>)}
+
+      <Modal
+        open={Boolean(voidTarget)}
+        onClose={() => { if (!isVoiding) { setVoidTarget(null); setVoidReason(''); } }}
+        title={`Void Invoice ${voidTarget?.invoiceNo || ''}`}
+      >
+        <div className="space-y-4 text-xs text-slate-600 dark:text-slate-300">
+          <p>
+            Under BIR Annex B, posted invoices are soft-voided rather than permanently erased. This invoice and its linked Sales Journal lines will be removed from active totals and preserved in the immutable audit trail.
+          </p>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+              Reason for voiding <span className="text-slate-400 font-normal">(optional)</span>
+            </label>
+            <input
+              type="text"
+              value={voidReason}
+              onChange={(e) => setVoidReason(e.target.value)}
+              placeholder="e.g., Duplicate entry, wrong client TIN, cancelled billing"
+              className="form-input w-full"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={isVoiding}
+              onClick={() => { setVoidTarget(null); setVoidReason(''); }}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={isVoiding}
+              onClick={() => void confirmVoidInvoice()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold disabled:opacity-50"
+            >
+              <Ban className="w-3.5 h-3.5" />
+              {isVoiding ? 'Voiding…' : 'Confirm Void'}
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       <Modal
         open={newCustomerOpen}
         onClose={() => { if (!isSavingNewCustomer) setNewCustomerOpen(false); }}
