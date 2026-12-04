@@ -2176,9 +2176,9 @@ export function AccountingProvider({
 
     // BIR Annex B compliance: soft-void posted Credit/Debit Memos instead of hard DELETE.
     const { error: rpcErr } = await supabase.rpc('void_posted_record', {
-      p_table_name: 'debit_credit_memos',
-      p_record_id: String(id),
+      p_table: 'debit_credit_memos',
       p_client_id: currentClientId,
+      p_record_id: String(id),
       p_reason: voidReason,
     });
 

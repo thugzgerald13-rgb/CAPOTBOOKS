@@ -126,77 +126,129 @@ END $$;
 
 -- ---------------------------------------------------------------------------
 -- 3. Extend `public.void_posted_record(...)` to support `debit_credit_memos`
+--    Preserves Phase 1 exact signature (p_table, p_client_id, p_record_id, p_reason)
+--    and RETURNS BOOLEAN so existing callers and Supabase migrations stay 100% compatible.
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.void_posted_record(
-  p_table_name TEXT,
-  p_record_id TEXT,
+  p_table TEXT,
   p_client_id TEXT,
+  p_record_id TEXT,
   p_reason TEXT DEFAULT 'Voided by user'
 )
-RETURNS JSONB
+RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 DECLARE
-  v_user_id UUID := auth.uid();
-  v_user_email TEXT;
-  v_clean_reason TEXT := coalesce(nullif(trim(p_reason), ''), 'Voided by user');
-  v_updated_count INTEGER := 0;
+  v_lock_date DATE;
+  v_rec_date DATE;
+  v_before JSONB;
+  v_email TEXT;
+  v_reason TEXT := COALESCE(NULLIF(trim(p_reason), ''), 'Voided by user');
+  v_updated INTEGER := 0;
 BEGIN
-  IF v_user_id IS NULL THEN
-    RAISE EXCEPTION 'Authentication required to void a posted record.';
-  END IF;
-
-  IF p_table_name NOT IN ('sales', 'purchases', 'journal_vouchers', 'billing_invoices', 'debit_credit_memos') THEN
-    RAISE EXCEPTION 'Unsupported table for void_posted_record: %', p_table_name;
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Authentication required';
   END IF;
 
   IF NOT public.can_access_client_workspace(p_client_id) THEN
-    RAISE EXCEPTION 'Access denied for client workspace %.', p_client_id;
+    RAISE EXCEPTION 'Access denied for client workspace %', p_client_id
+      USING ERRCODE = '42501';
   END IF;
 
-  SELECT email INTO v_user_email FROM auth.users WHERE id = v_user_id;
+  IF p_table NOT IN ('sales', 'purchases', 'journal_vouchers', 'billing_invoices', 'debit_credit_memos') THEN
+    RAISE EXCEPTION 'Unsupported table for void_posted_record: %', p_table;
+  END IF;
 
-  EXECUTE format(
-    'UPDATE public.%I
-        SET is_voided = TRUE,
-            voided_at = NOW(),
-            voided_by = $1,
-            void_reason = $2
-      WHERE id::text = $3
-        AND client_id = $4
-        AND coalesce(is_voided, FALSE) = FALSE',
-    p_table_name
-  )
-  USING v_user_id, v_clean_reason, p_record_id, p_client_id;
+  SELECT COALESCE(email, auth.uid()::TEXT) INTO v_email
+  FROM auth.users
+  WHERE id = auth.uid();
 
-  GET DIAGNOSTICS v_updated_count = ROW_COUNT;
+  IF p_table = 'sales' THEN
+    SELECT to_jsonb(s), NULLIF(left(s.date::text, 10), '')::date INTO v_before, v_rec_date
+    FROM public.sales s
+    WHERE s.client_id = p_client_id AND s.id::text = p_record_id;
+  ELSIF p_table = 'purchases' THEN
+    SELECT to_jsonb(p), NULLIF(left(p.date::text, 10), '')::date INTO v_before, v_rec_date
+    FROM public.purchases p
+    WHERE p.client_id = p_client_id AND p.id::text = p_record_id;
+  ELSIF p_table = 'journal_vouchers' THEN
+    SELECT to_jsonb(j), NULLIF(left(j.date::text, 10), '')::date INTO v_before, v_rec_date
+    FROM public.journal_vouchers j
+    WHERE j.client_id = p_client_id AND j.id::text = p_record_id;
+  ELSIF p_table = 'billing_invoices' THEN
+    SELECT to_jsonb(b), NULLIF(left(b.date::text, 10), '')::date INTO v_before, v_rec_date
+    FROM public.billing_invoices b
+    WHERE b.client_id = p_client_id AND b.id::text = p_record_id;
+  ELSIF p_table = 'debit_credit_memos' THEN
+    SELECT to_jsonb(m), NULLIF(left(m.date::text, 10), '')::date INTO v_before, v_rec_date
+    FROM public.debit_credit_memos m
+    WHERE m.client_id = p_client_id AND m.id::text = p_record_id;
+  END IF;
 
-  IF to_regclass('public.audit_logs') IS NOT NULL THEN
+  IF v_before IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  -- Respect accounting period lock if configured
+  IF to_regclass('public.accounting_period_locks') IS NOT NULL AND v_rec_date IS NOT NULL THEN
+    SELECT lock_date INTO v_lock_date
+    FROM public.accounting_period_locks
+    WHERE client_id = p_client_id;
+
+    IF v_lock_date IS NOT NULL AND v_rec_date <= v_lock_date THEN
+      RAISE EXCEPTION 'Cannot void % record dated % inside locked accounting period (locked through %).', p_table, v_rec_date, v_lock_date;
+    END IF;
+  END IF;
+
+  IF p_table = 'debit_credit_memos' THEN
+    UPDATE public.debit_credit_memos
+       SET is_voided = TRUE,
+           voided_at = NOW(),
+           voided_by = auth.uid(),
+           void_reason = v_reason,
+           status = 'Voided'
+     WHERE id::text = p_record_id
+       AND client_id = p_client_id
+       AND coalesce(is_voided, FALSE) = FALSE;
+  ELSE
+    EXECUTE format(
+      'UPDATE public.%I
+          SET is_voided = TRUE,
+              voided_at = NOW(),
+              voided_by = $1,
+              void_reason = $2
+        WHERE id::text = $3
+          AND client_id = $4
+          AND coalesce(is_voided, FALSE) = FALSE',
+      p_table
+    )
+    USING auth.uid(), v_reason, p_record_id, p_client_id;
+  END IF;
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+
+  IF v_updated > 0 AND to_regclass('public.audit_logs') IS NOT NULL THEN
     INSERT INTO public.audit_logs (
       client_id, user_id, user_email, action, entity, entity_id,
-      after_data, details, ip_address, created_at
+      before_data, after_data, details, ip_address, created_at
     ) VALUES (
       p_client_id,
-      v_user_id,
-      coalesce(v_user_email, 'unknown'),
+      auth.uid(),
+      v_email,
       'void_record',
-      p_table_name,
+      p_table,
       p_record_id,
-      jsonb_build_object('is_voided', true, 'void_reason', v_clean_reason),
-      format('Voided %s #%s: %s', p_table_name, p_record_id, v_clean_reason),
+      v_before,
+      jsonb_build_object('is_voided', true, 'void_reason', v_reason),
+      format('Voided %s #%s: %s', p_table, p_record_id, v_reason),
       public.get_client_ip_address(),
       NOW()
     );
   END IF;
 
-  RETURN jsonb_build_object(
-    'status', CASE WHEN v_updated_count > 0 THEN 'voided' ELSE 'not_found_or_already_voided' END,
-    'table', p_table_name,
-    'record_id', p_record_id,
-    'updated_count', v_updated_count
-  );
+  RETURN v_updated > 0;
 END;
 $$;
 
@@ -206,6 +258,7 @@ GRANT EXECUTE ON FUNCTION public.void_posted_record(TEXT, TEXT, TEXT, TEXT) TO a
 -- ---------------------------------------------------------------------------
 -- 4. Server-side client IP helper + automatic `audit_logs.ip_address` trigger
 -- ---------------------------------------------------------------------------
+DROP FUNCTION IF EXISTS public.get_client_ip_address();
 CREATE OR REPLACE FUNCTION public.get_client_ip_address()
 RETURNS TEXT
 LANGUAGE plpgsql
