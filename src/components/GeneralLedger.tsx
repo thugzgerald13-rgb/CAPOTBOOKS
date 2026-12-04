@@ -206,8 +206,18 @@ export function GeneralLedger() {
   const toggleAccount = (id: string) =>
     setExpandedAccounts(p => ({ ...p, [id]: !(p[id] ?? true) }));
 
+  const runDateLabel = useMemo(() => new Date().toLocaleString('en-PH', {
+    year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true,
+  }), [month, year, accountFilter, visibleAccounts.length]);
+
   const buildExportSheetRows = () => {
-    const headerBlock = buildBirBookHeaderRows(currentClient, 'GENERAL LEDGER', periodLabel);
+    const exportStamp = new Date().toLocaleString('en-PH', {
+      year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true,
+    });
+    const headerBlock = [
+      ...buildBirBookHeaderRows(currentClient, 'GENERAL LEDGER', periodLabel),
+      ['Run Date/Time:', exportStamp],
+    ];
     const colHeader = [
       'Account Code',
       'Account Title',
@@ -354,6 +364,10 @@ export function GeneralLedger() {
           periodLabel={periodLabel}
           lockPeriodKey={lockPeriodKey}
         />
+        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 font-mono mb-3 px-1">
+          <span>Read-Only System Report (BIR Annex B)</span>
+          <span>Run Date/Time: {runDateLabel}</span>
+        </div>
 
         <div className="no-print flex flex-col gap-3 mb-6 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/40 p-3.5">
           <div className="flex flex-wrap items-end gap-3">

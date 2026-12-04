@@ -309,9 +309,16 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       return;
     }
 
-    const selectedDate = new Date(date);
-    const y = selectedDate.getFullYear();
-    const m = selectedDate.getMonth() + 1;
+    // BIR Annex B compliance: block silent in-place overwrite of posted sales.
+    if (embedded && editSale && editSale.id && !editSale.isVoided && !editSale.is_voided) {
+      showToast('Posted sales cannot be modified in place (BIR Annex B). Void this entry or issue a Credit/Debit Memo instead.');
+      return;
+    }
+
+    // UTC-safe ISO date parsing (prevents timezone month shifts on the 1st of the month)
+    const isoParts = String(date || '').slice(0, 10).split('-').map(Number);
+    const y = isoParts.length === 3 && isoParts[0] > 1900 ? isoParts[0] : new Date().getUTCFullYear();
+    const m = isoParts.length === 3 && isoParts[1] >= 1 && isoParts[1] <= 12 ? isoParts[1] : (new Date().getUTCMonth() + 1);
 
     const newSale = {
       id: embedded && editSale ? editSale.id : Date.now(),

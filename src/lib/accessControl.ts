@@ -80,9 +80,33 @@ export interface AuditLogEntry {
 const AUDIT_KEY = 'capot.auditLog';
 const MAX_CACHE_ENTRIES = 500;
 
+let cachedClientIp: string | null = null;
+let clientIpFetchPromise: Promise<string | null> | null = null;
+
+/** Resolve the authenticated client's IP via Supabase RPC once per session (non-blocking). */
+async function resolveAuditIpHint(): Promise<string | null> {
+  if (cachedClientIp) return cachedClientIp;
+  if (!clientIpFetchPromise) {
+    clientIpFetchPromise = (async () => {
+      try {
+        const { data, error } = await supabase.rpc('get_client_ip_address');
+        if (!error && typeof data === 'string' && data.trim() && data.trim() !== 'unknown') {
+          cachedClientIp = data.trim();
+          return cachedClientIp;
+        }
+      } catch {
+        // RPC may not be migrated yet; DB trigger will still stamp IP when installed.
+      }
+      return null;
+    })();
+  }
+  return clientIpFetchPromise;
+}
+
 export function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
   const record: AuditLogEntry = {
     ...entry,
+    ip: entry.ip || cachedClientIp || undefined,
     id: crypto.randomUUID(),
     timestamp: new Date().toISOString(),
   };
@@ -99,6 +123,7 @@ export function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
     try {
       const { data: sessionData } = await supabase.auth.getUser();
       const userId = sessionData?.user?.id ?? null;
+      const resolvedIp = record.ip || (await resolveAuditIpHint()) || null;
       const payload = {
         id: record.id,
         client_id: record.clientId ?? null,
@@ -110,7 +135,7 @@ export function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
         before_data: record.beforeData ?? null,
         after_data: record.afterData ?? null,
         details: record.details ?? null,
-        ip_address: record.ip ?? null,
+        ip_address: resolvedIp,
         created_at: record.timestamp,
       };
       const { error: insertErr } = await supabase.from('audit_logs').insert(payload);
@@ -258,4 +283,39 @@ export function assertPeriodUnlocked(dateISO: string, clientId?: string): void {
     const lock = getPeriodLockDate(clientId);
     throw new Error(`Accounting period is locked through ${lock}. Post a reversing or adjusting entry in an open period instead.`);
   }
+}
+
+/** Export BIR-formatted Audit Trail CSV with taxpayer header and Run Date/Time stamp. */
+export function exportAuditLogCsv(
+  entries: AuditLogEntry[],
+  clientMeta?: { name?: string; registeredName?: string; tin?: string; rdoCode?: string } | null,
+): void {
+  const runStamp = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+  const escCsv = (v: unknown) => {
+    const s = String(v ?? '');
+    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines: string[] = [
+    ['CAPOTBOOKS IMMUTABLE AUDIT TRAIL (BIR ANNEX B - RMC NO. 5-2021)'].map(escCsv).join(','),
+    ['Taxpayer', clientMeta?.registeredName || clientMeta?.name || 'All Workspaces', 'TIN', clientMeta?.tin || '', 'RDO', clientMeta?.rdoCode || ''].map(escCsv).join(','),
+    ['Run Date/Time', runStamp, 'Total Rows', String(entries.length)].map(escCsv).join(','),
+    '',
+    ['Timestamp', 'User Email', 'Action', 'Entity', 'Entity ID', 'IP Address', 'Details'].map(escCsv).join(','),
+    ...entries.map(e => [
+      e.timestamp,
+      e.userEmail,
+      e.action,
+      e.entity,
+      e.entityId || '',
+      e.ip || '',
+      e.details || '',
+    ].map(escCsv).join(',')),
+  ];
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `capotbooks-audit-trail-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

@@ -388,7 +388,7 @@ export function resolveDatePreset(
   const y = now.getFullYear();
   const m = now.getMonth();
   const pad = (n: number) => String(n).padStart(2, '0');
-  const lastDay = (yr: number, mo0: number) => new Date(yr, mo0 + 1, 0).getDate();
+  const lastDay = (yr: number, mo0: number) => new Date(Date.UTC(yr, mo0 + 1, 0)).getUTCDate();
 
   switch (preset) {
     case 'this_year':
@@ -402,13 +402,13 @@ export function resolveDatePreset(
         label: now.toLocaleString(undefined, { month: 'long', year: 'numeric' }),
       };
     case 'last_month': {
-      const lm = new Date(y, m - 1, 1);
-      const ly = lm.getFullYear();
-      const lmo = lm.getMonth();
+      const lm = new Date(Date.UTC(y, m - 1, 1));
+      const ly = lm.getUTCFullYear();
+      const lmo = lm.getUTCMonth();
       return {
         start: `${ly}-${pad(lmo + 1)}-01`,
         end: `${ly}-${pad(lmo + 1)}-${pad(lastDay(ly, lmo))}`,
-        label: lm.toLocaleString(undefined, { month: 'long', year: 'numeric' }),
+        label: lm.toLocaleString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }),
       };
     }
     case 'this_quarter': {
@@ -455,7 +455,7 @@ export function resolvePriorDatePreset(
   const y = now.getFullYear();
   const m = now.getMonth();
   const pad = (n: number) => String(n).padStart(2, '0');
-  const lastDay = (yr: number, mo0: number) => new Date(yr, mo0 + 1, 0).getDate();
+  const lastDay = (yr: number, mo0: number) => new Date(Date.UTC(yr, mo0 + 1, 0)).getUTCDate();
 
   switch (preset) {
     case 'this_year':
@@ -463,9 +463,9 @@ export function resolvePriorDatePreset(
     case 'last_year':
       return { start: `${y - 2}-01-01`, end: `${y - 2}-12-31`, label: `Full Year ${y - 2}` };
     case 'this_month': {
-      const lm = new Date(y, m - 1, 1);
-      const ly = lm.getFullYear();
-      const lmo = lm.getMonth();
+      const lm = new Date(Date.UTC(y, m - 1, 1));
+      const ly = lm.getUTCFullYear();
+      const lmo = lm.getUTCMonth();
       return {
         start: `${ly}-${pad(lmo + 1)}-01`,
         end: `${ly}-${pad(lmo + 1)}-${pad(lastDay(ly, lmo))}`,
@@ -473,9 +473,9 @@ export function resolvePriorDatePreset(
       };
     }
     case 'last_month': {
-      const lm = new Date(y, m - 2, 1);
-      const ly = lm.getFullYear();
-      const lmo = lm.getMonth();
+      const lm = new Date(Date.UTC(y, m - 2, 1));
+      const ly = lm.getUTCFullYear();
+      const lmo = lm.getUTCMonth();
       return {
         start: `${ly}-${pad(lmo + 1)}-01`,
         end: `${ly}-${pad(lmo + 1)}-${pad(lastDay(ly, lmo))}`,
@@ -508,11 +508,15 @@ export function resolvePriorDatePreset(
     }
     case 'custom': {
       if (!customStart || !customEnd) return null;
-      const s = new Date(normalizeIsoDate(customStart));
-      const e = new Date(normalizeIsoDate(customEnd));
-      if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return null;
-      const spanDays = Math.round((e.getTime() - s.getTime()) / 86400000) + 1;
-      const pe = new Date(s.getTime() - 86400000);
+      const parseUtc = (iso: string): number => {
+        const p = normalizeIsoDate(iso).split('-').map(Number);
+        return p.length === 3 && p[0] > 1900 ? Date.UTC(p[0], p[1] - 1, p[2]) : Number.NaN;
+      };
+      const sMs = parseUtc(customStart);
+      const eMs = parseUtc(customEnd);
+      if (Number.isNaN(sMs) || Number.isNaN(eMs) || eMs < sMs) return null;
+      const spanDays = Math.round((eMs - sMs) / 86400000) + 1;
+      const pe = new Date(sMs - 86400000);
       const ps = new Date(pe.getTime() - (spanDays - 1) * 86400000);
       const psIso = ps.toISOString().slice(0, 10);
       const peIso = pe.toISOString().slice(0, 10);
@@ -662,13 +666,18 @@ export function extractSourceRows(
     }
 
     case 'billing_invoices': {
-      const todayMs = new Date(todayIso).getTime();
+      const parseUtcMs = (iso: string): number => {
+        const p = String(iso || '').slice(0, 10).split('-').map(Number);
+        return p.length === 3 && p[0] > 1900 ? Date.UTC(p[0], p[1] - 1, p[2]) : Number.NaN;
+      };
+      const todayMs = parseUtcMs(todayIso);
       return (client.billingInvoices || []).map((inv, idx) => {
         const date = normalizeIsoDate(inv.date);
         const dueDate = normalizeIsoDate(inv.dueDate);
         let daysOverdue = 0;
         if (inv.status !== 'Paid' && dueDate) {
-          const diff = Math.floor((todayMs - new Date(dueDate).getTime()) / 86400000);
+          const dueMs = parseUtcMs(dueDate);
+          const diff = Number.isNaN(dueMs) ? 0 : Math.floor((todayMs - dueMs) / 86400000);
           daysOverdue = diff > 0 ? diff : 0;
         }
         return {

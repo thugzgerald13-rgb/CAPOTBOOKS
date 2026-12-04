@@ -86,7 +86,7 @@ interface AccountingContextType {
   saveBillingInvoice: (id: string, invoice: any) => Promise<void>;
   deleteBillingInvoice: (id: string, reason?: string) => Promise<void>;
   saveDebitCreditMemo: (id: string, memo: any) => Promise<void>;
-  deleteDebitCreditMemo: (id: string) => Promise<void>;
+  deleteDebitCreditMemo: (id: string, reason?: string) => Promise<void>;
   addClient: (name: string) => Promise<string | null>;
   deleteClient: (id: string) => Promise<void>;
   saveBusinessProfile: (profile: BusinessProfile) => Promise<void>;
@@ -2169,12 +2169,54 @@ export function AccountingProvider({
     updateClientState(currentClientId, { debitCreditMemos: next });
   };
 
-  const deleteDebitCreditMemo = async (id: string) => {
+  const deleteDebitCreditMemo = async (id: string, reason?: string) => {
     if (!user || !currentClientId) return;
-    const { error } = await supabase.from('debit_credit_memos').delete().eq('client_id', currentClientId).eq('id', String(id));
-    if (error) throw error;
+    const voidReason = String(reason || '').trim() || 'Voided by user';
+    const voidedAt = new Date().toISOString();
+
+    // BIR Annex B compliance: soft-void posted Credit/Debit Memos instead of hard DELETE.
+    const { error: rpcErr } = await supabase.rpc('void_posted_record', {
+      p_table_name: 'debit_credit_memos',
+      p_record_id: String(id),
+      p_client_id: currentClientId,
+      p_reason: voidReason,
+    });
+
+    if (rpcErr) {
+      if (isMissingVoidRpc(rpcErr) || String(rpcErr.message || '').includes('Unsupported table')) {
+        const { error: updErr } = await supabase
+          .from('debit_credit_memos')
+          .update({
+            is_voided: true,
+            voided_at: voidedAt,
+            voided_by: user.id,
+            void_reason: voidReason,
+            status: 'Voided',
+          })
+          .eq('client_id', currentClientId)
+          .eq('id', String(id));
+        if (updErr) throw updErr;
+      } else {
+        throw rpcErr;
+      }
+    }
+
+    logAudit({
+      userEmail: user.email || 'unknown',
+      action: 'void_debit_credit_memo',
+      entity: 'debit_credit_memos',
+      entityId: String(id),
+      clientId: currentClientId,
+      afterData: { is_voided: true, void_reason: voidReason, status: 'Voided' },
+      details: `Voided Credit/Debit Memo #${id}: ${voidReason}`,
+    });
+
     updateClientState(currentClientId, {
-      debitCreditMemos: ((clients[currentClientId]?.debitCreditMemos || []) as any[]).filter(m => String(m.id) !== String(id)),
+      debitCreditMemos: ((clients[currentClientId]?.debitCreditMemos || []) as any[]).map(m =>
+        String(m.id) === String(id)
+          ? { ...m, isVoided: true, is_voided: true, voidedAt, voidReason, status: 'Voided' }
+          : m
+      ),
     });
   };
 

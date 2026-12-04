@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle } from 'lucide-react';
+import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle, Printer, FileText } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { getEgressMetrics } from '../db/localDb';
 import { Client } from '../types';
 import { useAuth } from '../context/AuthContext';
-import { loadAuditLog, fetchAuditLog, type AuditLogEntry, ALL_PERMISSIONS, ROLES, can } from '../lib/accessControl';
+import { loadAuditLog, fetchAuditLog, exportAuditLogCsv, type AuditLogEntry, ALL_PERMISSIONS, ROLES, can } from '../lib/accessControl';
+import { printBirRegistrationPackHtml, downloadBirRegistrationPackHtml, printAuditTrailReportHtml } from '../lib/birRegistrationPack';
 import { FEATURE_FLAGS, getFlags, setFeatureFlag, buildBackup, parseBackup } from '../lib/featureFlags';
 import { VariantAssignmentsPanel } from './VariantAssignmentsPanel';
 import { FEATURE_VISIBILITY_ITEMS, loadGlobalFeatureVisibility, saveFeatureVisibility, useFeatureVisibility, loadDeveloperFeatureRules, saveDeveloperFeatureRule, type FeatureAccessRule, type FeatureRuleScope } from '../lib/featureVisibility';
@@ -1163,17 +1164,35 @@ export function AdminSettings() {
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="flex items-center justify-between mb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Audit Trail (Supabase Immutable Log)</div>
-                  <button
-                    type="button"
-                    onClick={() => void refreshAuditLogs()}
-                    disabled={auditLoading}
-                    className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
-                    {auditLoading ? 'Syncing…' : 'Refresh'}
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => printAuditTrailReportHtml(auditEntries, currentClient)}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:underline"
+                      title="Print BIR-formatted Audit Trail with Run Date/Time"
+                    >
+                      <Printer className="w-3 h-3" /> Print
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => exportAuditLogCsv(auditEntries, currentClient)}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
+                      title="Export immutable Audit Trail CSV"
+                    >
+                      <Download className="w-3 h-3" /> CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void refreshAuditLogs()}
+                      disabled={auditLoading}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
+                      {auditLoading ? 'Syncing…' : 'Refresh'}
+                    </button>
+                  </div>
                 </div>
                 <div className="max-h-48 overflow-y-auto space-y-1.5">
                   {auditEntries.slice(0, 25).length === 0 && <div className="text-[11px] text-slate-400">No audit entries yet. Actions will be logged here.</div>}
@@ -1181,10 +1200,42 @@ export function AdminSettings() {
                     <div key={e.id} className="text-[11px] border-l-2 border-cyan-400 pl-2 py-0.5">
                       <span className="font-bold text-slate-700 dark:text-slate-200">{e.userEmail}</span>
                       <span className="text-slate-500"> · {e.action} · {e.entity}</span>
+                      {e.ip && <span className="ml-1.5 text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">IP: {e.ip}</span>}
                       {e.details && <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{e.details}</div>}
                       <div className="text-[9px] text-slate-400">{new Date(e.timestamp).toLocaleString()}</div>
                     </div>
                   ))}
+                </div>
+              </div>
+            </div>
+
+            {/* BIR CAS / CBA ORUS Registration Documentation Pack (RMC No. 5-2021) */}
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white dark:bg-slate-900 p-4 mb-6">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    <FileText className="w-3.5 h-3.5" />
+                    BIR CAS / CBA Registration Docs Pack (RMC No. 5-2021)
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                    Pre-filled ORUS / RDO Acknowledgement Certificate kit for <strong>{currentClient?.registeredName || currentClient?.name || 'Active Workspace'}</strong>: Joint Sworn Statement, Annex C-1 System Description, Annex B Compliance Checklist, and 10-Year Retention Policy.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => printBirRegistrationPackHtml(currentClient, auditEntries, packageJson.version)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Print Full Pack
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => downloadBirRegistrationPackHtml(currentClient, auditEntries, packageJson.version)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Download HTML
+                  </button>
                 </div>
               </div>
             </div>
