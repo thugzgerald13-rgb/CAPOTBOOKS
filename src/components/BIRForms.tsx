@@ -736,11 +736,11 @@ export function BIRForms() {
 
   return (
     <div className="w-full flex flex-col">
-      <PageHeader title="Philippine BIR Tax Declarations" icon={<FileText className="text-blue-600 w-5 h-5" />
+      <PageHeader title="Philippine BIR Tax Declarations" icon={<FileText className="text-blue-600 w-5 h-5" />} />
       <div className="px-4 md:px-6 pt-2 flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
         <span>BIR Tax Computation &amp; Certificates (Read-Only System Output)</span>
         <span>Run Date/Time: {new Date().toLocaleString('en-PH', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true })}</span>
-      </div>} />
+      </div>
       <div className="p-4 md:p-6 flex-1">
       {birValidationErrors.length > 0 && canViewActiveBirForm && (
         <div className="mb-4 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs text-rose-700 dark:text-rose-300">
