@@ -9,6 +9,7 @@ import { useEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded } from '..
 import type { Permission } from '../lib/accessControl';
 import { featureAllows } from '../lib/pagePermissions';
 import { useFeatureVisibility } from '../lib/featureVisibility';
+import { isPageApplicableForWorkspace, loadShowAllPages, saveShowAllPages } from '../lib/workspaceVisibility';
 import { dropdownPermissionKey, moduleIdForSidebarPage, modulePermissionKey } from '../lib/granularPermissions';
 import { supabase } from '../lib/supabase';
 import { 
@@ -44,6 +45,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     historyTab,
     reliefTab,
     currentClient,
+    clients,
   } = useAccounting();
   const { user, isAdmin, userRole, isSubuser, hasPermission, signOut } = useAuth();
   const ent = useEntitlements();
@@ -51,7 +53,15 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   // VAT-registered and zero-rated taxpayers. When the active taxpayer is registered
   // as Non-VAT or VAT Exempt, the RELIEF module has no filing obligation, so its
   // menu entry is hidden and locked.
-  const reliefLocked = currentClient?.vatRegistrationType === 'non-vat' || currentClient?.vatRegistrationType === 'exempt';
+  const [showAllPages, setShowAllPages] = useState<boolean>(() => loadShowAllPages());
+  const toggleShowAllPages = () => {
+    setShowAllPages((prev) => {
+      const next = !prev;
+      saveShowAllPages(next);
+      return next;
+    });
+  };
+  const reliefLocked = !isAdmin && !showAllPages && (currentClient?.vatRegistrationType === 'non-vat' || currentClient?.vatRegistrationType === 'exempt' || currentClient?.incomeTaxRegime === '8_percent_flat');
   const trialOn = isTrialActive(ent);
   const trialOver = hasTrialEnded(ent) && Object.keys(ent.paid).length === 0;
   const planButtonLabel = trialOn
@@ -297,6 +307,13 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
 
   const canUsePage = (pageId: string | null): boolean => {
     if (!isAdmin && !featureAllows(pageId)) return false;
+    if (!isPageApplicableForWorkspace(pageId, {
+      userRole,
+      client: currentClient,
+      isAdmin,
+      showAllOverride: showAllPages,
+      clientCount: Object.keys(clients || {}).length,
+    }).visible) return false;
     const permission = pagePermission(pageId);
     if (permission && !canUse(permission)) return false;
     const moduleId = moduleIdForSidebarPage(pageId);
@@ -569,7 +586,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                       </button>
                     );
                   })}
-                  {(isAdmin || featureAllows('history')) && canUsePage('history') && (
+                  {(isAdmin || featureAllows('history')) && canUsePage('history') && !reliefLocked && (
                     <>
                       {canUsePage('purchase-journal') && (
                         <button
@@ -1143,6 +1160,25 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                  <Shield className="w-3 h-3 text-emerald-500 shrink-0" title="Developer" />
                )}
             </div>
+            {!isAdmin && (
+              <button
+                type="button"
+                onClick={toggleShowAllPages}
+                title={showAllPages ? 'Showing all pages (click to return to smart view)' : 'Show hidden accountant & taxpayer-specific pages'}
+                className={cn(
+                  "flex items-center justify-center gap-2 w-full py-2 rounded-xl text-xs font-bold transition-all border",
+                  showAllPages
+                    ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-900/20 dark:text-emerald-300 dark:border-emerald-800/60"
+                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100 dark:bg-slate-800/70 dark:text-slate-300 dark:border-slate-700 dark:hover:bg-slate-800",
+                  isCollapsed && "md:px-2"
+                )}
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span className={cn(isCollapsed && "md:hidden")}>
+                  {showAllPages ? 'Accountant View: ON' : 'Accountant View: OFF'}
+                </span>
+              </button>
+            )}
             <button
               onClick={() => { window.location.hash = '#/plan-billing'; setIsOpen(false); }}
               title={isCollapsed ? planButtonLabel : undefined}

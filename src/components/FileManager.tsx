@@ -3,7 +3,9 @@ import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
 import { AppFolder, AppFile } from '../types';
 import { parsePdf } from '../lib/pdfParser';
 import { parseBankStatement, type BankTxn } from '../lib/bankImport';
@@ -14,7 +16,7 @@ import { downloadWithCache, evictCachedFile } from '../db/storageCache';
 import imageCompression from 'browser-image-compression';
 import { 
   Folder, FolderOpen, Upload, Trash2, Edit2, 
-  Check, X, FileText, Download, Plus, File, AlertTriangle, Eye, Camera 
+  Check, X, FileText, Download, Plus, File, AlertTriangle, Eye, Camera, Lock 
 } from 'lucide-react';
 import { AttachmentViewer } from './AttachmentViewer';
 
@@ -59,7 +61,11 @@ export function FileManager() {
   // A user who can manage folders should still see New Folder even if the
   // separate Upload file dropdown permission is disabled.
   const canAddFolders = canFilesAction('add');
-  const canAddFiles = canFilesAction('add') && canFilesDropdown('file_action', 'upload');
+  const navigate = useNavigate();
+  const { isAdmin } = useAuth();
+  const entitlements = useEntitlements();
+  const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
+  const canAddFiles = !freeTierOnly && canFilesAction('add') && canFilesDropdown('file_action', 'upload');
   const canEditFiles = canFilesAction('edit');
   const canDownloadFiles = canFilesAction('download') && canFilesDropdown('file_action', 'download');
 
@@ -648,6 +654,21 @@ export function FileManager() {
         }
       />
       <input ref={headerFileRef} type="file" multiple onChange={handleFileChange} className="hidden" />
+      {freeTierOnly && (
+        <div className="mx-4 md:mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3">
+          <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+            <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span><strong>File &amp; receipt uploads require a paid plan.</strong> Existing uploaded files remain viewable and downloadable.</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/plan-billing')}
+            className="shrink-0 px-3 py-1.5 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors cursor-pointer"
+          >
+            Upgrade Plan
+          </button>
+        </div>
+      )}
       {!fixedCategory && (
       <div className="px-4 md:px-6 pt-4 flex flex-wrap gap-2">
         {([['income','Income Files'],['expense','Expense Files'],['other','Other Files']] as const).map(([key,label]) => (

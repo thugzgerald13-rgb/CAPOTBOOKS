@@ -63,7 +63,7 @@ export const PAID_MODULES: ModuleDef[] = [
     id: 'team',
     label: 'Team & Controls',
     tagline: 'Work with staff, partners and accountants',
-    includes: ['Team members & invites', 'Role permissions', 'Per-client access'],
+    includes: ['Team members & invites', 'Role permissions', 'Per-client access', 'Payroll & statutory remittances'],
     monthly: 499,
   },
 ];
@@ -72,11 +72,12 @@ export const ALL_PAID_MODULE_IDS: ModuleId[] = PAID_MODULES.map((m) => m.id);
 
 export const CORE_MODULE = {
   label: 'Free Core',
-  tagline: 'Always free — unlimited transaction entry',
+  tagline: 'Always free — 1 workspace with unlimited Income, Purchases & History',
   includes: [
+    '1 business workspace (upgrade for multi-client workspaces)',
+    'Income & Purchases data entry (upgrade for receipt/file attachments)',
+    'Transaction History (view & search — upgrade for Excel/CSV exports)',
     'Chart of Accounts (create and manage accounts)',
-    'Sales, purchases and expense data entry',
-    'Transaction history (view and search)',
   ],
 };
 
@@ -213,13 +214,13 @@ export function orderFromSelection(selection: ModuleId[], cycle: BillingCycle): 
 // Route -> module. Anything not listed here is Core (never locked).
 // ---------------------------------------------------------------------------
 const ROUTE_MODULES: [RegExp, ModuleId][] = [
-  [/^\/(journal-voucher|journal|ledger|aging-reports|bank-reconciliation|trialbalance|sales-journal|purchase-journal|cash-receipt|cash-disbursement|books)$/, 'accounting_books'],
+  [/^\/(journal-voucher|journal|ledger|subsidiary-ledger|aging-reports|bank-reconciliation|trialbalance|sales-journal|purchase-journal|cash-receipt|cash-disbursement|books)$/, 'accounting_books'],
   [/^\/(pl|balancesheet|cashflow|assetlapsing|reports)$/, 'reports'],
   [/^\/afs-(financial-position|income-statements|equity-retained-earnings|ppe)$/, 'reports'],
   [/^\/billing$/, 'billing'],
   [/^\/(bir-forms|compliance-tracker|relief|alphalist|eis-center|taxnotes)$/, 'compliance'],
   [/^\/inventory$/, 'inventory'],
-  [/^\/team$/, 'team'],
+  [/^\/(team|payroll(\/.*)?)$/, 'team'],
 ];
 
 /** Module that gates `path`, or null when the route is Core. */
