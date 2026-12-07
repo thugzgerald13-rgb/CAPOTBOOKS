@@ -23,7 +23,7 @@
 //     available. Apply the migration before launch and test this behavior.
 import { useSyncExternalStore } from 'react';
 import { supabase } from './supabase';
-import { isModuleId, type ModuleId, type ModuleKey } from './modules';
+import { ALL_PAID_MODULE_IDS, isModuleId, type ModuleId, type ModuleKey } from './modules';
 
 export interface PaidEntitlement {
   expiresAt: string | null;
@@ -97,6 +97,27 @@ export function isPaidActive(s: EntitlementState, id: ModuleId): boolean {
   const p = s.paid[id];
   if (!p) return false;
   return !p.expiresAt || new Date(p.expiresAt).getTime() > nowMs(s);
+}
+
+/** Maximum client workspaces allowed when an account is on Free Core only. */
+export const FREE_TIER_MAX_WORKSPACES = 1;
+
+/** True if the account has at least one active paid module entitlement. */
+export function hasAnyPaidModule(s: EntitlementState): boolean {
+  return ALL_PAID_MODULE_IDS.some((id) => isPaidActive(s, id));
+}
+
+/**
+ * True when the user is on the Free Core tier only (trial expired and no active
+ * paid modules). Admins and server-admins are exempt; while entitlements are
+ * still loading (`idle`/`loading`), returns false so UI controls do not flash
+ * locked prematurely. Fails closed (`true`) if the entitlement RPC is unavailable.
+ */
+export function isFreeTierOnly(s: EntitlementState, isAdmin = false): boolean {
+  if (isAdmin || s.isServerAdmin) return false;
+  if (s.status === 'idle' || s.status === 'loading') return false;
+  if (s.status === 'unavailable') return true;
+  return !isTrialActive(s) && !hasAnyPaidModule(s);
 }
 
 /**

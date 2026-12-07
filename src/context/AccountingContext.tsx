@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase';
 import { toast } from '../components/ui/Toast';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from './AuthContext';
+import { FREE_TIER_MAX_WORKSPACES, getEntitlements, isFreeTierOnly } from '../lib/subscription';
 import { handleSupabaseError, OperationType } from '../lib/supabaseUtils';
 import {
   syncGeneralLedger,
@@ -771,7 +772,7 @@ type AccountingProviderProps = {
 export function AccountingProvider({
     children,
 }: AccountingProviderProps) {
-  const { user, accountReady, userRole, membership, setActivePermissionClientId } = useAuth();
+  const { user, accountReady, userRole, membership, isAdmin, setActivePermissionClientId } = useAuth();
   const dataOwnerId: string =
     membership?.isSubuser && membership?.ownerId ? membership.ownerId : user?.id ?? '';
 
@@ -2555,6 +2556,12 @@ export function AccountingProvider({
 
   const addClient = async (name: string): Promise<string | null> => {
     if (!user || !name.trim()) return null;
+
+    if (isFreeTierOnly(getEntitlements(), isAdmin) && Object.keys(clients).length >= FREE_TIER_MAX_WORKSPACES) {
+      toast.error(`Free Tier is limited to ${FREE_TIER_MAX_WORKSPACES} workspace. Upgrade in Plan & Billing to add more client workspaces.`);
+      navigate('/plan-billing');
+      return null;
+    }
 
     const newId = 'client_' + Date.now();
     const baseNew: Partial<Client> = {

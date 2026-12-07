@@ -6,7 +6,8 @@ import { Modal } from './ui/Modal';
 import { Combobox } from './ui/Combobox';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS } from '../lib/utils';
-import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock } from 'lucide-react';
+import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
@@ -159,7 +160,9 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const { canAction: canParentPurchaseAction } = useGranularPermissions('purchases');
   const canPurchaseAction = (actionId: string) => canParentPurchaseAction(actionId) && canPurchaseSubmoduleAction(actionId);
   const { canDropdownOption: canPurchaseDropdown } = useGranularPermissions('purchases');
-  const { hasPermission } = useAuth();
+  const { hasPermission, isAdmin } = useAuth();
+  const entitlements = useEntitlements();
+  const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
   const canViewInvoiced = hasPermission(modulePermissionKey('purchases')) && hasPermission(actionPermissionKey('purchases', 'view'));
   const canViewOtherPayments = hasPermission(modulePermissionKey('purchases')) && hasPermission(modulePermissionKey('purchases_other_payments')) && hasPermission(actionPermissionKey('purchases_other_payments', 'view'));
 
@@ -1365,27 +1368,45 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                   <label className="form-label text-slate-700 dark:text-slate-200 flex items-center gap-1">
                     <Paperclip className="w-3.5 h-3.5" /> Receipt / Invoice Attachment
                   </label>
-                  <div className="flex items-center gap-2">
-                    <label className={`flex-1 cursor-pointer form-input flex items-center gap-2 ${attachmentBusy ? 'opacity-60 pointer-events-none' : ''}`}>
-                      {attachmentBusy ? <Upload className="w-4 h-4 animate-pulse" /> : attachment?.type.startsWith('image/') ? <ImageIcon className="w-4 h-4 text-emerald-600" /> : <FileText className="w-4 h-4 text-blue-600" />}
-                      <span className="truncate text-xs">{attachmentBusy ? 'Optimizing…' : attachment ? attachment.name : 'Upload image or PDF'}</span>
-                      <input type="file" accept="image/*,application/pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
-                        const file = e.target.files?.[0];
-                        e.currentTarget.value = '';
-                        if (!file) return;
-                        if (!file.type.startsWith('image/') && file.type !== 'application/pdf') { toast.error('Please upload an image or PDF file.'); return; }
-                        setAttachmentBusy(true);
-                        try { setAttachment(await prepareAttachment(file)); showToast('Attachment optimized and attached.'); }
-                        catch { toast.error('The attachment could not be processed. Please try another file.'); }
-                        finally { setAttachmentBusy(false); }
-                      }} />
-                    </label>
-                    {attachment && (
-                      <button type="button" onClick={() => setAttachment(null)} className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-900/20 cursor-pointer" title="Remove attachment">
-                        <X className="w-4 h-4" />
+                  {freeTierOnly ? (
+                    <div className="flex items-center justify-between gap-2 form-input bg-amber-50/60 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/60">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <span className="truncate text-xs text-slate-600 dark:text-slate-300">
+                          {attachment ? `${attachment.name} (existing · upgrade to replace)` : 'Receipt uploads require a paid plan'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/plan-billing')}
+                        className="shrink-0 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors cursor-pointer"
+                      >
+                        Upgrade
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <label className={`flex-1 cursor-pointer form-input flex items-center gap-2 ${attachmentBusy ? 'opacity-60 pointer-events-none' : ''}`}>
+                        {attachmentBusy ? <Upload className="w-4 h-4 animate-pulse" /> : attachment?.type.startsWith('image/') ? <ImageIcon className="w-4 h-4 text-emerald-600" /> : <FileText className="w-4 h-4 text-blue-600" />}
+                        <span className="truncate text-xs">{attachmentBusy ? 'Optimizing…' : attachment ? attachment.name : 'Upload image or PDF'}</span>
+                        <input type="file" accept="image/*,application/pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
+                          const file = e.target.files?.[0];
+                          e.currentTarget.value = '';
+                          if (!file) return;
+                          if (!file.type.startsWith('image/') && file.type !== 'application/pdf') { toast.error('Please upload an image or PDF file.'); return; }
+                          setAttachmentBusy(true);
+                          try { setAttachment(await prepareAttachment(file)); showToast('Attachment optimized and attached.'); }
+                          catch { toast.error('The attachment could not be processed. Please try another file.'); }
+                          finally { setAttachmentBusy(false); }
+                        }} />
+                      </label>
+                      {attachment && (
+                        <button type="button" onClick={() => setAttachment(null)} className="p-2 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-900/20 cursor-pointer" title="Remove attachment">
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                   {attachment && (
                     <p className="text-[10px] text-slate-400 mt-1">
                       {attachment.storagePath && !attachment.data

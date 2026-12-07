@@ -7,7 +7,9 @@ import { AttachmentViewer } from './AttachmentViewer';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
-import { Search, Trash2, Receipt, ShoppingCart, FolderClock, History as HistoryIcon, FileDown, FileSpreadsheet, Download, Pencil, Columns3, ChevronDown, ChevronUp, X, Eye, Bookmark, CheckCircle2, AlertTriangle, ShieldCheck, Scale, RefreshCw } from 'lucide-react';
+import { Search, Trash2, Receipt, ShoppingCart, FolderClock, History as HistoryIcon, FileDown, FileSpreadsheet, Download, Pencil, Columns3, ChevronDown, ChevronUp, X, Eye, Bookmark, CheckCircle2, AlertTriangle, ShieldCheck, Scale, RefreshCw, Lock } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
 import { cn, MONTHS, generateCSV, formatTIN } from '../lib/utils';
 import { getAttachmentViewUrl } from '../lib/supabaseUtils';
 import { supabase } from '../lib/supabase';
@@ -71,6 +73,15 @@ type HistoryTab = 'expenses' | 'income' | 'slp' | 'sls';
 export function History() {
   const { currentClient, currentClientId, savePurchase, deletePurchase, deleteSale, saveTinEntry, showToast, navigateToPage, historyTab, setHistoryTab, activeDevice } = useAccounting();
   const { isAdmin } = useAuth();
+  const navigate = useNavigate();
+  const entitlements = useEntitlements();
+  const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
+  const requirePaidForExport = () => {
+    if (!freeTierOnly) return true;
+    showToast('CSV & Excel exports require a paid plan. Upgrade in Plan & Billing.');
+    navigate('/plan-billing');
+    return false;
+  };
   const { canView: canHistoryView, canAction: canHistoryAction, canDropdownOption: canHistoryDropdown } = useGranularPermissions('history');
   const { canAction: canPurchaseAction } = useGranularPermissions('purchases');
   const { canAction: canSalesAction } = useGranularPermissions('sales');
@@ -473,6 +484,7 @@ export function History() {
   };
 
   const handleExportExpenses = (format: 'xlsx' | 'csv') => {
+    if (!requirePaidForExport()) return;
     if (!canHistoryAction('export')) { showToast('You do not have permission to export history.'); return; }
     if (!filteredPurchases.length) {
       showToast(`No expense records to export for ${targetFormatted}.`);
@@ -1114,6 +1126,7 @@ export function History() {
   };
 
   const handleExportIncome = (format: 'xlsx' | 'csv') => {
+    if (!requirePaidForExport()) return;
     if (!canHistoryAction('export')) { showToast('You do not have permission to export history.'); return; }
     if (!filteredSales.length) {
       showToast(`No income records to export for ${targetFormatted}.`);
@@ -1180,6 +1193,7 @@ export function History() {
   };
 
   const handleExportSLP = (format: 'xlsx' | 'csv' = 'xlsx') => {
+    if (!requirePaidForExport()) return;
     if (!canPurchaseJournalAction('export')) { showToast('You do not have permission to export the Purchase Journal.'); return; }
     if (!filteredSlpPurchases.length || !currentClient) return;
 
@@ -1256,6 +1270,7 @@ export function History() {
   };
 
   const handleExportSLS = (format: 'xlsx' | 'csv' = 'xlsx') => {
+    if (!requirePaidForExport()) return;
     if (!canSalesJournalAction('export')) { showToast('You do not have permission to export the Sales Journal.'); return; }
     if (!filteredSlsSales.length || !currentClient) return;
 
@@ -1946,6 +1961,16 @@ export function History() {
                   )}
 
                   {activeTab === 'expenses' && canHistoryAction('export') && (
+                    freeTierOnly ? (
+                      <button
+                        type="button"
+                        onClick={() => requirePaidForExport()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+                        title="Upgrade to a paid plan to export CSV/Excel"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> Export (Paid)
+                      </button>
+                    ) : (
                     <div ref={expenseExportRef} className="relative">
                       <button
                         type="button"
@@ -1969,9 +1994,20 @@ export function History() {
                         </div>
                       )}
                     </div>
+                    )
                   )}
 
                   {activeTab === 'income' && canHistoryAction('export') && (
+                    freeTierOnly ? (
+                      <button
+                        type="button"
+                        onClick={() => requirePaidForExport()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/40 cursor-pointer"
+                        title="Upgrade to a paid plan to export CSV/Excel"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> Export (Paid)
+                      </button>
+                    ) : (
                     <div ref={incomeExportRef} className="relative">
                       <button
                         type="button"
@@ -1994,6 +2030,7 @@ export function History() {
                         </div>
                       )}
                     </div>
+                    )
                   )}
                 </div>
               </div>
@@ -2840,6 +2877,16 @@ export function History() {
                     )}
                   </div>
                   {filteredSlpPurchases.length > 0 && canPurchaseJournalAction('export') && (
+                    freeTierOnly ? (
+                      <button
+                        type="button"
+                        onClick={() => requirePaidForExport()}
+                        className="px-3 py-1.5 text-xs font-bold bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 rounded-xl hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                        title="Upgrade to a paid plan to export SLP"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> Export (Paid)
+                      </button>
+                    ) : (
                     <>
                       <button
                         type="button"
@@ -2856,6 +2903,7 @@ export function History() {
                         <FileDown className="w-3.5 h-3.5 text-cyan-600" /> CSV
                       </button>
                     </>
+                    )
                   )}
                 </div>
               </div>
@@ -3014,6 +3062,16 @@ export function History() {
                     )}
                   </div>
                   {filteredSlsSales.length > 0 && canSalesJournalAction('export') && (
+                    freeTierOnly ? (
+                      <button
+                        type="button"
+                        onClick={() => requirePaidForExport()}
+                        className="px-3 py-1.5 text-xs font-bold bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-300 rounded-xl hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors flex items-center gap-1.5 cursor-pointer"
+                        title="Upgrade to a paid plan to export SLS"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" /> Export (Paid)
+                      </button>
+                    ) : (
                     <>
                       <button
                         type="button"
@@ -3030,6 +3088,7 @@ export function History() {
                         <FileDown className="w-3.5 h-3.5 text-blue-600" /> CSV
                       </button>
                     </>
+                    )
                   )}
                 </div>
               </div>

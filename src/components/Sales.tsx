@@ -2,7 +2,10 @@ import { useState, useEffect, useMemo } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS, getMonthName } from '../lib/utils';
-import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon } from 'lucide-react';
+import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon, Lock } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
+import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
 import { supabase } from '../lib/supabase';
 
 import { useGranularPermissions } from '../lib/useGranularPermissions';
@@ -91,6 +94,10 @@ const SALES_JOURNAL_PAYMENT_TYPES = ['Credit Card', 'On Account'];
 interface SalesEmbeddedProps { embedded?: boolean; editSale?: any | null; onSaved?: () => void; onClose?: () => void; }
 export function Sales({ embedded = false, editSale = null, onSaved, onClose }: SalesEmbeddedProps = {}) {
   const { currentClient, currentClientId, saveSale, saveTinEntry, showToast, setHistoryTab, navigateToPage } = useAccounting();
+  const navigate = useNavigate();
+  const { isAdmin } = useAuth();
+  const entitlements = useEntitlements();
+  const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
   const { canAction: canSalesAction, canDropdownOption: canSalesDropdown } = useGranularPermissions('sales');
   const paymentTypeOptions = [
     { value: 'Cash', label: 'Cash', permission: 'cash' },
@@ -537,23 +544,41 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         </div>
         <div className="lg:col-span-4">
           <label className="form-label flex items-center gap-1.5"><Paperclip className="w-3.5 h-3.5 shrink-0" /><span>Attachment</span></label>
-          <div className="flex items-center gap-2">
-            <label className={`flex-1 cursor-pointer form-input flex items-center gap-2 ${attachmentBusy ? 'opacity-60 pointer-events-none' : ''}`}>
-              {attachmentBusy ? <Upload className="w-4 h-4 animate-pulse" /> : attachment?.type.startsWith('image/') ? <ImageIcon className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
-              <span className="truncate text-xs">{attachmentBusy ? 'Optimizing...' : attachment ? attachment.name : 'Upload image or PDF'}</span>
-              <input type="file" accept="image/*,application/pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
-                const file = e.target.files?.[0];
-                e.currentTarget.value = '';
-                if (!file) return;
-                if (!file.type.startsWith('image/') && file.type !== 'application/pdf') { alert('Please upload an image or PDF file.'); return; }
-                setAttachmentBusy(true);
-                try { setAttachment(await prepareSaleAttachment(file)); showToast('Attachment optimized and ready to save with the income entry.'); }
-                catch { alert('The attachment could not be processed. Please try another file.'); }
-                finally { setAttachmentBusy(false); }
-              }} />
-            </label>
-            {attachment && <button type="button" onClick={() => setAttachment(null)} className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20" title="Remove attachment"><X className="w-4 h-4" /></button>}
-          </div>
+          {freeTierOnly ? (
+            <div className="flex items-center justify-between gap-2 form-input bg-amber-50/60 dark:bg-amber-950/20 border-amber-200/80 dark:border-amber-800/60">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="truncate text-xs text-slate-600 dark:text-slate-300">
+                  {attachment ? `${attachment.name} (existing · upgrade to replace)` : 'Receipt attachments require a paid plan'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/plan-billing')}
+                className="shrink-0 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 transition-colors cursor-pointer"
+              >
+                Upgrade
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <label className={`flex-1 cursor-pointer form-input flex items-center gap-2 ${attachmentBusy ? 'opacity-60 pointer-events-none' : ''}`}>
+                {attachmentBusy ? <Upload className="w-4 h-4 animate-pulse" /> : attachment?.type.startsWith('image/') ? <ImageIcon className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+                <span className="truncate text-xs">{attachmentBusy ? 'Optimizing...' : attachment ? attachment.name : 'Upload image or PDF'}</span>
+                <input type="file" accept="image/*,application/pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
+                  const file = e.target.files?.[0];
+                  e.currentTarget.value = '';
+                  if (!file) return;
+                  if (!file.type.startsWith('image/') && file.type !== 'application/pdf') { alert('Please upload an image or PDF file.'); return; }
+                  setAttachmentBusy(true);
+                  try { setAttachment(await prepareSaleAttachment(file)); showToast('Attachment optimized and ready to save with the income entry.'); }
+                  catch { alert('The attachment could not be processed. Please try another file.'); }
+                  finally { setAttachmentBusy(false); }
+                }} />
+              </label>
+              {attachment && <button type="button" onClick={() => setAttachment(null)} className="p-2 rounded-lg text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20" title="Remove attachment"><X className="w-4 h-4" /></button>}
+            </div>
+          )}
           {attachment && <p className="text-[10px] text-slate-400 mt-1">{(attachment.compressedSize / 1024).toFixed(1)} KB stored · original {(attachment.size / 1024).toFixed(1)} KB</p>}
         </div>
         <div className="lg:col-span-4 flex items-center gap-2">
