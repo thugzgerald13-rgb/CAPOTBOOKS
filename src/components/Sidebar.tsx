@@ -982,7 +982,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               title={isCollapsed ? "Settings" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
-                (isSettingsOpen || ['business','clients','tinlibrary','account-settings','team','payroll/settings'].includes(displayPage)) ? "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                (isSettingsOpen || ['business','tinlibrary','account-settings','team','payroll/settings'].includes(displayPage)) ? "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
@@ -1002,35 +1002,14 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   transition={{ duration: 0.2 }}
                   className="overflow-hidden flex flex-col gap-1 mt-1 pl-4 pb-1 shrink-0"
                 >
-                  {userRole === 'owner' ? (
-                    <button
-                      disabled={!canUse('manage_settings')}
-                      onClick={() => handleNavClick('business')}
-                      className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left", (!canUse('manage_settings') || !canUsePage('business')) && 'hidden')}
-                    >
-                      <Building2 className="w-4 h-4" />
-                      Business Profiles
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        disabled={!canUse('manage_settings')}
-                        onClick={() => handleNavClick('clients')}
-                        className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left", (!canUse('manage_settings') || !canUsePage('clients')) && 'hidden')}
-                      >
-                        <Users className="w-4 h-4" />
-                        Client Profiles
-                      </button>
-                      <button
-                        disabled={!canUse('manage_settings')}
-                        onClick={() => handleNavClick('business')}
-                        className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left", (!canUse('manage_settings') || !canUsePage('business')) && 'hidden')}
-                      >
-                        <Building2 className="w-4 h-4" />
-                        Business Profiles
-                      </button>
-                    </>
-                  )}
+                  <button
+                    disabled={!canUse('manage_settings')}
+                    onClick={() => handleNavClick('business')}
+                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left", (!canUse('manage_settings') || !canUsePage('business')) && 'hidden')}
+                  >
+                    <Building2 className="w-4 h-4" />
+                    Business Profiles
+                  </button>
                   <button
                     disabled={!canUse('manage_settings')}
                     onClick={() => handleNavClick('payroll/settings')}
