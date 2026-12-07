@@ -17,6 +17,7 @@ import {
   type MonthlyAlphalistFiledMonth,
 } from '../lib/monthlyAlphalist';
 import { usePermission } from '../lib/teamPermissions';
+import { CompensationAlphalistPanel } from './CompensationAlphalistPanel';
 import {
   FileSpreadsheet, Plus, Trash2, ShieldCheck, Save, Users, Receipt, Landmark, X, Printer,
   Lock, Unlock, ArrowRightLeft, RotateCcw, RefreshCw, Sparkles, FileDown, CheckCircle2,
@@ -168,6 +169,7 @@ export function Alphalist() {
   const canExport = usePermission('export_data');
 
   const [module, setModule] = useState<AlphaModule>('1601E');
+  const [compMode, setCompMode] = useState<boolean>(false);
   const [view, setView] = useState<AlphaView>('auto');
   const now = new Date();
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -948,12 +950,13 @@ export function Alphalist() {
             <button
               key={m.id}
               onClick={() => {
+                setCompMode(false);
                 setModule(m.id);
                 setValidationResults(null);
                 if (m.id !== '1601E' && view === 'auto') setView('entry');
               }}
               className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border ${
-                module === m.id
+                !compMode && module === m.id
                   ? 'bg-indigo-600 text-white border-indigo-600 shadow-md'
                   : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-indigo-300'
               }`}
@@ -962,9 +965,32 @@ export function Alphalist() {
               <span>{m.label}</span>
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => {
+              setCompMode(true);
+              setValidationResults(null);
+            }}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+              compMode
+                ? 'bg-emerald-600 text-white border-emerald-600 shadow-md'
+                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>1604-C — Compensation &amp; 2316</span>
+          </button>
         </div>
-        <p className="text-xs text-slate-500 -mt-3 no-print">{mod.sub} · {mod.form}</p>
+        <p className="text-xs text-slate-500 -mt-3 no-print">
+          {compMode
+            ? 'Monthly Payroll Encoder → Auto Annual Summary, Per-Employee BIR Form 2316, 1604-C .DAT / Excel & BIR Submission Packet · BIR Form 1604-C / 2316'
+            : `${mod.sub} · ${mod.form}`}
+        </p>
 
+        {compMode ? (
+          <CompensationAlphalistPanel year={year} onYearChange={setYear} />
+        ) : (
+        <>
         {/* View mode tab pills */}
         <div className="no-print flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-2.5">
           <button
@@ -1576,6 +1602,8 @@ export function Alphalist() {
               </div>
             )}
           </div>
+        )}
+        </>
         )}
       </div>
     </div>
