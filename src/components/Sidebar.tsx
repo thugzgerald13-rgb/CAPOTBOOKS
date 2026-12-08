@@ -27,7 +27,7 @@ interface SidebarProps {
 }
 
 /** Pages hidden from everyone except the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_PAGES = new Set<string>(['reports']);
+const ADMIN_ONLY_PAGES = new Set<string>(['reports', 'bir-inventory-compliance']);
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   useFeatureVisibility();
@@ -220,6 +220,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   const displayPage = pendingPage !== undefined ? pendingPage : activePage;
   const SIDEBAR_NAV_INDEX: { label: string; pageId: string | null; icon: any; historyTab?: string; keywords: string }[] = [
     { label: 'Dashboard', pageId: null, icon: Home, keywords: 'home overview kpi' },
+    { label: 'BIR Inventory Compliance', pageId: 'bir-inventory-compliance', icon: Boxes, keywords: 'bir inventory compliance rmc 8-2023 57-2015 annex a b c d sworn declaration usb dvd' },
     { label: 'Chart of Accounts', pageId: 'coa', icon: BookOpen, keywords: 'accounts coa ledger' },
     { label: 'Billing / Invoices', pageId: 'billing', icon: CreditCard, keywords: 'invoice billing invoicing' },
     { label: 'Payroll', pageId: 'payroll', icon: Banknote, keywords: 'payroll salary employee attendance dtr payslip wages' },
@@ -681,7 +682,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 <div className="flex flex-col">
                   <button
                     onClick={() => setIsBirOpen(!isBirOpen)}
-                    className={cn("flex items-center justify-between gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", (displayPage === 'bir-forms' || displayPage === 'eis-center' || displayPage === 'relief') && activeIndigo)}
+                    className={cn("flex items-center justify-between gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", (displayPage === 'bir-forms' || displayPage === 'eis-center' || displayPage === 'relief' || displayPage === 'alphalist' || displayPage === 'bir-inventory-compliance') && activeIndigo)}
                   >
                     <span className="flex items-center gap-3">
                       <Landmark className="w-4 h-4" />
@@ -745,6 +746,24 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                           >
                             <FileText className="w-3.5 h-3.5" />
                             Relief
+                          </button>
+                        )}
+                        {/* BIR Inventory Compliance (RMC 8-2023) — developer-only first (Business + Firm editions) */}
+                        {isAdmin && (
+                          <button
+                            onClick={() => {
+                              navigateToPage('bir-inventory-compliance');
+                              setIsOpen(false);
+                            }}
+                            className={cn("flex items-center justify-between gap-2 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'bir-inventory-compliance' && activeIndigo)}
+                          >
+                            <span className="flex items-center gap-3">
+                              <Boxes className="w-3.5 h-3.5" />
+                              BIR Inventory Compliance
+                            </span>
+                            <span className="rounded bg-amber-100 dark:bg-amber-900/50 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-800 dark:text-amber-300">
+                              DEV
+                            </span>
                           </button>
                         )}
                       </motion.div>

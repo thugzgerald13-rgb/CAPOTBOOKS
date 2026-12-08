@@ -65,6 +65,7 @@ const PaymentApproval = lazy(() => import('./components/PaymentApproval').then(m
 const EisCenter = lazy(() => import('./components/EisCenter').then(m => ({ default: m.EisCenter })));
 const UniversalPayroll = lazy(() => import('./components/UniversalPayroll').then(m => ({ default: m.UniversalPayroll })));
 const PharmacyPos = lazy(() => import('./components/pos/PharmacyPos').then(m => ({ default: m.default })));
+const BirInventoryCompliance = lazy(() => import('./components/BirInventoryCompliance').then(m => ({ default: m.BirInventoryCompliance })));
 
 /**
  * Route-level permission + module guard (Goal A). Wraps the whole <Routes> block so a
@@ -292,6 +293,8 @@ function AppLayout() {
             <Route path="/bir-forms" element={<Swappable slot="page.bir-forms" Universal={BIRForms} />} />
             <Route path="/relief" element={<Swappable slot="page.relief" Universal={Relief} />} />
             <Route path="/alphalist" element={<Swappable slot="page.alphalist" Universal={Alphalist} />} />
+            {/* BIR Inventory Compliance (RMC 8-2023) — developer-only first (ADMIN_ONLY_ROUTES) */}
+            <Route path="/bir-inventory-compliance" element={<BirInventoryCompliance />} />
             <Route path="/compliance-tracker" element={<Swappable slot="page.compliance-tracker" Universal={ComplianceTracker} />} />
             <Route path="/eis-center" element={<Swappable slot="page.eis-center" Universal={EisCenter} />} />
             <Route path="/payroll" element={<Swappable slot="page.payroll" Universal={UniversalPayroll} componentProps={{ company: payrollCompany, initialPage: 'dashboard' as const }} />} />

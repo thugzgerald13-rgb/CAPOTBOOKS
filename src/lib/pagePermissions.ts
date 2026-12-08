@@ -101,6 +101,9 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   // Pharmacy POS pilot: developer account only until it is enabled for users
   // through the feature-access rules (never added to FEATURE_ALLOWED_PAGE_IDS).
   '/pos',
+  // BIR Inventory Compliance (RMC 8-2023 / RMC 57-2015): developer account only first
+  // for both Business and Accounting Firm / Bookkeeper editions.
+  '/bir-inventory-compliance',
 ]);
 
 /**
@@ -202,6 +205,7 @@ export function featureAllows(pageIdOrPath: string | null): boolean {
   if (pageIdOrPath == null) return true;
   const norm = String(pageIdOrPath).trim().replace(/^\/+/, '').split(/[?#]/)[0];
   if (norm === '') return true; // dashboard
+  if (ADMIN_ONLY_ROUTES.has(`/${norm}`)) return false;
   const featureId = norm === 'purchases' || norm.startsWith('purchases/') || norm === 'ap-workspace'
     ? 'purchases'
     : norm === 'files' || norm.startsWith('files/')
