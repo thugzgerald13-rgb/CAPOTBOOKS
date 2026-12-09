@@ -70,8 +70,13 @@ export function FileManager() {
   const canEditFiles = canFilesAction('edit');
   const canDownloadFiles = canFilesAction('download') && canFilesDropdown('file_action', 'download');
 
-  const { currentClient, saveFolder, deleteFolder, saveFile, deleteFile, showToast } = useAccounting();
-  const usedStorageBytes = (currentClient?.files || []).reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+  const { clients, currentClient, saveFolder, deleteFolder, saveFile, deleteFile, showToast } = useAccounting();
+  // Account-wide pooled storage across all client workspaces (prevents 10x multiplication on Practice plans)
+  const allWorkspaces = Object.values(clients || {});
+  const usedStorageBytes = (allWorkspaces.length > 0 ? allWorkspaces : currentClient ? [currentClient] : []).reduce(
+    (acc, client: any) => acc + (client?.files || []).reduce((sum: number, f: any) => sum + (Number(f.size) || 0), 0),
+    0,
+  );
   const storageFull = storageLimitBytes !== null && storageLimitBytes > 0 && usedStorageBytes >= storageLimitBytes;
   const [selectedFolderId, setSelectedFolderId] = useState<string>('');
   const [newFolderName, setNewFolderName] = useState('');
