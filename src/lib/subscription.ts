@@ -23,6 +23,7 @@ import {
 export interface PaidEntitlement {
   expiresAt: string | null;
   source: string; // 'purchase' | 'admin' | 'legacy_plan'
+  billingCycle?: 'monthly' | 'annual';
 }
 
 export interface EntitlementState {
@@ -166,6 +167,20 @@ export function getStorageLimitBytes(s: EntitlementState, isAdmin = false): numb
   return gb * 1024 * 1024 * 1024;
 }
 
+/**
+ * True when the user holds an active Annual (or legacy/admin) entitlement for `id`.
+ * Blocks 1-month hit-and-run subscribers and trial accounts from dumping full-year
+ * AFS drafts or annual BIR Alphalist/2316 filings.
+ */
+export function hasAnnualEntitlement(s: EntitlementState, id: ModuleId, isAdmin = false): boolean {
+  if (isAdmin || s.isServerAdmin) return true;
+  if (s.status !== 'ready') return false;
+  if (!isPaidActive(s, id)) return false;
+  const p = s.paid[id];
+  if (!p) return false;
+  return p.billingCycle === 'annual' || p.source === 'admin' || p.source === 'legacy_plan';
+}
+
 export function isModuleUnlocked(s: EntitlementState, id: ModuleKey, isAdmin = false): boolean {
   if (id === 'core' || isAdmin || s.isServerAdmin) return true;
   if (s.status !== 'ready') return false;
@@ -194,7 +209,11 @@ function parse(userId: string, raw: any): EntitlementState {
     const expires = row.expires_at ? String(row.expires_at) : null;
     const prev = paid[row.module];
     if (!prev || (expires && prev.expiresAt && new Date(expires) > new Date(prev.expiresAt))) {
-      paid[row.module] = { expiresAt: expires, source: String(row.source || 'purchase') };
+      paid[row.module] = {
+        expiresAt: expires,
+        source: String(row.source || 'purchase'),
+        billingCycle: row.billing_cycle === 'annual' ? 'annual' : 'monthly',
+      };
     }
   }
   const rawMax = raw?.max_workspaces;

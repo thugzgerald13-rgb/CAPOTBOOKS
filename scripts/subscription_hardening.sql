@@ -15,6 +15,7 @@
 alter table public.profiles add column if not exists active_bundle text;
 alter table public.profiles add column if not exists workspace_limit int default 1;
 alter table public.profiles add column if not exists extra_storage_gb int default 0;
+alter table public.account_modules add column if not exists billing_cycle text not null default 'monthly';
 
 -- 2. Helper: resolve effective workspace cap for an account owner ------------
 create or replace function public.get_owner_workspace_limit(p_owner uuid)
@@ -127,7 +128,7 @@ begin
 
   -- Paid modules still in date.
   select coalesce(jsonb_agg(jsonb_build_object(
-           'module', m.module, 'expires_at', m.expires_at, 'source', m.source)), '[]'::jsonb)
+           'module', m.module, 'expires_at', m.expires_at, 'source', m.source, 'billing_cycle', coalesce(m.billing_cycle, 'monthly'))), '[]'::jsonb)
     into v_mods
   from public.account_modules m
   where m.user_id = v_owner and m.expires_at > now();
@@ -185,6 +186,8 @@ declare
   v_mod text;
   v_allowed text[] := array['accounting_books','reports','billing','compliance','inventory','team'];
   v_ws_limit int;
+  v_user_role text;
+  v_final_mods text[];
 begin
   if not exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') then
     raise exception 'Admin access required';
@@ -204,16 +207,35 @@ begin
        set extra_storage_gb = coalesce(extra_storage_gb, 0) + 10
      where id = v_req.user_id;
   elsif v_req.modules is not null and coalesce(array_length(v_req.modules, 1), 0) > 0 then
+    select lower(coalesce(user_role, '')) into v_user_role from public.profiles where id = v_req.user_id;
+
+    -- Accountant-First guard: Business Owners cannot be granted Accountant-exclusive compliance or Practice bundles
+    if v_user_role not in ('accountant', 'bookkeeper')
+       and ('compliance' = any (v_req.modules) or lower(coalesce(v_req.plan, '')) in ('practice_starter', 'practice_pro', 'firm_unlimited', 'practice')) then
+      raise exception 'Compliance and Practice bundles are reserved for Accountant / Bookkeeper accounts.';
+    end if;
+
+    -- Dependency guard: reports and compliance always require accounting_books
+    v_final_mods := v_req.modules;
+    if ('reports' = any (v_final_mods) or 'compliance' = any (v_final_mods))
+       and not ('accounting_books' = any (v_final_mods)) then
+      v_final_mods := array_append(v_final_mods, 'accounting_books');
+    end if;
+
     v_interval := case v_req.billing_cycle when 'annual' then interval '365 days' else interval '30 days' end;
-    foreach v_mod in array v_req.modules loop
+    foreach v_mod in array v_final_mods loop
       if not (v_mod = any (v_allowed)) then
         raise exception 'Unknown module: %', v_mod;
       end if;
-      insert into public.account_modules (user_id, module, expires_at, source, payment_request_id, updated_at)
-      values (v_req.user_id, v_mod, now() + v_interval, 'purchase', v_req.id, now())
+      insert into public.account_modules (user_id, module, expires_at, source, billing_cycle, payment_request_id, updated_at)
+      values (v_req.user_id, v_mod, now() + v_interval, 'purchase', coalesce(v_req.billing_cycle, 'monthly'), v_req.id, now())
       on conflict (user_id, module) do update
         set expires_at = greatest(account_modules.expires_at, now()) + v_interval,
             source = 'purchase',
+            billing_cycle = case
+              when account_modules.billing_cycle = 'annual' and account_modules.expires_at > now() then 'annual'
+              else coalesce(v_req.billing_cycle, 'monthly')
+            end,
             payment_request_id = excluded.payment_request_id,
             updated_at = now();
     end loop;
@@ -339,6 +361,17 @@ begin
     return new;
   end if;
 
+  -- Free Core: lock workspaces #2+ to read-only if trial/subscription expired
+  if exists (
+    select 1 from public.clients c
+    where c.user_id = v_owner
+      and c.id <> new.client_id
+      and c.created_at < (select created_at from public.clients where id = new.client_id)
+  ) then
+    raise exception 'Only your primary workspace is writable on Free Core. Renew your plan to edit additional client workspaces.'
+      using errcode = 'P0001';
+  end if;
+
   -- Free Core: cap at 30 transactions created in the current calendar month
   select count(*) into v_monthly_count
   from public.transactions t
@@ -363,5 +396,77 @@ begin
     create trigger trg_enforce_free_tier_monthly_tx_cap
       before insert on public.transactions
       for each row execute function public.enforce_free_tier_monthly_tx_cap();
+  end if;
+end $$;
+
+
+-- 7. DB Trigger: Prevent multi-email Free Trial farming per 9-digit TIN ------
+create table if not exists public.used_trial_tins (
+  tin_digits text primary key,
+  first_user_id uuid references public.profiles(id) on delete set null,
+  first_used_at timestamptz not null default now()
+);
+alter table public.used_trial_tins enable row level security;
+
+create or replace function public.prevent_trial_tin_farming()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid := coalesce(new.user_id, auth.uid());
+  v_tin text;
+  v_first_user uuid;
+  v_is_admin boolean;
+  v_has_paid boolean;
+begin
+  if v_owner is null then
+    return new;
+  end if;
+
+  v_tin := left(regexp_replace(coalesce(new.tin, ''), '\D', '', 'g'), 9);
+  if length(v_tin) < 9 or v_tin = '000000000' then
+    return new;
+  end if;
+
+  select (role = 'admin') into v_is_admin from public.profiles where id = v_owner;
+  if coalesce(v_is_admin, false) then
+    return new;
+  end if;
+
+  select first_user_id into v_first_user
+  from public.used_trial_tins
+  where tin_digits = v_tin;
+
+  if v_first_user is null then
+    insert into public.used_trial_tins (tin_digits, first_user_id)
+    values (v_tin, v_owner)
+    on conflict (tin_digits) do nothing;
+  elsif v_first_user <> v_owner then
+    -- Different account reusing an already-trialed TIN: end free trial immediately if unpaid
+    select exists (
+      select 1 from public.account_modules m
+      where m.user_id = v_owner and m.expires_at > now()
+    ) into v_has_paid;
+
+    if not v_has_paid then
+      update public.profiles
+         set trial_ends_at = least(coalesce(trial_ends_at, now()), now())
+       where id = v_owner;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'clients') then
+    drop trigger if exists trg_prevent_trial_tin_farming on public.clients;
+    create trigger trg_prevent_trial_tin_farming
+      before insert or update of tin on public.clients
+      for each row execute function public.prevent_trial_tin_farming();
   end if;
 end $$;

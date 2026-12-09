@@ -8,14 +8,14 @@ import { getModule, isModuleAvailableForRole, peso, type ModuleId } from '../lib
  * paid modules. Data is never hidden or deleted — only new work in this module
  * is blocked, and the user is told exactly how to unlock it.
  */
-export function ModuleLocked({ moduleId }: { moduleId: ModuleId }) {
+export function ModuleLocked({ moduleId, annualOnly = false }: { moduleId: ModuleId; annualOnly?: boolean }) {
   const { isSubuser, userRole, isAdmin } = useAuth();
   const ent = useEntitlements();
   const mod = getModule(moduleId);
   const trialEnded = hasTrialEnded(ent);
   const availableForRole = isModuleAvailableForRole(moduleId, userRole, isAdmin);
 
-  const goToBilling = () => { window.location.hash = `#/plan-billing?buy=${moduleId}`; };
+  const goToBilling = () => { window.location.hash = `#/plan-billing?buy=${moduleId}${annualOnly ? '&cycle=annual' : ''}`; };
   const goHome = () => { window.location.hash = '#/'; };
 
   if (!availableForRole) {
@@ -46,9 +46,11 @@ export function ModuleLocked({ moduleId }: { moduleId: ModuleId }) {
       <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 flex items-center justify-center mb-4">
         <Lock className="w-7 h-7" />
       </div>
-      <h1 className="text-xl font-bold text-slate-800 dark:text-slate-100">{mod.label} is locked</h1>
+      <h1 className="text-xl font-bold text-slate-800 dark:text-slate-100">{annualOnly ? `Annual Plan Required — ${mod.label}` : `${mod.label} is locked`}</h1>
       <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-        {trialEnded
+        {annualOnly
+          ? 'Full-year AFS drafts and annual BIR Alphalist / 2316 outputs require an Annual subscription (2 months free) to prevent one-month seasonal filing abuse. Monthly books, journals, and quarterly reports remain available on monthly plans.'
+          : trialEnded
           ? 'Your free trial has ended. Free Core (1 workspace, up to 30 transactions/month, COA & History) remains available.'
           : 'This module is not part of your current plan. Your free Core data remains available.'}
       </p>
@@ -72,7 +74,7 @@ export function ModuleLocked({ moduleId }: { moduleId: ModuleId }) {
             onClick={goToBilling}
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white"
           >
-            Unlock from {peso(mod.monthly)}/mo <ArrowRight className="w-4 h-4" />
+            {annualOnly ? 'Switch to Annual Plan (2 Months Free)' : `Unlock from ${peso(mod.monthly)}/mo`} <ArrowRight className="w-4 h-4" />
           </button>
           <button
             type="button"

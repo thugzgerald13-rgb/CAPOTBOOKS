@@ -54,10 +54,13 @@ export function PlanAndModules() {
   };
   useEffect(() => { refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [user?.id]);
 
-  // Deep link from a locked page: #/plan-billing?buy=reports
+  // Deep link from a locked page: #/plan-billing?buy=reports&cycle=annual
   useEffect(() => {
     const q = window.location.hash.split('?')[1];
-    const buy = q ? new URLSearchParams(q).get('buy') : null;
+    const params = q ? new URLSearchParams(q) : null;
+    const buy = params?.get('buy') || null;
+    const reqCycle = params?.get('cycle');
+    if (reqCycle === 'annual') setCycle('annual');
     if (buy && isModuleId(buy) && !HIDDEN_BILLING_MODULES.has(buy) && isModuleAvailableForRole(buy, userRole, isAdmin)) {
       setSelected([buy]);
       setTimeout(() => document.getElementById('plan-modules')?.scrollIntoView({ behavior: 'smooth' }), 50);

@@ -51,7 +51,7 @@ export const PAID_MODULES: ModuleDef[] = [
     id: 'reports',
     label: 'Financial Reports',
     tagline: 'Statements and AFS-ready outputs',
-    includes: ['Balance Sheet', 'Profit & Loss', 'Cash Flow', 'Asset Lapsing', 'AFS drafts'],
+    includes: ['Balance Sheet', 'Profit & Loss', 'Cash Flow', 'Asset Lapsing', 'AFS drafts (Annual plan)'],
     monthly: 249,
   },
   {
@@ -67,7 +67,7 @@ export const PAID_MODULES: ModuleDef[] = [
     tagline: 'BIR forms, RELIEF, Alphalist 1604-C/2316 and filing compliance',
     includes: [
       'eBIRForms (1601, 2550, 1701, 1702…)',
-      'RELIEF (SLSP) & Alphalist (1604-C/E/F + Form 2316)',
+      'RELIEF (SLSP) & Annual Alphalist 1604-C/E/F + 2316 (Annual plan)',
       'EIS Center & Compliance Tracker',
       'Multi-client firm compliance workflows',
     ],
@@ -338,6 +338,22 @@ export function moduleForRoute(path: string): ModuleId | null {
   const clean = path.replace(/^#/, '').split('?')[0];
   for (const [re, id] of ROUTE_MODULES) if (re.test(clean)) return id;
   return null;
+}
+
+/**
+ * Full-year / once-a-year outputs that require an Annual subscription
+ * (prevents 1-month "tax-season hit-and-run" subscribing and trial dumping).
+ */
+const ANNUAL_ONLY_ROUTES: RegExp[] = [
+  /^\/afs-(financial-position|income-statements|equity-retained-earnings|ppe)$/,
+  /^\/alphalist$/,
+  /^\/bir-inventory-compliance$/,
+];
+
+/** True if `path` requires an Annual entitlement on its gating module. */
+export function routeRequiresAnnual(path: string): boolean {
+  const clean = path.replace(/^#/, '').split('?')[0];
+  return ANNUAL_ONLY_ROUTES.some((re) => re.test(clean));
 }
 
 export const peso = (n: number) => `₱${Math.round(n).toLocaleString('en-PH')}`;

@@ -11,9 +11,9 @@ import { RoleSelection } from './components/RoleSelection';
 import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ToastContainer } from './components/ui/Toast';
 import { routeRequiresPermission, routeIsAdminOnly, routeIsFeatureLocked } from './lib/pagePermissions';
-import { moduleForRoute } from './lib/modules';
+import { moduleForRoute, routeRequiresAnnual } from './lib/modules';
 import { setUiVariantAccountRole } from './lib/uiVariants';
-import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, isResolving } from './lib/subscription';
+import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, hasAnnualEntitlement, isResolving } from './lib/subscription';
 import { ModuleLocked } from './components/ModuleLocked';
 import { logAudit } from './lib/accessControl';
 import { AIAssistant } from './components/AIAssistant';
@@ -103,6 +103,7 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
   // active trial or paid entitlement (the developer account is exempt).
   const moduleId = moduleForRoute(path);
   const moduleLocked = moduleId !== null && !isModuleUnlocked(ent, moduleId, isAdmin);
+  const annualLocked = !isAdmin && moduleId !== null && !moduleLocked && routeRequiresAnnual(path) && !hasAnnualEntitlement(ent, moduleId, isAdmin);
 
   useEffect(() => {
     if ((denied || featureLocked) && user) {
@@ -119,6 +120,7 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
   if (denied || featureLocked) return <Navigate to="/" replace />;
   if (moduleId && !isAdmin && isResolving(ent)) return <PageSkeleton />;
   if (moduleLocked && moduleId) return <ModuleLocked moduleId={moduleId} />;
+  if (annualLocked && moduleId) return <ModuleLocked moduleId={moduleId} annualOnly />;
   return <>{children}</>;
 }
 
