@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertTriangle, Lock, Clock, Sparkles, Briefcase, HardDrive } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useAccounting } from '../context/AccountingContext';
 import { supabase } from '../lib/supabase';
 import {
   useEntitlements, loadEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded, moduleAccess, hasAnyPaidModule,
@@ -8,7 +9,8 @@ import {
 import {
   PAID_MODULES, CORE_MODULE, ANNUAL_MONTHS_CHARGED, STORAGE_ADDON_PACK, quote, orderFromSelection, orderFromBundle, orderFromStoragePack,
   peso, recommendedBundleId, isModuleId, getModule, bundlesForRole, isAccountantRole,
-  isModuleAvailableForRole, type BillingCycle, type ModuleId, type PaymentOrder,
+  isModuleAvailableForRole, taxpayerPriceCategory, taxpayerPriceMultiplier, scaleMonthlyPrice, TAXPAYER_PRICE_LABELS,
+  type BillingCycle, type ModuleId, type PaymentOrder,
 } from '../lib/modules';
 import { PaymentInstructions } from './PaymentInstructions';
 
@@ -24,6 +26,15 @@ interface PendingRequest { modules: string[] | null; billing_cycle: string | nul
 export function PlanAndModules() {
   const { user, userRole, isSubuser, isAdmin } = useAuth();
   const ent = useEntitlements();
+  const { clients } = useAccounting();
+
+  // Taxpayer-category pricing: taken from the owner's PRIMARY (oldest) workspace — same rule as the server.
+  const primaryClient: any = useMemo(() => {
+    const list = Object.values(clients || {}) as any[];
+    return list.sort((a, b) => String(a?.createdAt || '9999').localeCompare(String(b?.createdAt || '9999')))[0] || null;
+  }, [clients]);
+  const priceCategory = taxpayerPriceCategory(primaryClient?.taxpayerClassification, primaryClient?.vatRegistrationType);
+  const priceMult = taxpayerPriceMultiplier(primaryClient?.taxpayerClassification, primaryClient?.vatRegistrationType);
 
   const [cycle, setCycle] = useState<BillingCycle>('monthly');
   const [selected, setSelected] = useState<ModuleId[]>([]);
@@ -67,7 +78,7 @@ export function PlanAndModules() {
     }
   }, [userRole, isAdmin]);
 
-  const q = useMemo(() => quote(selected, cycle, userRole), [selected, cycle, userRole]);
+  const q = useMemo(() => quote(selected, cycle, userRole, priceMult), [selected, cycle, userRole, priceMult]);
   const toggle = (id: ModuleId) => {
     if (!isModuleAvailableForRole(id, userRole, isAdmin)) return;
     setSelected((cur) => {
@@ -144,11 +155,21 @@ export function PlanAndModules() {
             </div>
           </div>
 
+          {!isFirm && (
+            <div className="rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/20 px-3 py-2 text-[11px] text-indigo-700 dark:text-indigo-300">
+              Business pricing category: <span className="font-black">{TAXPAYER_PRICE_LABELS[priceCategory]}</span>
+              {priceCategory === 'standard'
+                ? ' — set your workspace Taxpayer Classification and VAT status in Account Settings to get category pricing.'
+                : ' — based on your primary workspace’s taxpayer classification and VAT status.'}
+            </div>
+          )}
+
           {/* Bundles */}
           <div className={`grid gap-3 ${visibleBundles.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
             {visibleBundles.map((b) => {
-              const alaCarte = quote(b.modules, 'monthly', userRole).alaCarteMonthly;
-              const savings = Math.max(0, alaCarte - b.monthly);
+              const alaCarte = quote(b.modules, 'monthly', userRole, priceMult).alaCarteMonthly;
+              const bundleMonthly = b.audience === 'owner' ? scaleMonthlyPrice(b.monthly, priceMult) : b.monthly;
+              const savings = Math.max(0, alaCarte - bundleMonthly);
               const isRec = b.id === recommended;
               const capLabel =
                 b.maxWorkspaces === null
@@ -169,7 +190,7 @@ export function PlanAndModules() {
                     )}
                     <div className="text-sm font-black text-slate-800 dark:text-slate-100">{b.label}</div>
                     <div className="text-[11px] text-slate-400">{b.tagline}</div>
-                    <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1">{price(b.monthly)}</div>
+                    <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1">{price(bundleMonthly)}</div>
                     <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">{capLabel} · {b.storageGb} GB storage</div>
                     {savings > 0 && (
                       <div className="text-[10px] text-slate-400 mt-0.5">Save {peso(savings)}/mo vs. buying separately</div>
@@ -185,7 +206,7 @@ export function PlanAndModules() {
                   <button
                     type="button"
                     disabled={pending !== null}
-                    onClick={() => setOrder(orderFromBundle(b, cycle))}
+                    onClick={() => setOrder(orderFromBundle(b, cycle, priceMult))}
                     className="mt-3 w-full text-xs font-bold py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 hover:bg-white dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-50 disabled:cursor-not-allowed"
                   >{pending !== null ? 'Payment Pending' : 'Subscribe'}</button>
                 </div>
@@ -253,7 +274,7 @@ export function PlanAndModules() {
                 </div>
                 <div className="text-[11px] text-slate-400">{m.tagline} — {m.includes.join(', ')}</div>
               </div>
-              <div className="text-xs font-black text-slate-700 dark:text-slate-200 whitespace-nowrap">{price(m.monthly)}</div>
+              <div className="text-xs font-black text-slate-700 dark:text-slate-200 whitespace-nowrap">{price(isFirm ? m.monthly : scaleMonthlyPrice(m.monthly, priceMult))}</div>
             </label>
           );
         })}
@@ -273,7 +294,7 @@ export function PlanAndModules() {
           <button
             type="button"
             disabled={selected.length === 0 || pending !== null}
-            onClick={() => setOrder(orderFromSelection(selected, cycle, userRole))}
+            onClick={() => setOrder(orderFromSelection(selected, cycle, userRole, priceMult))}
             className="px-5 py-2 text-xs font-bold rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {pending !== null ? 'Payment Pending' : 'Subscribe'}

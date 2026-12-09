@@ -225,6 +225,53 @@ export function cycleDays(cycle: BillingCycle): number {
 }
 
 // ---------------------------------------------------------------------------
+// Taxpayer-category pricing for Business workspaces. MUST mirror the SQL helper
+// `owner_price_multiplier()` in scripts/security_and_loophole_hardening.sql.
+// Category = account owner's PRIMARY (oldest) workspace classification + VAT status.
+// Unknown/blank classification => 1.0 (standard price).
+// ---------------------------------------------------------------------------
+export type TaxpayerPriceCategory =
+  | 'individual_nonvat' | 'individual_vat' | 'nonindividual_nonvat' | 'nonindividual_vat' | 'standard';
+
+export const TAXPAYER_PRICE_MULTIPLIERS: Record<TaxpayerPriceCategory, number> = {
+  individual_nonvat: 0.8,
+  individual_vat: 1.0,
+  nonindividual_nonvat: 1.0,
+  nonindividual_vat: 1.3,
+  standard: 1.0,
+};
+
+export const TAXPAYER_PRICE_LABELS: Record<TaxpayerPriceCategory, string> = {
+  individual_nonvat: 'Individual · Non-VAT',
+  individual_vat: 'Individual · VAT',
+  nonindividual_nonvat: 'Non-Individual · Non-VAT',
+  nonindividual_vat: 'Non-Individual · VAT',
+  standard: 'Standard',
+};
+
+export const MIN_TAXPAYER_PRICE_MULTIPLIER = 0.8;
+
+export function taxpayerPriceCategory(
+  classification?: string | null,
+  vatRegistrationType?: string | null,
+): TaxpayerPriceCategory {
+  const c = String(classification || '').trim().toLowerCase();
+  if (c !== 'individual' && c !== 'non-individual') return 'standard';
+  const v = String(vatRegistrationType || 'vat').trim().toLowerCase();
+  const isVat = v === 'vat' || v === 'zero-rated';
+  if (c === 'individual') return isVat ? 'individual_vat' : 'individual_nonvat';
+  return isVat ? 'nonindividual_vat' : 'nonindividual_nonvat';
+}
+
+export function taxpayerPriceMultiplier(classification?: string | null, vatRegistrationType?: string | null): number {
+  return TAXPAYER_PRICE_MULTIPLIERS[taxpayerPriceCategory(classification, vatRegistrationType)];
+}
+
+export function scaleMonthlyPrice(monthly: number, multiplier: number): number {
+  return multiplier === 1 ? monthly : Math.round(monthly * multiplier);
+}
+
+// ---------------------------------------------------------------------------
 // Quote: cheapest way to buy a selection (a la carte vs. role-eligible bundle).
 // ---------------------------------------------------------------------------
 export interface Quote {
@@ -241,6 +288,7 @@ export function quote(
   selection: ModuleId[],
   cycle: BillingCycle = 'monthly',
   userRole?: string | null,
+  priceMultiplier = 1,
 ): Quote {
   // Reports and tax/compliance workflows depend on the underlying accounting books.
   const selected = new Set<ModuleId>(selection);
@@ -261,14 +309,18 @@ export function quote(
     if (monthly < best.monthly) best = { monthly, bundleId: b.id };
   }
 
-  const total = cycle === 'annual' ? best.monthly * ANNUAL_MONTHS_CHARGED : best.monthly;
+  // Taxpayer-category pricing applies to Business (owner) pricing only, never Practice/Accountant.
+  const mult = isAccountantRole(userRole) ? 1 : priceMultiplier;
+  const bestMonthly = scaleMonthlyPrice(best.monthly, mult);
+  const alaCarteScaled = scaleMonthlyPrice(alaCarteMonthly, mult);
+  const total = cycle === 'annual' ? bestMonthly * ANNUAL_MONTHS_CHARGED : bestMonthly;
   return {
     modules,
     cycle,
-    monthlyEquivalent: best.monthly,
+    monthlyEquivalent: bestMonthly,
     total,
-    alaCarteMonthly,
-    savingsMonthly: Math.max(0, alaCarteMonthly - best.monthly),
+    alaCarteMonthly: alaCarteScaled,
+    savingsMonthly: Math.max(0, alaCarteScaled - bestMonthly),
     bundleId: best.bundleId,
   };
 }
@@ -295,8 +347,9 @@ export function orderFromStoragePack(cycle: BillingCycle): PaymentOrder {
   };
 }
 
-export function orderFromBundle(bundle: BundleDef, cycle: BillingCycle): PaymentOrder {
-  const total = cycle === 'annual' ? bundle.monthly * ANNUAL_MONTHS_CHARGED : bundle.monthly;
+export function orderFromBundle(bundle: BundleDef, cycle: BillingCycle, priceMultiplier = 1): PaymentOrder {
+  const monthly = bundle.audience === 'owner' ? scaleMonthlyPrice(bundle.monthly, priceMultiplier) : bundle.monthly;
+  const total = cycle === 'annual' ? monthly * ANNUAL_MONTHS_CHARGED : monthly;
   return {
     label: bundle.label,
     modules: [...bundle.modules],
@@ -310,8 +363,9 @@ export function orderFromSelection(
   selection: ModuleId[],
   cycle: BillingCycle,
   userRole?: string | null,
+  priceMultiplier = 1,
 ): PaymentOrder {
-  const q = quote(selection, cycle, userRole);
+  const q = quote(selection, cycle, userRole, priceMultiplier);
   const bundle = q.bundleId ? BUNDLES.find((b) => b.id === q.bundleId) : null;
   const exactBundle = bundle && bundle.modules.length === q.modules.length;
   const label = exactBundle

@@ -12,6 +12,7 @@ import {
   getModule,
   isModuleId,
   peso,
+  MIN_TAXPAYER_PRICE_MULTIPLIER,
   type BillingCycle,
   type ModuleId,
 } from '../lib/modules';
@@ -50,14 +51,17 @@ function computeExpectedCatalogAmount(planRaw: string | null | undefined, module
     return STORAGE_ADDON_PACK.monthly * mult;
   }
   const matchedBundle = BUNDLES.find((b) => b.id === plan || (plan === 'practice' && b.id === 'practice_starter'));
+  // Business pricing varies by taxpayer category (server decides); use the lowest tier as the floor
+  // so only genuinely under-priced requests are flagged.
   if (matchedBundle) {
     const extraModules = modules.filter((m) => !matchedBundle.modules.includes(m));
     const extraMonthly = extraModules.reduce((sum, m) => sum + getModule(m).monthly, 0);
-    return (matchedBundle.monthly + extraMonthly) * mult;
+    const floor = matchedBundle.audience === 'owner' ? MIN_TAXPAYER_PRICE_MULTIPLIER : 1;
+    return Math.round((matchedBundle.monthly + extraMonthly) * floor) * mult;
   }
   if (modules.length > 0) {
     const roleHint = modules.includes('compliance') ? 'accountant' : 'owner';
-    return quote(modules, cycle, roleHint).total;
+    return quote(modules, cycle, roleHint, MIN_TAXPAYER_PRICE_MULTIPLIER).total;
   }
   return null;
 }

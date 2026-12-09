@@ -557,7 +557,7 @@ begin
   v_plan := lower(trim(coalesce(v_req.plan, '')));
   v_cycle := case when lower(trim(coalesce(v_req.billing_cycle, 'monthly'))) = 'annual' then 'annual' else 'monthly' end;
 
-  v_expected := public.expected_payment_amount(v_plan, v_req.modules, v_cycle);
+  v_expected := public.expected_payment_amount_for_owner(v_plan, v_req.modules, v_cycle, v_req.user_id);
   if v_expected <= 0 then
     raise exception 'Unsupported or unpriced plan/module combination (%). Reject this request and ask the user to resubmit from Plan & Billing.',
       coalesce(v_req.plan, 'empty');
@@ -1484,3 +1484,121 @@ begin
 end $$;
 
 notify pgrst, 'reload schema';
+
+-- ============================================================================
+-- PART C: Taxpayer-category pricing for Business workspaces
+--   Category = owner's PRIMARY (oldest) client: taxpayer_classification x vat_registration_type
+--     Individual Non-VAT x0.80 | Individual VAT x1.00 | Non-Individual Non-VAT x1.00 | Non-Individual VAT x1.30
+--   Unknown classification => x1.00. Practice/Accountant plans and the storage pack are NOT scaled.
+--   Mirrors src/lib/modules.ts (taxpayerPriceMultiplier / scaleMonthlyPrice).
+-- ============================================================================
+create or replace function public.owner_price_multiplier(p_owner uuid)
+returns numeric
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_class text;
+  v_vat text;
+  v_is_vat boolean;
+begin
+  if p_owner is null then return 1; end if;
+  select lower(trim(coalesce(c.taxpayer_classification, ''))), lower(trim(coalesce(c.vat_registration_type, 'vat')))
+    into v_class, v_vat
+  from public.clients c
+  where c.user_id = p_owner
+  order by c.created_at asc, c.id asc
+  limit 1;
+
+  if v_class is null or v_class not in ('individual', 'non-individual') then
+    return 1;
+  end if;
+  v_is_vat := v_vat in ('vat', 'zero-rated');
+  if v_class = 'individual' then
+    return case when v_is_vat then 1.0 else 0.8 end;
+  end if;
+  return case when v_is_vat then 1.3 else 1.0 end;
+end;
+$$;
+revoke all on function public.owner_price_multiplier(uuid) from public;
+
+create or replace function public.expected_payment_amount_for_owner(
+  p_plan text,
+  p_modules text[],
+  p_cycle text,
+  p_owner uuid
+)
+returns numeric
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_plan text := lower(trim(coalesce(p_plan, '')));
+  v_cycle_mult numeric := case when lower(trim(coalesce(p_cycle, 'monthly'))) = 'annual' then 10 else 1 end;
+  v_base numeric := public.expected_payment_amount(p_plan, p_modules, p_cycle);
+  v_role text;
+  v_mult numeric;
+begin
+  if v_base is null or v_base <= 0 then
+    return v_base;
+  end if;
+  if v_plan in ('storage_10gb', 'practice_starter', 'practice', 'practice_pro', 'firm_unlimited') then
+    return v_base;
+  end if;
+  select lower(coalesce(user_role, '')) into v_role from public.profiles where id = p_owner;
+  if v_role in ('accountant', 'bookkeeper') then
+    return v_base;
+  end if;
+  v_mult := public.owner_price_multiplier(p_owner);
+  if v_mult = 1 then
+    return v_base;
+  end if;
+  return round((v_base / v_cycle_mult) * v_mult) * v_cycle_mult;
+end;
+$$;
+revoke all on function public.expected_payment_amount_for_owner(text, text[], text, uuid) from public;
+
+-- Category cannot be flipped to a cheaper tier while a paid plan is active (non-admin).
+create or replace function public.lock_primary_client_price_category()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_primary text;
+begin
+  if auth.uid() is null
+     or coalesce(current_setting('app.account_deletion', true), '') = 'true'
+     or exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') then
+    return new;
+  end if;
+  if new.taxpayer_classification is not distinct from old.taxpayer_classification
+     and new.vat_registration_type is not distinct from old.vat_registration_type then
+    return new;
+  end if;
+  select c.id into v_primary from public.clients c
+   where c.user_id = old.user_id order by c.created_at asc, c.id asc limit 1;
+  if v_primary = old.id and exists (
+       select 1 from public.account_modules m where m.user_id = old.user_id and m.expires_at > now()
+     ) then
+    raise exception 'Taxpayer classification and VAT status of your primary workspace are locked while a paid plan is active (they determine your plan pricing). Contact support to change them.'
+      using errcode = 'P0001';
+  end if;
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if to_regclass('public.clients') is not null then
+    drop trigger if exists trg_lock_primary_client_price_category on public.clients;
+    create trigger trg_lock_primary_client_price_category
+      before update on public.clients
+      for each row execute function public.lock_primary_client_price_category();
+  end if;
+end $$;
