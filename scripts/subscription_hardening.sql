@@ -17,6 +17,40 @@ alter table public.profiles add column if not exists workspace_limit int default
 alter table public.profiles add column if not exists extra_storage_gb int default 0;
 alter table public.account_modules add column if not exists billing_cycle text not null default 'monthly';
 
+-- Track normalized emails that already consumed a free trial (survives account deletion)
+create table if not exists public.used_trial_emails (
+  normalized_email text primary key,
+  first_user_id uuid references public.profiles(id) on delete set null,
+  first_used_at timestamptz not null default now()
+);
+alter table public.used_trial_emails enable row level security;
+
+create or replace function public.normalize_trial_email(p_email text)
+returns text
+language plpgsql
+immutable
+as $$
+declare
+  v_clean text := lower(trim(coalesce(p_email, '')));
+  v_local text;
+  v_domain text;
+begin
+  if v_clean = '' or position('@' in v_clean) = 0 then
+    return '';
+  end if;
+  v_local := split_part(v_clean, '@', 1);
+  v_domain := split_part(v_clean, '@', 2);
+  -- Strip +alias tags on all domains
+  v_local := split_part(v_local, '+', 1);
+  -- Strip dots on Gmail / Googlemail (john.doe@gmail.com == johndoe@gmail.com)
+  if v_domain in ('gmail.com', 'googlemail.com') then
+    v_local := replace(v_local, '.', '');
+    v_domain := 'gmail.com';
+  end if;
+  return v_local || '@' || v_domain;
+end;
+$$;
+
 -- 2. Helper: resolve effective workspace cap for an account owner ------------
 create or replace function public.get_owner_workspace_limit(p_owner uuid)
 returns int
@@ -102,6 +136,8 @@ declare
   v_max_ws int;
   v_extra_gb int;
   v_storage_gb int;
+  v_norm_email text;
+  v_email_used boolean;
 begin
   if v_uid is null then
     raise exception 'Not authenticated';
@@ -118,9 +154,32 @@ begin
   v_is_admin := exists (select 1 from public.profiles where id = v_uid and role = 'admin');
 
   -- Start the 14-day trial once, server-side, for account owners with a chosen role.
+  -- If the normalized email already used a trial (even on a deleted account), grant 0 trial days.
   if not v_member and v_trial_start is null and v_role <> '' then
+    select public.normalize_trial_email(u.email) into v_norm_email
+    from auth.users u where u.id = v_owner;
+
+    v_email_used := false;
+    if coalesce(v_norm_email, '') <> '' then
+      select exists (
+        select 1 from public.used_trial_emails e
+        where e.normalized_email = v_norm_email
+          and e.first_user_id is distinct from v_owner
+      ) into v_email_used;
+    end if;
+
     v_trial_start := now();
-    v_trial_end := now() + interval '14 days';
+    if v_email_used then
+      v_trial_end := now(); -- already used trial previously -> Free Core immediately
+    else
+      v_trial_end := now() + interval '14 days';
+      if coalesce(v_norm_email, '') <> '' then
+        insert into public.used_trial_emails (normalized_email, first_user_id)
+        values (v_norm_email, v_owner)
+        on conflict (normalized_email) do nothing;
+      end if;
+    end if;
+
     update public.profiles
        set trial_started_at = v_trial_start, trial_ends_at = v_trial_end
      where id = v_owner;
@@ -439,11 +498,11 @@ begin
   from public.used_trial_tins
   where tin_digits = v_tin;
 
-  if v_first_user is null then
+  if not found then
     insert into public.used_trial_tins (tin_digits, first_user_id)
     values (v_tin, v_owner)
     on conflict (tin_digits) do nothing;
-  elsif v_first_user <> v_owner then
+  elsif v_first_user is distinct from v_owner then
     -- Different account reusing an already-trialed TIN: end free trial immediately if unpaid
     select exists (
       select 1 from public.account_modules m

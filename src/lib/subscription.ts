@@ -172,6 +172,17 @@ export function getStorageLimitBytes(s: EntitlementState, isAdmin = false): numb
  * Blocks 1-month hit-and-run subscribers and trial accounts from dumping full-year
  * AFS drafts or annual BIR Alphalist/2316 filings.
  */
+/**
+ * True ONLY when the user has an active paid module (or admin) — strictly false
+ * during a free trial. Use to gate bulk CSV/backup exports and bulk imports so
+ * users cannot export -> delete -> re-import into a fresh trial.
+ */
+export function hasPaidOnlyFeature(s: EntitlementState, isAdmin = false): boolean {
+  if (isAdmin || s.isServerAdmin) return true;
+  if (s.status !== 'ready') return false;
+  return hasAnyPaidModule(s);
+}
+
 export function hasAnnualEntitlement(s: EntitlementState, id: ModuleId, isAdmin = false): boolean {
   if (isAdmin || s.isServerAdmin) return true;
   if (s.status !== 'ready') return false;
