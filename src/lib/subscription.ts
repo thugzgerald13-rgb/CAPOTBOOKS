@@ -1,29 +1,23 @@
-// subscription.ts — Trial + module entitlements (server is the source of truth).
+// subscription.ts — Trial + module entitlements (server is the sole source of truth).
 //
-// MODEL
-//   * Every account owner gets a 7-day free trial during which ALL modules
-//     are unlocked. The trial clock is
-//     stored on profiles and started by the server the first time the owner
-//     opens the workspace after choosing a role — it cannot be reset by
-//     clearing the browser.
-//   * After the trial, the Free Core stays available for unlimited transaction
-//     entry, COA and history. Formal journals, ledgers and trial balance are in
-//     the paid accounting_books module. Other paid modules (reports, billing,
-//     compliance, inventory, team) unlock only while a paid entitlement is
-//     active. Entitlements are granted by the admin when a GCash receipt is
-//     approved (scripts/modules_entitlements.sql).
-//   * Managed staff inherit their account OWNER's trial/modules (resolved by the
-//     get_my_entitlements() RPC). Independent primary-role accountants/bookkeepers
-//     have their own subscription unless they are managed subusers.
-//   * Gating is a UI-level lock backed by server-held entitlements. It does not
-//     block direct database access; locked data is never deleted or hidden from
-//     exports of Core data.
-//   * On an entitlement RPC failure the last known entitlement cache is used;
-//     without a valid cache, paid module screens fail closed while Free Core stays
-//     available. Apply the migration before launch and test this behavior.
+// HARDENED MODEL:
+//   * No localStorage fallback for paid entitlements — if get_my_entitlements()
+//     is unreachable, paid modules fail closed so DevTools tampering cannot
+//     unlock features offline.
+//   * Business Owner accounts are strictly capped at 1 workspace (Free, Trial,
+//     and Paid) — buying a single module never unlocks unlimited workspaces.
+//   * Accountant / Bookkeeper accounts get tiered client workspace limits from
+//     the server (10 / 30 / Unlimited on Practice plans; 1 on expired Free Core).
 import { useSyncExternalStore } from 'react';
 import { supabase } from './supabase';
-import { ALL_PAID_MODULE_IDS, isModuleId, type ModuleId, type ModuleKey } from './modules';
+import {
+  ALL_PAID_MODULE_IDS,
+  BUSINESS_MAX_WORKSPACES,
+  isAccountantRole,
+  isModuleId,
+  type ModuleId,
+  type ModuleKey,
+} from './modules';
 
 export interface PaidEntitlement {
   expiresAt: string | null;
@@ -38,6 +32,10 @@ export interface EntitlementState {
   trialStartedAt: string | null;
   trialEndsAt: string | null;
   paid: Partial<Record<ModuleId, PaidEntitlement>>;
+  /** Server-enforced workspace limit (`null` = unlimited). */
+  maxWorkspaces: number | null;
+  /** Active bundle id recorded on the owner profile (e.g. 'practice_starter'). */
+  activeBundle: string | null;
   /** serverNow - clientNow at fetch time; keeps expiry checks honest if the device clock is wrong. */
   clockSkewMs: number;
 }
@@ -50,10 +48,11 @@ const EMPTY: EntitlementState = {
   trialStartedAt: null,
   trialEndsAt: null,
   paid: {},
+  maxWorkspaces: 1,
+  activeBundle: null,
   clockSkewMs: 0,
 };
 
-const CACHE_PREFIX = 'capot.entitlements';
 const CACHE_TTL_MS = 60_000;
 
 let state: EntitlementState = EMPTY;
@@ -121,6 +120,36 @@ export function isFreeTierOnly(s: EntitlementState, isAdmin = false): boolean {
 }
 
 /**
+ * Effective client workspace cap (`null` = unlimited).
+ * - Developer/admin: unlimited (`null`)
+ * - Business Owner: strictly 1 workspace (Free, Trial, and Paid)
+ * - Accountant / Bookkeeper: server-sourced cap (10 / 30 / unlimited on Practice tiers; 1 on expired Free Core)
+ */
+export function getWorkspaceLimit(
+  s: EntitlementState,
+  userRole?: string | null,
+  isAdmin = false,
+): number | null {
+  if (isAdmin || s.isServerAdmin) return null;
+  if (!isAccountantRole(userRole)) return BUSINESS_MAX_WORKSPACES;
+  if (s.status !== 'ready') return FREE_TIER_MAX_WORKSPACES;
+  if (!isTrialActive(s) && !hasAnyPaidModule(s)) return FREE_TIER_MAX_WORKSPACES;
+  return s.maxWorkspaces;
+}
+
+/** True if the user is allowed to create another client workspace right now. */
+export function canCreateWorkspace(
+  s: EntitlementState,
+  currentWorkspaceCount: number,
+  userRole?: string | null,
+  isAdmin = false,
+): boolean {
+  const limit = getWorkspaceLimit(s, userRole, isAdmin);
+  if (limit === null) return true;
+  return currentWorkspaceCount < limit;
+}
+
+/**
  * Is `id` usable right now? Core is always true. Paid modules require a confirmed
  * server entitlement or active trial; an unavailable entitlement service fails closed.
  */
@@ -142,7 +171,7 @@ export function moduleAccess(s: EntitlementState, id: ModuleId): ModuleAccess {
 }
 
 // ---------------------------------------------------------------------------
-// Loading
+// Loading (server-only — no localStorage unlock fallback)
 // ---------------------------------------------------------------------------
 function parse(userId: string, raw: any): EntitlementState {
   const serverNow = raw?.server_now ? new Date(raw.server_now).getTime() : Date.now();
@@ -151,11 +180,14 @@ function parse(userId: string, raw: any): EntitlementState {
     if (!isModuleId(row?.module)) continue;
     const expires = row.expires_at ? String(row.expires_at) : null;
     const prev = paid[row.module];
-    // Several sources can grant the same module — keep the latest expiry.
     if (!prev || (expires && prev.expiresAt && new Date(expires) > new Date(prev.expiresAt))) {
       paid[row.module] = { expiresAt: expires, source: String(row.source || 'purchase') };
     }
   }
+  const rawMax = raw?.max_workspaces;
+  const maxWorkspaces =
+    rawMax === null ? null : typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : 1;
+
   return {
     status: 'ready',
     userId,
@@ -164,21 +196,13 @@ function parse(userId: string, raw: any): EntitlementState {
     trialStartedAt: raw?.trial_started_at ? String(raw.trial_started_at) : null,
     trialEndsAt: raw?.trial_ends_at ? String(raw.trial_ends_at) : null,
     paid,
+    maxWorkspaces,
+    activeBundle: raw?.active_bundle ? String(raw.active_bundle) : null,
     clockSkewMs: serverNow - Date.now(),
   };
 }
 
-function readCache(userId: string): EntitlementState | null {
-  try {
-    const raw = localStorage.getItem(`${CACHE_PREFIX}.${userId}`);
-    return raw ? ({ ...JSON.parse(raw), status: 'ready' } as EntitlementState) : null;
-  } catch { return null; }
-}
-function writeCache(userId: string, s: EntitlementState) {
-  try { localStorage.setItem(`${CACHE_PREFIX}.${userId}`, JSON.stringify(s)); } catch { /* ignore */ }
-}
-
-/** Fetch entitlements for the signed-in user. Safe to call often (60s cache). */
+/** Fetch entitlements for the signed-in user. Safe to call often (60s cache in memory only). */
 export function loadEntitlements(userId: string | null | undefined, opts: { force?: boolean } = {}): Promise<void> {
   if (!userId) { resetEntitlements(); return Promise.resolve(); }
   if (state.userId === userId && state.status === 'ready' && !opts.force && Date.now() - lastFetchAt < CACHE_TTL_MS) {
@@ -195,13 +219,12 @@ export function loadEntitlements(userId: string | null | undefined, opts: { forc
       if (error) throw error;
       const next = parse(userId, data);
       lastFetchAt = Date.now();
-      writeCache(userId, next);
       setState(next);
     } catch (err) {
-      console.warn('Entitlements unavailable — using last known state.', err);
-      const cached = readCache(userId);
+      console.warn('Entitlements unavailable — failing closed to Free Core.', err);
       lastFetchAt = Date.now();
-      setState(cached ? { ...cached, userId } : { ...EMPTY, status: 'unavailable', userId });
+      // Security: never trust localStorage fallback for paid entitlements.
+      setState({ ...EMPTY, status: 'unavailable', userId });
     } finally {
       inflight = null;
     }
@@ -216,4 +239,3 @@ export function resetEntitlements() {
   inflight = null;
   if (state !== EMPTY) setState(EMPTY);
 }
-

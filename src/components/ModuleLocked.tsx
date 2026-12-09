@@ -1,7 +1,7 @@
-import { Lock, ArrowRight, CheckCircle2 } from 'lucide-react';
+import { Lock, ArrowRight, CheckCircle2, Briefcase } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, hasTrialEnded } from '../lib/subscription';
-import { getModule, peso, type ModuleId } from '../lib/modules';
+import { getModule, isModuleAvailableForRole, peso, type ModuleId } from '../lib/modules';
 
 /**
  * Shown in place of a page whose module is not part of the user's trial or
@@ -9,13 +9,37 @@ import { getModule, peso, type ModuleId } from '../lib/modules';
  * is blocked, and the user is told exactly how to unlock it.
  */
 export function ModuleLocked({ moduleId }: { moduleId: ModuleId }) {
-  const { isSubuser } = useAuth();
+  const { isSubuser, userRole, isAdmin } = useAuth();
   const ent = useEntitlements();
   const mod = getModule(moduleId);
   const trialEnded = hasTrialEnded(ent);
+  const availableForRole = isModuleAvailableForRole(moduleId, userRole, isAdmin);
 
   const goToBilling = () => { window.location.hash = `#/plan-billing?buy=${moduleId}`; };
   const goHome = () => { window.location.hash = '#/'; };
+
+  if (!availableForRole) {
+    return (
+      <div className="max-w-xl mx-auto mt-10 rounded-3xl border border-indigo-200 dark:border-indigo-900/60 bg-white dark:bg-slate-800/40 p-8 text-center shadow-sm">
+        <div className="w-14 h-14 mx-auto rounded-2xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mb-4">
+          <Briefcase className="w-7 h-7" />
+        </div>
+        <h1 className="text-xl font-bold text-slate-800 dark:text-slate-100">{mod.label}</h1>
+        <p className="text-sm text-slate-500 dark:text-slate-400 mt-2">
+          BIR Tax &amp; Compliance tools are reserved for Accounting Firm and Bookkeeper accounts so CAPOTBOOKS supports your accountant rather than replacing them. Invite your bookkeeper or accountant to manage filings for this workspace.
+        </p>
+        <div className="mt-6 flex justify-center">
+          <button
+            type="button"
+            onClick={goHome}
+            className="px-5 py-2.5 text-sm font-bold rounded-xl border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+          >
+            Back to dashboard
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-xl mx-auto mt-10 rounded-3xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-8 text-center shadow-sm">
@@ -25,7 +49,7 @@ export function ModuleLocked({ moduleId }: { moduleId: ModuleId }) {
       <h1 className="text-xl font-bold text-slate-800 dark:text-slate-100">{mod.label} is locked</h1>
       <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
         {trialEnded
-          ? 'Your free trial has ended. Chart of Accounts, transaction entry, and transaction history remain free.'
+          ? 'Your free trial has ended. Free Core (1 workspace, up to 30 transactions/month, COA & History) remains available.'
           : 'This module is not part of your current plan. Your free Core data remains available.'}
       </p>
 

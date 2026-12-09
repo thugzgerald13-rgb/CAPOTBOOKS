@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, AlertTriangle, Lock, Clock, Sparkles } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Lock, Clock, Sparkles, Briefcase } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import {
   useEntitlements, loadEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded, moduleAccess,
 } from '../lib/subscription';
 import {
-  PAID_MODULES, BUNDLES, CORE_MODULE, ANNUAL_MONTHS_CHARGED, quote, orderFromSelection, peso,
-  recommendedBundleId, isModuleId, getModule, type BillingCycle, type ModuleId, type PaymentOrder,
+  PAID_MODULES, CORE_MODULE, ANNUAL_MONTHS_CHARGED, quote, orderFromSelection, orderFromBundle,
+  peso, recommendedBundleId, isModuleId, getModule, bundlesForRole, isAccountantRole,
+  isModuleAvailableForRole, type BillingCycle, type ModuleId, type PaymentOrder,
 } from '../lib/modules';
 import { PaymentInstructions } from './PaymentInstructions';
 
@@ -19,9 +20,9 @@ const HIDDEN_BILLING_MODULES = new Set<ModuleId>([]);
 
 interface PendingRequest { modules: string[] | null; billing_cycle: string | null; plan: string }
 
-/** Plan & Billing section: trial status, bundles, and a-la-carte module picker. */
+/** Plan & Billing section: trial status, role-scoped bundles, and a-la-carte module picker. */
 export function PlanAndModules() {
-  const { user, userRole, isSubuser } = useAuth();
+  const { user, userRole, isSubuser, isAdmin } = useAuth();
   const ent = useEntitlements();
 
   const [cycle, setCycle] = useState<BillingCycle>('monthly');
@@ -29,6 +30,8 @@ export function PlanAndModules() {
   const [order, setOrder] = useState<PaymentOrder | null>(null);
   const [pending, setPending] = useState<PendingRequest | null>(null);
 
+  const isFirm = isAccountantRole(userRole);
+  const visibleBundles = useMemo(() => bundlesForRole(userRole, isAdmin), [userRole, isAdmin]);
   const recommended = recommendedBundleId(userRole);
   const trialOn = isTrialActive(ent);
   const trialOver = hasTrialEnded(ent);
@@ -55,25 +58,28 @@ export function PlanAndModules() {
   useEffect(() => {
     const q = window.location.hash.split('?')[1];
     const buy = q ? new URLSearchParams(q).get('buy') : null;
-    if (buy && isModuleId(buy) && !HIDDEN_BILLING_MODULES.has(buy)) {
+    if (buy && isModuleId(buy) && !HIDDEN_BILLING_MODULES.has(buy) && isModuleAvailableForRole(buy, userRole, isAdmin)) {
       setSelected([buy]);
       setTimeout(() => document.getElementById('plan-modules')?.scrollIntoView({ behavior: 'smooth' }), 50);
     }
-  }, []);
+  }, [userRole, isAdmin]);
 
-  const q = useMemo(() => quote(selected, cycle), [selected, cycle]);
-  const toggle = (id: ModuleId) => setSelected((cur) => {
-    const next = new Set(cur);
-    if (next.has(id)) next.delete(id); else next.add(id);
+  const q = useMemo(() => quote(selected, cycle, userRole), [selected, cycle, userRole]);
+  const toggle = (id: ModuleId) => {
+    if (!isModuleAvailableForRole(id, userRole, isAdmin)) return;
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (next.has(id)) next.delete(id); else next.add(id);
 
-    // Financial reports and compliance need the underlying Accounting Books module.
-    if ((id === 'reports' || id === 'compliance') && next.has(id)) next.add('accounting_books');
-    if (id === 'accounting_books' && !next.has(id)) {
-      next.delete('reports');
-      next.delete('compliance');
-    }
-    return PAID_MODULES.map((module) => module.id).filter((moduleId) => next.has(moduleId));
-  });
+      // Financial reports and compliance need the underlying Accounting Books module.
+      if ((id === 'reports' || id === 'compliance') && next.has(id)) next.add('accounting_books');
+      if (id === 'accounting_books' && !next.has(id)) {
+        next.delete('reports');
+        next.delete('compliance');
+      }
+      return PAID_MODULES.map((module) => module.id).filter((moduleId) => next.has(moduleId));
+    });
+  };
   const price = (monthly: number) =>
     cycle === 'annual' ? `${peso(monthly * ANNUAL_MONTHS_CHARGED)}/yr` : `${peso(monthly)}/mo`;
 
@@ -93,15 +99,15 @@ export function PlanAndModules() {
           <Sparkles className="w-4 h-4 text-cyan-600 shrink-0 mt-0.5" />
           <div className="text-xs text-cyan-800 dark:text-cyan-200">
             <span className="font-bold">Free trial — {daysLeft} day{daysLeft === 1 ? '' : 's'} left</span> (ends {fmtDate(ent.trialEndsAt)}).
-            Only the modules universally available for each category are unlocked during your trial. Afterwards, Chart of Accounts, transaction entry and transaction history stay free; formal books and paid modules require a subscription.
+            After your trial, Free Core stays free (1 workspace, up to 30 transactions/month, COA &amp; History); subscribe below for unlimited recording and formal books.
           </div>
         </div>
       ) : trialOver ? (
         <div className="p-3 rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 flex items-start gap-2">
           <Clock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
           <div className="text-xs text-amber-800 dark:text-amber-200">
-            <span className="font-bold">Your free trial ended {fmtDate(ent.trialEndsAt)}.</span> Chart of Accounts, transaction entry and transaction history remain free; your data is untouched.
-            Subscribe to a module below to unlock it again.
+            <span className="font-bold">Your free trial ended {fmtDate(ent.trialEndsAt)}.</span> Your existing data is safe and untouched.
+            Free Core allows up to 30 transactions/month on 1 workspace; subscribe below to unlock unlimited recording and paid modules.
           </div>
         </div>
       ) : null}
@@ -118,7 +124,9 @@ export function PlanAndModules() {
         <>
           {/* Billing cycle */}
           <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Bundles</div>
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              {isFirm ? 'Accounting Firm & Bookkeeper Tiers' : 'Business Plans (1 Workspace)'}
+            </div>
             <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-xs font-bold">
               {(['monthly', 'annual'] as BillingCycle[]).map((c) => (
                 <button
@@ -134,31 +142,47 @@ export function PlanAndModules() {
           </div>
 
           {/* Bundles */}
-          <div className="grid md:grid-cols-3 gap-3">
-            {BUNDLES.map((b) => {
-              const alaCarte = quote(b.modules, 'monthly').alaCarteMonthly;
+          <div className={`grid gap-3 ${visibleBundles.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
+            {visibleBundles.map((b) => {
+              const alaCarte = quote(b.modules, 'monthly', userRole).alaCarteMonthly;
+              const savings = Math.max(0, alaCarte - b.monthly);
               const isRec = b.id === recommended;
+              const capLabel =
+                b.maxWorkspaces === null
+                  ? 'Unlimited client workspaces'
+                  : b.maxWorkspaces === 1
+                  ? '1 business workspace'
+                  : `Up to ${b.maxWorkspaces} client workspaces`;
               return (
                 <div
                   key={b.id}
-                  className={`relative rounded-xl border p-4 ${isRec ? 'border-cyan-400 dark:border-cyan-600 bg-cyan-50 dark:bg-cyan-950/20' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'}`}
+                  className={`relative rounded-xl border p-4 flex flex-col justify-between ${isRec ? 'border-cyan-400 dark:border-cyan-600 bg-cyan-50 dark:bg-cyan-950/20' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'}`}
                 >
-                  {isRec && <span className="absolute -top-2 right-3 text-[10px] font-bold bg-cyan-600 text-white px-2 py-0.5 rounded-full">RECOMMENDED</span>}
-                  <div className="text-sm font-black text-slate-800 dark:text-slate-100">{b.label}</div>
-                  <div className="text-[11px] text-slate-400">{b.tagline}</div>
-                  <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1">{price(b.monthly)}</div>
-                  <div className="text-[10px] text-slate-400">Save {peso(alaCarte - b.monthly)}/mo vs. buying separately</div>
-                  <ul className="space-y-1 mt-2">
-                    {b.modules.map((m) => (
-                      <li key={m} className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />{getModule(m).label}
-                      </li>
-                    ))}
-                  </ul>
+                  <div>
+                    {isRec && (
+                      <span className="absolute -top-2 right-3 text-[10px] font-bold bg-cyan-600 text-white px-2 py-0.5 rounded-full">
+                        RECOMMENDED
+                      </span>
+                    )}
+                    <div className="text-sm font-black text-slate-800 dark:text-slate-100">{b.label}</div>
+                    <div className="text-[11px] text-slate-400">{b.tagline}</div>
+                    <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1">{price(b.monthly)}</div>
+                    <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">{capLabel}</div>
+                    {savings > 0 && (
+                      <div className="text-[10px] text-slate-400 mt-0.5">Save {peso(savings)}/mo vs. buying separately</div>
+                    )}
+                    <ul className="space-y-1 mt-2">
+                      {b.modules.map((m) => (
+                        <li key={m} className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />{getModule(m).label}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
                   <button
                     type="button"
                     disabled={pending !== null}
-                    onClick={() => setOrder(orderFromSelection(b.modules, cycle))}
+                    onClick={() => setOrder(orderFromBundle(b, cycle))}
                     className="mt-3 w-full text-xs font-bold py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 hover:bg-white dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 disabled:opacity-50 disabled:cursor-not-allowed"
                   >{pending !== null ? 'Payment Pending' : 'Subscribe'}</button>
                 </div>
@@ -173,6 +197,29 @@ export function PlanAndModules() {
       {/* Module list */}
       <div className="space-y-2">
         {PAID_MODULES.filter((m) => !HIDDEN_BILLING_MODULES.has(m.id)).map((m) => {
+          const allowedForRole = isModuleAvailableForRole(m.id, userRole, isAdmin);
+          if (!allowedForRole) {
+            return (
+              <div
+                key={m.id}
+                className="flex items-start gap-3 p-3 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20"
+              >
+                <Briefcase className="w-4 h-4 text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-800 dark:text-slate-100">{m.label}</span>
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                      Handled by Your Accountant / Bookkeeper
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    BIR Tax &amp; Compliance (eBIRForms, RELIEF, Alphalist 1604-C/2316) is exclusive to Accounting Firm &amp; Bookkeeper accounts so CAPOTBOOKS works alongside your accountant—never replacing them.
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
           const access = moduleAccess(ent, m.id);
           const paid = ent.paid[m.id];
           const checked = selected.includes(m.id);
@@ -223,7 +270,7 @@ export function PlanAndModules() {
           <button
             type="button"
             disabled={selected.length === 0 || pending !== null}
-            onClick={() => setOrder(orderFromSelection(selected, cycle))}
+            onClick={() => setOrder(orderFromSelection(selected, cycle, userRole))}
             className="px-5 py-2 text-xs font-bold rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {pending !== null ? 'Payment Pending' : 'Subscribe'}

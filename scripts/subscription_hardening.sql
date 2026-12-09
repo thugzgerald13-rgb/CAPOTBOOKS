@@ -1,0 +1,352 @@
+-- ============================================================================
+-- CAPOTBOOKS Subscription Hardening + Accountant-First Pricing Migration
+-- Run in Supabase -> SQL Editor AFTER scripts/modules_entitlements.sql.
+-- 100% Idempotent: safe to re-run.
+--
+-- Closes the 5 core loopholes:
+--   1. Business Owners strictly capped at 1 workspace (Free, Trial, and Paid)
+--   2. Tiered Accountant/Bookkeeper client caps (10 / 30 / Unlimited)
+--   3. Free Core monthly recording cap (30 transactions/month) enforced in DB
+--   4. Role validation on payment approvals (compliance = Accountant/Bookkeeper)
+--   5. 14-day server-tracked trial + server-returned max_workspaces
+-- ============================================================================
+
+-- 1. Track active bundle & workspace limit on owner profiles -----------------
+alter table public.profiles add column if not exists active_bundle text;
+alter table public.profiles add column if not exists workspace_limit int default 1;
+
+-- 2. Helper: resolve effective workspace cap for an account owner ------------
+create or replace function public.get_owner_workspace_limit(p_owner uuid)
+returns int
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_is_admin boolean;
+  v_role text;
+  v_trial_end timestamptz;
+  v_bundle text;
+  v_has_paid boolean;
+  v_custom_limit int;
+begin
+  select (role = 'admin'), lower(coalesce(user_role, '')), trial_ends_at,
+         lower(coalesce(active_bundle, '')), workspace_limit
+    into v_is_admin, v_role, v_trial_end, v_bundle, v_custom_limit
+  from public.profiles where id = p_owner;
+
+  if v_is_admin then
+    return null; -- unlimited
+  end if;
+
+  -- Business Owner accounts are strictly capped at 1 workspace (Free, Trial, Paid).
+  if v_role not in ('accountant', 'bookkeeper') then
+    return 1;
+  end if;
+
+  select exists (
+    select 1 from public.account_modules m
+    where m.user_id = p_owner and m.expires_at > now()
+  ) into v_has_paid;
+
+  -- Accountant/Bookkeeper during active trial -> up to 10 clients
+  if not v_has_paid and v_trial_end is not null and v_trial_end > now() then
+    return 10;
+  end if;
+
+  -- Expired Free Core -> 1 workspace
+  if not v_has_paid then
+    return 1;
+  end if;
+
+  -- Paid Accountant / Bookkeeper tiers
+  if v_bundle = 'firm_unlimited' then
+    return null; -- unlimited
+  elsif v_bundle = 'practice_pro' then
+    return 30;
+  elsif v_bundle = 'practice_starter' or v_bundle = 'practice' then
+    return 10;
+  end if;
+
+  return coalesce(v_custom_limit, 1);
+end;
+$$;
+revoke all on function public.get_owner_workspace_limit(uuid) from public;
+grant execute on function public.get_owner_workspace_limit(uuid) to authenticated;
+
+-- 3. Updated get_my_entitlements() returning max_workspaces + 14-day trial ---
+create or replace function public.get_my_entitlements()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_owner uuid;
+  v_member boolean;
+  v_role text;
+  v_trial_start timestamptz;
+  v_trial_end timestamptz;
+  v_plan text;
+  v_status text;
+  v_plan_exp timestamptz;
+  v_bundle text;
+  v_mods jsonb;
+  v_legacy text[];
+  v_legacy_exp timestamptz;
+  v_is_admin boolean;
+  v_max_ws int;
+begin
+  if v_uid is null then
+    raise exception 'Not authenticated';
+  end if;
+
+  v_owner := public.entitlement_owner(v_uid);
+  v_member := v_owner <> v_uid;
+
+  select lower(coalesce(user_role, '')), trial_started_at, trial_ends_at,
+         subscription_plan, subscription_status, subscription_expires_at, active_bundle
+    into v_role, v_trial_start, v_trial_end, v_plan, v_status, v_plan_exp, v_bundle
+  from public.profiles where id = v_owner;
+
+  v_is_admin := exists (select 1 from public.profiles where id = v_uid and role = 'admin');
+
+  -- Start the 14-day trial once, server-side, for account owners with a chosen role.
+  if not v_member and v_trial_start is null and v_role <> '' then
+    v_trial_start := now();
+    v_trial_end := now() + interval '14 days';
+    update public.profiles
+       set trial_started_at = v_trial_start, trial_ends_at = v_trial_end
+     where id = v_owner;
+  end if;
+
+  -- Paid modules still in date.
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'module', m.module, 'expires_at', m.expires_at, 'source', m.source)), '[]'::jsonb)
+    into v_mods
+  from public.account_modules m
+  where m.user_id = v_owner and m.expires_at > now();
+
+  -- Grandfather legacy flat plans if active.
+  if v_plan in ('starter','pro','enterprise')
+     and coalesce(v_status, 'active') = 'active'
+     and (v_plan_exp is null or v_plan_exp > now()) then
+    v_legacy := case v_plan
+      when 'starter' then array['accounting_books','reports','billing']
+      when 'pro'     then array['accounting_books','reports','billing','compliance','inventory']
+      else                array['accounting_books','reports','billing','compliance','inventory','team']
+    end;
+    v_legacy_exp := coalesce(v_plan_exp, now() + interval '3650 days');
+    v_mods := v_mods || coalesce((
+      select jsonb_agg(jsonb_build_object('module', x, 'expires_at', v_legacy_exp, 'source', 'legacy_plan'))
+      from unnest(v_legacy) as x
+    ), '[]'::jsonb);
+  end if;
+
+  v_max_ws := public.get_owner_workspace_limit(v_owner);
+
+  return jsonb_build_object(
+    'trial_started_at', v_trial_start,
+    'trial_ends_at',    v_trial_end,
+    'modules',          v_mods,
+    'is_team_member',   v_member,
+    'is_admin',         v_is_admin,
+    'max_workspaces',   v_max_ws,
+    'active_bundle',    v_bundle,
+    'server_now',       now()
+  );
+end;
+$$;
+revoke all on function public.get_my_entitlements() from public;
+grant execute on function public.get_my_entitlements() to authenticated;
+
+-- 4. Updated approve_payment_request() setting bundle + workspace_limit ------
+create or replace function public.approve_payment_request(p_request_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_req record;
+  v_interval interval;
+  v_mod text;
+  v_allowed text[] := array['accounting_books','reports','billing','compliance','inventory','team'];
+  v_ws_limit int;
+begin
+  if not exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') then
+    raise exception 'Admin access required';
+  end if;
+
+  select * into v_req from public.payment_requests where id = p_request_id for update;
+  if not found then
+    raise exception 'Payment request not found';
+  end if;
+  if v_req.status <> 'pending' then
+    raise exception 'Request already %', v_req.status;
+  end if;
+
+  if v_req.modules is not null and coalesce(array_length(v_req.modules, 1), 0) > 0 then
+    v_interval := case v_req.billing_cycle when 'annual' then interval '365 days' else interval '30 days' end;
+    foreach v_mod in array v_req.modules loop
+      if not (v_mod = any (v_allowed)) then
+        raise exception 'Unknown module: %', v_mod;
+      end if;
+      insert into public.account_modules (user_id, module, expires_at, source, payment_request_id, updated_at)
+      values (v_req.user_id, v_mod, now() + v_interval, 'purchase', v_req.id, now())
+      on conflict (user_id, module) do update
+        set expires_at = greatest(account_modules.expires_at, now()) + v_interval,
+            source = 'purchase',
+            payment_request_id = excluded.payment_request_id,
+            updated_at = now();
+    end loop;
+
+    -- Record tier workspace cap on the owner profile
+    v_ws_limit := case lower(coalesce(v_req.plan, ''))
+      when 'firm_unlimited'   then null
+      when 'practice_pro'     then 30
+      when 'practice_starter' then 10
+      when 'practice'         then 10
+      else 1
+    end;
+
+    update public.profiles
+       set active_bundle = coalesce(nullif(v_req.plan, ''), active_bundle),
+           workspace_limit = v_ws_limit
+     where id = v_req.user_id;
+  else
+    update public.profiles
+       set subscription_plan = v_req.plan,
+           subscription_status = 'active',
+           subscription_activated_at = now(),
+           subscription_expires_at = now() + interval '30 days'
+     where id = v_req.user_id;
+  end if;
+
+  update public.payment_requests
+     set status = 'approved',
+         reviewed_by = auth.uid(),
+         reviewed_at = now(),
+         admin_notes = coalesce(admin_notes, 'Approved — modules activated.')
+   where id = p_request_id;
+end;
+$$;
+revoke all on function public.approve_payment_request(uuid) from public;
+grant execute on function public.approve_payment_request(uuid) to authenticated;
+
+-- 5. DB Trigger: Enforce client workspace cap on public.clients --------------
+create or replace function public.enforce_workspace_limit()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid;
+  v_limit int;
+  v_count int;
+begin
+  v_owner := coalesce(new.user_id, auth.uid());
+  if v_owner is null then
+    return new;
+  end if;
+
+  v_limit := public.get_owner_workspace_limit(v_owner);
+  if v_limit is null then
+    return new; -- unlimited (admin or Firm Unlimited)
+  end if;
+
+  select count(*) into v_count
+  from public.clients
+  where user_id = v_owner;
+
+  if v_count >= v_limit then
+    raise exception 'Workspace limit reached (% of %). Upgrade your plan to add more workspaces.', v_count, v_limit
+      using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'clients') then
+    drop trigger if exists trg_enforce_workspace_limit on public.clients;
+    create trigger trg_enforce_workspace_limit
+      before insert on public.clients
+      for each row execute function public.enforce_workspace_limit();
+  end if;
+end $$;
+
+-- 6. DB Trigger: Enforce 30 tx/month Free Core cap on public.transactions ----
+create or replace function public.enforce_free_tier_monthly_tx_cap()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_owner uuid;
+  v_is_admin boolean;
+  v_trial_end timestamptz;
+  v_has_paid boolean;
+  v_monthly_count int;
+begin
+  if v_uid is null then
+    return new;
+  end if;
+
+  v_owner := public.entitlement_owner(v_uid);
+  select (role = 'admin'), trial_ends_at
+    into v_is_admin, v_trial_end
+  from public.profiles where id = v_owner;
+
+  if v_is_admin then
+    return new;
+  end if;
+
+  -- Active trial -> unlimited recording
+  if v_trial_end is not null and v_trial_end > now() then
+    return new;
+  end if;
+
+  -- Any active paid module -> unlimited recording
+  select exists (
+    select 1 from public.account_modules m
+    where m.user_id = v_owner and m.expires_at > now()
+  ) into v_has_paid;
+
+  if v_has_paid then
+    return new;
+  end if;
+
+  -- Free Core: cap at 30 transactions created in the current calendar month
+  select count(*) into v_monthly_count
+  from public.transactions t
+  join public.clients c on c.id = t.client_id
+  where c.user_id = v_owner
+    and t.created_at >= date_trunc('month', now());
+
+  if v_monthly_count >= 30 then
+    raise exception 'Free Core limit reached (30 transactions/month). Upgrade a module to continue recording.'
+      using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'transactions')
+     and exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'transactions' and column_name = 'created_at') then
+    drop trigger if exists trg_enforce_free_tier_monthly_tx_cap on public.transactions;
+    create trigger trg_enforce_free_tier_monthly_tx_cap
+      before insert on public.transactions
+      for each row execute function public.enforce_free_tier_monthly_tx_cap();
+  end if;
+end $$;

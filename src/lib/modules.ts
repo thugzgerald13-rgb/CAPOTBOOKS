@@ -1,19 +1,19 @@
-// modules.ts — ERP-style module catalog, bundles and pricing (pure, no I/O).
+// modules.ts — ERP-style module catalog, Accountant-First bundles, and pricing (pure, no I/O).
 //
-// Replaces functionRegistry.ts (user-picked "functions") and the old flat
-// Starter/Pro/Enterprise tiers. What a user can open is now decided by what
-// they have PAID FOR (or their trial), not by a self-service checklist.
-//
-//   core        -> free COA, transaction entry and transaction history
-//   paid modules-> accounting books, reports, billing, compliance, inventory, team
-//
-// Prices below are starting hypotheses for the manual-GCash flow (fixed
-// amounts so each receipt is easy to verify). Tune them here ONLY — the UI and
-// the admin approval screen both read from this file.
+// MODEL (Accountant-First, Zero Channel Conflict):
+//   - Business Owner accounts: strictly 1 business workspace (Free, Trial, or Paid).
+//     Operational modules only (Books, Reports, Billing, Inventory, Team & Payroll).
+//     BIR Tax & Compliance stays exclusive to Accountant / Bookkeeper accounts.
+//   - Accountant / Bookkeeper accounts: multi-client Practice tiers (10 / 30 / Unlimited
+//     client workspaces) with all 6 modules including BIR Tax & Compliance.
+//   - Free Core: 1 workspace, up to 30 transactions/month, COA & view-only History.
 
 export type ModuleId = 'accounting_books' | 'reports' | 'billing' | 'compliance' | 'inventory' | 'team';
 export type ModuleKey = 'core' | ModuleId;
 export type BillingCycle = 'monthly' | 'annual';
+
+export const FREE_TIER_MONTHLY_TX_LIMIT = 30;
+export const BUSINESS_MAX_WORKSPACES = 1;
 
 export interface ModuleDef {
   id: ModuleId;
@@ -21,6 +21,7 @@ export interface ModuleDef {
   tagline: string;
   includes: string[];
   monthly: number; // PHP, a la carte
+  accountantOnly?: boolean;
 }
 
 export const PAID_MODULES: ModuleDef[] = [
@@ -28,7 +29,13 @@ export const PAID_MODULES: ModuleDef[] = [
     id: 'accounting_books',
     label: 'Accounting Books & Ledgers',
     tagline: 'Formal books, journals and ledger balances',
-    includes: ['General Journal', 'General Ledger', 'Subsidiary General Ledger', 'A/R & A/P Aging Reports', 'Trial Balance', 'Journal Vouchers', 'Sales, purchase and cash journals', 'Bank Reconciliation (CSV/OFX)', 'Accounting-book exports'],
+    includes: [
+      'General Journal & Special Journals (Sales, Purchase, Cash)',
+      'General Ledger & Subsidiary General Ledger',
+      'A/R & A/P Aging Reports & Trial Balance',
+      'Bank Reconciliation (CSV/OFX) & Journal Vouchers',
+      'Receipt attachments & Excel/CSV book exports',
+    ],
     monthly: 349,
   },
   {
@@ -42,15 +49,21 @@ export const PAID_MODULES: ModuleDef[] = [
     id: 'billing',
     label: 'Billing & Invoices',
     tagline: 'Invoice customers and track receivables',
-    includes: ['Customer invoices', 'Branded invoice PDFs'],
+    includes: ['Customer invoices', 'Branded invoice PDFs', 'Receivables tracking'],
     monthly: 249,
   },
   {
     id: 'compliance',
-    label: 'Tax & Compliance',
-    tagline: 'BIR forms and filing deadlines',
-    includes: ['BIR forms (1601, 2550, 1701…)', 'Compliance tracker'],
+    label: 'Tax & Compliance (Accountant Exclusive)',
+    tagline: 'BIR forms, RELIEF, Alphalist 1604-C/2316 and filing compliance',
+    includes: [
+      'eBIRForms (1601, 2550, 1701, 1702…)',
+      'RELIEF (SLSP) & Alphalist (1604-C/E/F + Form 2316)',
+      'EIS Center & Compliance Tracker',
+      'Multi-client firm compliance workflows',
+    ],
     monthly: 499,
+    accountantOnly: true,
   },
   {
     id: 'inventory',
@@ -61,9 +74,13 @@ export const PAID_MODULES: ModuleDef[] = [
   },
   {
     id: 'team',
-    label: 'Team & Controls',
-    tagline: 'Work with staff, partners and accountants',
-    includes: ['Team members & invites', 'Role permissions', 'Per-client access', 'Payroll & statutory remittances'],
+    label: 'Team & Payroll',
+    tagline: 'Payroll, statutory remittances, and staff access controls',
+    includes: [
+      'Payroll & statutory remittances (SSS, PhilHealth, Pag-IBIG, WHT)',
+      'Team members & invites',
+      'Role-based permissions & audit controls',
+    ],
     monthly: 499,
   },
 ];
@@ -72,14 +89,26 @@ export const ALL_PAID_MODULE_IDS: ModuleId[] = PAID_MODULES.map((m) => m.id);
 
 export const CORE_MODULE = {
   label: 'Free Core',
-  tagline: 'Always free — 1 workspace with unlimited Income, Purchases & History',
+  tagline: `Always free — 1 workspace, up to ${FREE_TIER_MONTHLY_TX_LIMIT} transactions/month & COA`,
   includes: [
-    '1 business workspace (upgrade for multi-client workspaces)',
-    'Income & Purchases data entry (upgrade for receipt/file attachments)',
-    'Transaction History (view & search — upgrade for Excel/CSV exports)',
+    '1 business workspace',
+    `Up to ${FREE_TIER_MONTHLY_TX_LIMIT} Income & Purchases entries per month (upgrade for unlimited)`,
+    'Transaction History view & search (upgrade for receipt attachments & Excel/CSV exports)',
     'Chart of Accounts (create and manage accounts)',
   ],
 };
+
+export function isAccountantRole(userRole: string | null | undefined): boolean {
+  const r = String(userRole || '').toLowerCase();
+  return r === 'accountant' || r === 'bookkeeper';
+}
+
+export function isModuleAvailableForRole(id: ModuleId, userRole: string | null | undefined, isAdmin = false): boolean {
+  if (isAdmin) return true;
+  const mod = getModule(id);
+  if (mod.accountantOnly && !isAccountantRole(userRole)) return false;
+  return true;
+}
 
 export function getModule(id: ModuleId): ModuleDef {
   return PAID_MODULES.find((m) => m.id === id)!;
@@ -89,8 +118,8 @@ export function isModuleId(value: unknown): value is ModuleId {
 }
 
 // ---------------------------------------------------------------------------
-// Bundles (~15-22% below a la carte). `audience` only affects which one is
-// highlighted as "Recommended" for the user's chosen role.
+// Bundles — Separated cleanly by role (Business = 1 workspace; Practice = tiered
+// client capacity with all 6 modules including Accountant-exclusive Compliance).
 // ---------------------------------------------------------------------------
 export interface BundleDef {
   id: string;
@@ -99,48 +128,78 @@ export interface BundleDef {
   modules: ModuleId[];
   monthly: number;
   audience: 'owner' | 'accountant';
+  /** Maximum client workspaces included. `null` means unlimited. */
+  maxWorkspaces: number | null;
 }
 
 export const BUNDLES: BundleDef[] = [
+  // ---- Business Owner Tiers (Strictly 1 business workspace; operational modules only) ----
   {
     id: 'essentials',
     label: 'Business Essentials',
-    tagline: 'Books, financial reports and invoicing',
+    tagline: 'Books, financial reports and invoicing for 1 business',
     modules: ['accounting_books', 'reports', 'billing'],
     monthly: 699,
     audience: 'owner',
+    maxWorkspaces: 1,
   },
   {
     id: 'retail',
     label: 'Retail & Trading',
-    tagline: 'Essentials plus stock tracking',
+    tagline: 'Essentials plus inventory & COGS tracking for 1 business',
     modules: ['accounting_books', 'reports', 'billing', 'inventory'],
     monthly: 949,
     audience: 'owner',
+    maxWorkspaces: 1,
+  },
+
+  // ---- Accounting Firm & Bookkeeper Tiers (All 6 modules + multi-client capacity) ----
+  {
+    id: 'practice_starter',
+    label: 'Practice Starter',
+    tagline: 'All 6 modules + BIR compliance · Up to 10 client workspaces',
+    modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'],
+    monthly: 1999,
+    audience: 'accountant',
+    maxWorkspaces: 10,
   },
   {
-    id: 'practice',
-    label: 'Accountant Practice',
-    tagline: 'Every available module, built for multi-client work',
+    id: 'practice_pro',
+    label: 'Practice Pro',
+    tagline: 'All 6 modules + BIR compliance · Up to 30 client workspaces',
     modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'],
-    monthly: 1349,
+    monthly: 3499,
     audience: 'accountant',
+    maxWorkspaces: 30,
+  },
+  {
+    id: 'firm_unlimited',
+    label: 'Firm Unlimited',
+    tagline: 'All 6 modules + BIR compliance · Unlimited client workspaces',
+    modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'],
+    monthly: 5499,
+    audience: 'accountant',
+    maxWorkspaces: null,
   },
 ];
 
+export function bundlesForRole(userRole: string | null | undefined, isAdmin = false): BundleDef[] {
+  if (isAdmin) return BUNDLES;
+  const targetAudience = isAccountantRole(userRole) ? 'accountant' : 'owner';
+  return BUNDLES.filter((b) => b.audience === targetAudience);
+}
+
 export function recommendedBundleId(userRole: string | null | undefined): string {
-  const r = String(userRole || '').toLowerCase();
-  return r === 'accountant' || r === 'bookkeeper' ? 'practice' : 'essentials';
+  return isAccountantRole(userRole) ? 'practice_pro' : 'essentials';
 }
 
 // ---------------------------------------------------------------------------
 // Trial + billing cycle
 // ---------------------------------------------------------------------------
-// MUST match the CASE in scripts/modules_entitlements.sql (get_my_entitlements).
-export const TRIAL_DAYS = { owner: 7, accountant: 7 } as const;
+// MUST match the interval in scripts/subscription_hardening.sql (get_my_entitlements).
+export const TRIAL_DAYS = { owner: 14, accountant: 14 } as const;
 export function trialDaysForRole(userRole: string | null | undefined): number {
-  const r = String(userRole || '').toLowerCase();
-  return r === 'accountant' || r === 'bookkeeper' ? TRIAL_DAYS.accountant : TRIAL_DAYS.owner;
+  return isAccountantRole(userRole) ? TRIAL_DAYS.accountant : TRIAL_DAYS.owner;
 }
 
 /** Annual billing pays for 10 months and covers 12 (2 months free). */
@@ -150,7 +209,7 @@ export function cycleDays(cycle: BillingCycle): number {
 }
 
 // ---------------------------------------------------------------------------
-// Quote: cheapest way to buy a selection (a la carte vs. any bundle that fits).
+// Quote: cheapest way to buy a selection (a la carte vs. role-eligible bundle).
 // ---------------------------------------------------------------------------
 export interface Quote {
   modules: ModuleId[];
@@ -162,17 +221,24 @@ export interface Quote {
   bundleId: string | null; // bundle applied, if any
 }
 
-export function quote(selection: ModuleId[], cycle: BillingCycle = 'monthly'): Quote {
+export function quote(
+  selection: ModuleId[],
+  cycle: BillingCycle = 'monthly',
+  userRole?: string | null,
+): Quote {
   // Reports and tax/compliance workflows depend on the underlying accounting books.
-  // Include that foundation in quotes even if a caller passes only a dependent module.
   const selected = new Set<ModuleId>(selection);
   if (selected.has('reports') || selected.has('compliance')) selected.add('accounting_books');
-  const modules = ALL_PAID_MODULE_IDS.filter((id) => selected.has(id)); // stable order
+  const modules = ALL_PAID_MODULE_IDS.filter((id) => selected.has(id));
   const sum = (ids: ModuleId[]) => ids.reduce((acc, id) => acc + getModule(id).monthly, 0);
   const alaCarteMonthly = sum(modules);
 
+  // Only match bundles for the caller's audience so Business Owners never collide
+  // into Accountant Practice tiers.
+  const eligibleBundles = userRole ? bundlesForRole(userRole) : BUNDLES.filter((b) => b.audience === 'owner');
+
   let best = { monthly: alaCarteMonthly, bundleId: null as string | null };
-  for (const b of BUNDLES) {
+  for (const b of eligibleBundles) {
     if (!b.modules.every((m) => modules.includes(m))) continue;
     const rest = modules.filter((m) => !b.modules.includes(m));
     const monthly = b.monthly + sum(rest);
@@ -186,7 +252,7 @@ export function quote(selection: ModuleId[], cycle: BillingCycle = 'monthly'): Q
     monthlyEquivalent: best.monthly,
     total,
     alaCarteMonthly,
-    savingsMonthly: alaCarteMonthly - best.monthly,
+    savingsMonthly: Math.max(0, alaCarteMonthly - best.monthly),
     bundleId: best.bundleId,
   };
 }
@@ -200,8 +266,24 @@ export interface PaymentOrder {
   bundleId: string | null;
 }
 
-export function orderFromSelection(selection: ModuleId[], cycle: BillingCycle): PaymentOrder {
-  const q = quote(selection, cycle);
+/** Build an exact PaymentOrder directly from a chosen bundle (preserves client-tier pricing). */
+export function orderFromBundle(bundle: BundleDef, cycle: BillingCycle): PaymentOrder {
+  const total = cycle === 'annual' ? bundle.monthly * ANNUAL_MONTHS_CHARGED : bundle.monthly;
+  return {
+    label: bundle.label,
+    modules: [...bundle.modules],
+    cycle,
+    amount: total,
+    bundleId: bundle.id,
+  };
+}
+
+export function orderFromSelection(
+  selection: ModuleId[],
+  cycle: BillingCycle,
+  userRole?: string | null,
+): PaymentOrder {
+  const q = quote(selection, cycle, userRole);
   const bundle = q.bundleId ? BUNDLES.find((b) => b.id === q.bundleId) : null;
   const exactBundle = bundle && bundle.modules.length === q.modules.length;
   const label = exactBundle
