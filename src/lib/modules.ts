@@ -329,7 +329,7 @@ const ROUTE_MODULES: [RegExp, ModuleId][] = [
   [/^\/afs-(financial-position|income-statements|equity-retained-earnings|ppe)$/, 'reports'],
   [/^\/billing$/, 'billing'],
   [/^\/(bir-forms|compliance-tracker|relief|alphalist|eis-center|taxnotes)$/, 'compliance'],
-  [/^\/inventory$/, 'inventory'],
+  [/^\/(inventory|bir-inventory-compliance)$/, 'inventory'],
   [/^\/(team|payroll(\/.*)?)$/, 'team'],
 ];
 

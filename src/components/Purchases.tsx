@@ -708,7 +708,12 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
         highlightTransactionMonth();
       } catch (err) {
         console.error('Multiple purchase save failed:', err);
-        toast.error('Unable to save entries. Please try again.');
+        const msg = err instanceof Error ? err.message : '';
+        if (/Free Core|workspace|plan|Upgrade/i.test(msg)) {
+          toast.error(msg);
+        } else {
+          toast.error('Unable to save entries. Please try again.');
+        }
       } finally {
         setSaving(false);
       }
@@ -867,7 +872,12 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       highlightTransactionMonth();
     } catch (err) {
       console.error('Purchase save failed:', err);
-      toast.error('Unable to save purchase entry. Please check your connection and try again.');
+      const msg = err instanceof Error ? err.message : '';
+      if (/Free Core|workspace|plan|Upgrade/i.test(msg)) {
+        toast.error(msg);
+      } else {
+        toast.error('Unable to save purchase entry. Please check your connection and try again.');
+      }
     } finally {
       setSaving(false);
     }

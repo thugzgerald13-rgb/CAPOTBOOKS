@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { supabase } from '../lib/supabase';
+import { assertPaidExportAllowed } from '../lib/subscription';
 
 type NotifPrefs = { complianceReminders: boolean; weeklyDigest: boolean; productUpdates: boolean };
 const DEFAULT_PREFS: NotifPrefs = { complianceReminders: true, weeklyDigest: true, productUpdates: false };
@@ -48,6 +49,7 @@ export function AccountSettings() {
     showToast(next ? 'Two-factor authentication enabled (stub)' : 'Two-factor authentication disabled');
   };
   const handleExportData = () => {
+    if (!assertPaidExportAllowed('Workspace JSON data backups', { isAdmin })) return;
     const payload = { exportedAt: new Date().toISOString(), client: currentClient || null };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);

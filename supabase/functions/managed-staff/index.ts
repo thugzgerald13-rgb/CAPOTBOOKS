@@ -66,17 +66,46 @@ serve(async (req) => {
 
     const { data: profile, error: profileError } = await admin
       .from('profiles')
-      .select('user_role, display_name')
+      .select('role, user_role, display_name, blocked, trial_ends_at, subscription_plan, subscription_status, subscription_expires_at')
       .eq('id', caller.id)
       .maybeSingle();
     if (profileError) throw profileError;
+    if (profile?.blocked) {
+      throw new Error('Your account access is currently blocked');
+    }
 
+    const isServerAdmin = profile?.role === 'admin';
     if (
+      !isServerAdmin &&
       !['owner', 'accountant', 'bookkeeper'].includes(
         String(profile?.user_role ?? '').toLowerCase()
       )
     ) {
       throw new Error('Only a Business Owner, Accountant, or Bookkeeper can manage staff');
+    }
+
+    // Security (H-06): Creating or resetting managed staff credentials requires an
+    // active `team` module entitlement or active trial (`remove` stays allowed so
+    // an expired owner can always revoke staff credentials).
+    if (action !== 'remove' && !isServerAdmin) {
+      const nowIso = new Date().toISOString();
+      const { data: teamMod } = await admin
+        .from('account_modules')
+        .select('module, expires_at')
+        .eq('user_id', caller.id)
+        .eq('module', 'team')
+        .gt('expires_at', nowIso)
+        .maybeSingle();
+      const trialActive =
+        Boolean(profile?.trial_ends_at) &&
+        new Date(profile.trial_ends_at).getTime() > Date.now();
+      const legacyEnterprise =
+        String(profile?.subscription_plan || '') === 'enterprise' &&
+        String(profile?.subscription_status || 'active') === 'active' &&
+        (!profile?.subscription_expires_at || new Date(profile.subscription_expires_at).getTime() > Date.now());
+      if (!teamMod && !trialActive && !legacyEnterprise) {
+        throw new Error('Managing staff logins requires an active Team & Payroll subscription.');
+      }
     }
 
     // ---- create / reactivate a managed staff login ----------------------

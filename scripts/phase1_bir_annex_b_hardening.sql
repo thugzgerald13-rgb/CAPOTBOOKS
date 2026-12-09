@@ -25,6 +25,38 @@
 -- ---------------------------------------------------------------------------
 -- 1. Tenant Workspace Access Helper (Owner + Active Team Member)
 -- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.can_perform_client_action(
+  p_client_id TEXT,
+  p_permission TEXT
+)
+RETURNS BOOLEAN
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR p_client_id IS NULL OR trim(p_client_id) = '' THEN
+    RETURN FALSE;
+  END IF;
+
+  IF to_regprocedure('public.can_access_client_operation(text,text)') IS NOT NULL THEN
+    RETURN public.can_access_client_operation(p_client_id, p_permission);
+  END IF;
+
+  -- Fail-closed fallback before client_specific_permissions.sql is installed: owner only
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.clients c
+    WHERE c.id = p_client_id
+      AND c.user_id = auth.uid()
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.can_perform_client_action(TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.can_perform_client_action(TEXT, TEXT) TO authenticated;
+
 CREATE OR REPLACE FUNCTION public.can_access_client_workspace(p_client_id TEXT)
 RETURNS BOOLEAN
 LANGUAGE plpgsql
@@ -32,39 +64,8 @@ STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
-DECLARE
-  v_owner_id UUID;
 BEGIN
-  IF auth.uid() IS NULL OR p_client_id IS NULL OR trim(p_client_id) = '' THEN
-    RETURN FALSE;
-  END IF;
-
-  SELECT c.user_id INTO v_owner_id
-  FROM public.clients c
-  WHERE c.id = p_client_id;
-
-  IF v_owner_id IS NULL THEN
-    RETURN FALSE;
-  END IF;
-
-  IF v_owner_id = auth.uid() THEN
-    RETURN TRUE;
-  END IF;
-
-  -- Support active team members linked to the client's owner account
-  IF to_regclass('public.account_team_links') IS NOT NULL THEN
-    IF EXISTS (
-      SELECT 1
-      FROM public.account_team_links l
-      WHERE l.owner_user_id = v_owner_id
-        AND l.member_user_id = auth.uid()
-        AND l.status = 'active'
-    ) THEN
-      RETURN TRUE;
-    END IF;
-  END IF;
-
-  RETURN FALSE;
+  RETURN public.can_perform_client_action(p_client_id, 'read');
 END;
 $$;
 
@@ -113,7 +114,7 @@ CREATE POLICY "audit_logs_select_tenant"
   FOR SELECT
   TO authenticated
   USING (
-    (client_id IS NOT NULL AND public.can_access_client_workspace(client_id))
+    (client_id IS NOT NULL AND public.can_perform_client_action(client_id, 'read'))
     OR (client_id IS NULL AND user_id = auth.uid())
   );
 
@@ -123,29 +124,44 @@ CREATE POLICY "audit_logs_insert_tenant"
   TO authenticated
   WITH CHECK (
     auth.uid() IS NOT NULL
-    AND (client_id IS NULL OR public.can_access_client_workspace(client_id))
+    AND (client_id IS NULL OR public.can_perform_client_action(client_id, 'read'))
   );
 
 -- ---------------------------------------------------------------------------
--- 3. Harden `accounting_period_locks` RLS (Strict Tenant Isolation)
+-- 3. Harden `accounting_period_locks` RLS (Strict Tenant & Capability Isolation)
 -- ---------------------------------------------------------------------------
 DROP POLICY IF EXISTS "period_locks_select_authenticated" ON public.accounting_period_locks;
 DROP POLICY IF EXISTS "period_locks_upsert_authenticated" ON public.accounting_period_locks;
 DROP POLICY IF EXISTS "period_locks_select_tenant" ON public.accounting_period_locks;
 DROP POLICY IF EXISTS "period_locks_write_tenant" ON public.accounting_period_locks;
+DROP POLICY IF EXISTS "period_locks_insert_tenant" ON public.accounting_period_locks;
+DROP POLICY IF EXISTS "period_locks_update_tenant" ON public.accounting_period_locks;
+DROP POLICY IF EXISTS "period_locks_delete_tenant" ON public.accounting_period_locks;
 
 CREATE POLICY "period_locks_select_tenant"
   ON public.accounting_period_locks
   FOR SELECT
   TO authenticated
-  USING (public.can_access_client_workspace(client_id));
+  USING (public.can_perform_client_action(client_id, 'read'));
 
-CREATE POLICY "period_locks_write_tenant"
+CREATE POLICY "period_locks_insert_tenant"
   ON public.accounting_period_locks
-  FOR ALL
+  FOR INSERT
   TO authenticated
-  USING (public.can_access_client_workspace(client_id))
-  WITH CHECK (public.can_access_client_workspace(client_id));
+  WITH CHECK (public.can_perform_client_action(client_id, 'lock_period'));
+
+CREATE POLICY "period_locks_update_tenant"
+  ON public.accounting_period_locks
+  FOR UPDATE
+  TO authenticated
+  USING (public.can_perform_client_action(client_id, 'lock_period'))
+  WITH CHECK (public.can_perform_client_action(client_id, 'lock_period'));
+
+CREATE POLICY "period_locks_delete_tenant"
+  ON public.accounting_period_locks
+  FOR DELETE
+  TO authenticated
+  USING (public.can_perform_client_action(client_id, 'lock_period'));
 
 -- ---------------------------------------------------------------------------
 -- 4. Harden `post_balanced_gl_batch` SECURITY DEFINER Authorization
@@ -175,8 +191,8 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  IF NOT public.can_access_client_workspace(p_client_id) THEN
-    RAISE EXCEPTION 'Access denied for client workspace %', p_client_id
+  IF NOT public.can_perform_client_action(p_client_id, 'edit_transactions') THEN
+    RAISE EXCEPTION 'Access denied: edit_transactions permission required for client workspace %', p_client_id
       USING ERRCODE = '42501';
   END IF;
 
@@ -331,8 +347,8 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  IF NOT public.can_access_client_workspace(p_client_id) THEN
-    RAISE EXCEPTION 'Access denied for client workspace %', p_client_id
+  IF NOT public.can_perform_client_action(p_client_id, 'delete_transactions') THEN
+    RAISE EXCEPTION 'Access denied: delete_transactions permission required for client workspace %', p_client_id
       USING ERRCODE = '42501';
   END IF;
 
@@ -439,7 +455,7 @@ CREATE POLICY "document_sequences_select_tenant"
   ON public.document_sequences
   FOR SELECT
   TO authenticated
-  USING (public.can_access_client_workspace(client_id));
+  USING (public.can_perform_client_action(client_id, 'read'));
 
 CREATE OR REPLACE FUNCTION public.next_document_serial(
   p_client_id TEXT,
@@ -464,8 +480,8 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  IF NOT public.can_access_client_workspace(p_client_id) THEN
-    RAISE EXCEPTION 'Access denied for client workspace %', p_client_id
+  IF NOT public.can_perform_client_action(p_client_id, 'edit_transactions') THEN
+    RAISE EXCEPTION 'Access denied: edit_transactions permission required for client workspace %', p_client_id
       USING ERRCODE = '42501';
   END IF;
 

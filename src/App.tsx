@@ -11,9 +11,9 @@ import { RoleSelection } from './components/RoleSelection';
 import { HashRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { ToastContainer } from './components/ui/Toast';
 import { routeRequiresPermission, routeIsAdminOnly, routeIsFeatureLocked } from './lib/pagePermissions';
-import { moduleForRoute, routeRequiresAnnual } from './lib/modules';
+import { moduleForRoute, routeRequiresAnnual, isModuleAvailableForRole } from './lib/modules';
 import { setUiVariantAccountRole } from './lib/uiVariants';
-import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, hasAnnualEntitlement, isResolving } from './lib/subscription';
+import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, hasAnnualEntitlement, isResolving, setClientAdminOverride } from './lib/subscription';
 import { ModuleLocked } from './components/ModuleLocked';
 import { logAudit } from './lib/accessControl';
 import { AIAssistant } from './components/AIAssistant';
@@ -78,10 +78,14 @@ const BirInventoryCompliance = lazy(() => import('./components/BirInventoryCompl
  */
 function RequirePermission({ children }: { children: React.ReactNode }) {
   useFeatureVisibility();
-  const { hasPermission, isAdmin, user } = useAuth();
+  const { hasPermission, isAdmin, user, userRole, isSubuser } = useAuth();
   const ent = useEntitlements();
   const location = useLocation();
   const path = location.pathname;
+
+  useEffect(() => {
+    setClientAdminOverride(isAdmin);
+  }, [isAdmin]);
 
   const adminOnly = routeIsAdminOnly(path);
   const required = routeRequiresPermission(path);
@@ -100,9 +104,12 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
   // developer account (isAdmin) bypasses this lock entirely.
   const featureLocked = !isAdmin && routeIsFeatureLocked(path);
   // Module gate: Core routes are never locked. Paid-module routes need an
-  // active trial or paid entitlement (the developer account is exempt).
+  // active trial or paid entitlement (the developer account is exempt), AND
+  // role-exclusive modules (e.g. `compliance` reserved for Accountant/Bookkeeper)
+  // remain locked for Business Owners even during a Free Trial (`H-05`).
   const moduleId = moduleForRoute(path);
-  const moduleLocked = moduleId !== null && !isModuleUnlocked(ent, moduleId, isAdmin);
+  const roleRestricted = !isAdmin && !isSubuser && moduleId !== null && !isModuleAvailableForRole(moduleId, userRole, isAdmin);
+  const moduleLocked = moduleId !== null && (roleRestricted || !isModuleUnlocked(ent, moduleId, isAdmin));
   const annualLocked = !isAdmin && moduleId !== null && !moduleLocked && routeRequiresAnnual(path) && !hasAnnualEntitlement(ent, moduleId, isAdmin);
 
   useEffect(() => {

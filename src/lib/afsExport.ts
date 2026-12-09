@@ -27,6 +27,8 @@ function sheetFromRows(title: string, rows: AfsSheetRow[], meta: Record<string, 
   return ws;
 }
 
+import { assertPaidExportAllowed } from './subscription';
+
 /** Export the AFS bundle (BS + IS + CF + Notes) as a multi-sheet .xlsx file. */
 export function exportAfBundle(opts: {
   company: string;
@@ -37,6 +39,7 @@ export function exportAfBundle(opts: {
   notes: string;
   filename?: string;
 }) {
+  if (!assertPaidExportAllowed('Annual Financial Statement (AFS) Excel bundles', { annualModule: 'reports' })) return;
   const wb = XLSX.utils.book_new();
   const meta = { company: opts.company, period: opts.period, currentLabel: 'Current', priorLabel: 'Prior' };
   XLSX.utils.book_append_sheet(wb, sheetFromRows('Balance Sheet', opts.balanceSheet, { ...meta, title: 'BALANCE SHEET' }), 'Balance Sheet');

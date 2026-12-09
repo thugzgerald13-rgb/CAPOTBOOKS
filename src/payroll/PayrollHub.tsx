@@ -3,6 +3,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { downloadBir2316Pdf, printBir2316Html } from '../lib/birCertificatePdf';
 import { parseIsoDateParts } from '../lib/accountingBalances';
+import { assertPaidExportAllowed } from '../lib/subscription';
 import './PayrollHub.css';
 import {
   Calculator,
@@ -943,6 +944,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
       ]);
     }
 
+    if (!assertPaidExportAllowed('Payroll CSV exports')) return;
     const csvContent = [headers.join(','), ...lines.map((l) => l.map((v) => `"${v}"`).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -956,6 +958,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
 
   // Export Complete Backup JSON
   const handleExportBackup = () => {
+    if (!assertPaidExportAllowed('Payroll JSON backups')) return;
     const backupData = {
       version: '4.2',
       exportedAt: new Date().toISOString(),
@@ -2479,7 +2482,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                         const mandEe = empRows.reduce((s, r) => s + Number(r.sssEe || 0) + Number(r.philHealthEe || 0) + Number(r.pagIbigEe || 0), 0);
                         const wht = empRows.reduce((s, r) => s + Number(r.withholdingTax || 0), 0);
                         const nonTax13 = Math.min(90000, Math.round((gross / 12) * 100) / 100);
-                        const totalNonTax = Math.round((mandEe + (emp.isMwe ? Math.max(0, gross - mandEe) : 0)) * 100) / 100;
+                        const totalNonTax = Math.round((mandEe + (Boolean((emp as any).isMwe) ? Math.max(0, gross - mandEe) : 0)) * 100) / 100;
                         const taxable = Math.max(0, Math.round((gross - totalNonTax) * 100) / 100);
                         const certData = {
                           taxYear: bir2316Year,
@@ -2494,10 +2497,10 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                           employerName: currentCompany.name,
                           employerAddress: currentCompany.address,
                           grossCompensation: gross,
-                          nonTaxable13thMonth: emp.isMwe ? 0 : Math.min(nonTax13, 0),
+                          nonTaxable13thMonth: Boolean((emp as any).isMwe) ? 0 : Math.min(nonTax13, 0),
                           nonTaxableDeMinimis: 0,
                           nonTaxableMandatoryContrib: mandEe,
-                          nonTaxableOther: emp.isMwe ? Math.max(0, gross - mandEe) : 0,
+                          nonTaxableOther: Boolean((emp as any).isMwe) ? Math.max(0, gross - mandEe) : 0,
                           totalNonTaxable: totalNonTax,
                           taxableCompensation: taxable,
                           taxDue: wht,

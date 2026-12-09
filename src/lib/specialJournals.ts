@@ -204,6 +204,8 @@ export function buildBirBookHeaderRows(
   return rows;
 }
 
+import { assertPaidExportAllowed } from './subscription';
+
 /** Export a Book of Accounts to Excel (.xlsx) with BIR statutory header block + cross-foot check. */
 export async function exportJournalToExcel(
   entries: JournalEntryLike[],
@@ -211,6 +213,7 @@ export async function exportJournalToExcel(
   filename: string,
   meta?: BirBookExportMeta
 ) {
+  if (!assertPaidExportAllowed('Excel Book of Accounts exports')) return;
   const XLSX = await import('xlsx');
   const getVal = meta?.getValue;
   const headerBlock = meta

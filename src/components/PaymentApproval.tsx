@@ -4,7 +4,17 @@ import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { storageBucket } from '../lib/r2Storage';
 import { toast } from './ui/Toast';
-import { quote, getModule, isModuleId, peso, type BillingCycle, type ModuleId } from '../lib/modules';
+import {
+  ANNUAL_MONTHS_CHARGED,
+  BUNDLES,
+  STORAGE_ADDON_PACK,
+  quote,
+  getModule,
+  isModuleId,
+  peso,
+  type BillingCycle,
+  type ModuleId,
+} from '../lib/modules';
 
 // Legacy flat-plan names (requests filed before modules existed).
 const LEGACY_PLAN_NAMES: Record<string, string> = { starter: 'Starter Plan', pro: 'Pro Plan', enterprise: 'Enterprise Plan' };
@@ -33,11 +43,68 @@ const FILTERS: Array<{ id: RequestStatus | 'all'; label: string }> = [
   { id: 'all', label: 'All' },
 ];
 
-function receiptPublicUrl(path: string | null): string | null {
-  if (!path) return null;
-  try {
-    return storageBucket('receipts').getPublicUrl(path).data.publicUrl;
-  } catch { return null; }
+function computeExpectedCatalogAmount(planRaw: string | null | undefined, modules: ModuleId[], cycle: BillingCycle): number | null {
+  const plan = String(planRaw || '').trim().toLowerCase();
+  const mult = cycle === 'annual' ? ANNUAL_MONTHS_CHARGED : 1;
+  if (plan === STORAGE_ADDON_PACK.id) {
+    return STORAGE_ADDON_PACK.monthly * mult;
+  }
+  const matchedBundle = BUNDLES.find((b) => b.id === plan || (plan === 'practice' && b.id === 'practice_starter'));
+  if (matchedBundle) {
+    const extraModules = modules.filter((m) => !matchedBundle.modules.includes(m));
+    const extraMonthly = extraModules.reduce((sum, m) => sum + getModule(m).monthly, 0);
+    return (matchedBundle.monthly + extraMonthly) * mult;
+  }
+  if (modules.length > 0) {
+    const roleHint = modules.includes('compliance') ? 'accountant' : 'owner';
+    return quote(modules, cycle, roleHint).total;
+  }
+  return null;
+}
+
+function resolveOrderLabel(planRaw: string | null | undefined, modules: ModuleId[]): string {
+  const plan = String(planRaw || '').trim().toLowerCase();
+  if (plan === STORAGE_ADDON_PACK.id) return STORAGE_ADDON_PACK.label;
+  const matchedBundle = BUNDLES.find((b) => b.id === plan || (plan === 'practice' && b.id === 'practice_starter'));
+  if (matchedBundle) {
+    const extraModules = modules.filter((m) => !matchedBundle.modules.includes(m));
+    return extraModules.length > 0
+      ? `${matchedBundle.label} + ${extraModules.map((m) => getModule(m).label).join(' + ')}`
+      : matchedBundle.label;
+  }
+  if (modules.length > 0) {
+    return modules.map((m) => getModule(m).label).join(' + ');
+  }
+  return LEGACY_PLAN_NAMES[plan] || planRaw || 'Custom Plan';
+}
+
+function useReceiptUrl(path: string | null): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    if (!path) {
+      setUrl(null);
+      return;
+    }
+    (async () => {
+      try {
+        const bucket = storageBucket('receipts');
+        const { data, error } = await bucket.createSignedUrl(path, 600);
+        if (active && !error && data?.signedUrl) {
+          setUrl(data.signedUrl);
+          return;
+        }
+      } catch { /* fall through */ }
+      try {
+        const pub = storageBucket('receipts').getPublicUrl(path)?.data?.publicUrl || null;
+        if (active) setUrl(pub);
+      } catch {
+        if (active) setUrl(null);
+      }
+    })();
+    return () => { active = false; };
+  }, [path]);
+  return url;
 }
 
 function statusBadge(status: RequestStatus) {
@@ -57,17 +124,14 @@ function RequestCard({
   const [rejectMode, setRejectMode] = useState(false);
   const [notes, setNotes] = useState('');
   const [actionBusy, setActionBusy] = useState<'approve' | 'reject' | null>(null);
-  const imgUrl = receiptPublicUrl(req.receipt_url);
+  const imgUrl = useReceiptUrl(req.receipt_url);
   const reqModules = (req.modules || []).filter(isModuleId) as ModuleId[];
   const cycle: BillingCycle = req.billing_cycle === 'annual' ? 'annual' : 'monthly';
-  const isModuleOrder = reqModules.length > 0;
-  const planLabel = isModuleOrder
-    ? reqModules.map((m) => getModule(m).label).join(' + ')
-    : LEGACY_PLAN_NAMES[req.plan] || req.plan;
-  // The amount is typed by the payer's browser — compare it with the catalog
-  // price so a ₱199 receipt can't unlock a ₱1,499 bundle by accident.
-  const expected = isModuleOrder ? quote(reqModules, cycle).total : null;
-  const amountMismatch = expected !== null && Math.round(Number(req.amount)) !== expected;
+  const isStorageOrder = String(req.plan || '').toLowerCase() === STORAGE_ADDON_PACK.id;
+  const isModuleOrder = isStorageOrder || reqModules.length > 0;
+  const planLabel = resolveOrderLabel(req.plan, reqModules);
+  const expected = computeExpectedCatalogAmount(req.plan, reqModules, cycle);
+  const amountMismatch = expected === null || Math.round(Number(req.amount)) !== expected;
 
   const handleApprove = async () => {
     setActionBusy('approve');
@@ -119,11 +183,11 @@ function RequestCard({
             <span className={`text-[10px] font-black uppercase tracking-wide px-2 py-0.5 rounded-full border ${statusBadge(req.status)}`}>{req.status}</span>
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
-            <div><span className="font-bold text-slate-600 dark:text-slate-300">{isModuleOrder ? 'Modules:' : 'Plan:'}</span> {planLabel}{isModuleOrder && <> · <span className="font-bold text-slate-600 dark:text-slate-300">Term:</span> {cycle === 'annual' ? '12 months' : '30 days'}</>}</div>
+            <div><span className="font-bold text-slate-600 dark:text-slate-300">{isStorageOrder ? 'Add-on:' : isModuleOrder ? 'Order:' : 'Plan:'}</span> {planLabel}{isModuleOrder && <> · <span className="font-bold text-slate-600 dark:text-slate-300">Term:</span> {cycle === 'annual' ? '12 months' : '30 days'}</>}</div>
             <div><span className="font-bold text-slate-600 dark:text-slate-300">Amount paid:</span> {peso(Number(req.amount))}{expected !== null && <> · <span className="font-bold text-slate-600 dark:text-slate-300">Catalog price:</span> {peso(expected)}</>}</div>
             {amountMismatch && (
               <div className="inline-flex items-center gap-1.5 mt-1 px-2 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-bold">
-                <ShieldAlert className="w-3.5 h-3.5" /> Amount differs from the catalog price — check the receipt in GCash before approving.
+                <ShieldAlert className="w-3.5 h-3.5" /> Amount or legacy plan differs from current catalog price — verify receipt in GCash before approving.
               </div>
             )}
             <div><span className="font-bold text-slate-600 dark:text-slate-300">Submitted:</span> {new Date(req.created_at).toLocaleString()}</div>

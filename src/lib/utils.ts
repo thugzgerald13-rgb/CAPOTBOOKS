@@ -279,7 +279,10 @@ export function periodPreset(range: 'this-month' | 'last-month' | 'this-quarter'
   return [iso(new Date(y, 0, 1)), iso(new Date(y, 11, 31))];
 }
 
+import { assertPaidExportAllowed } from './subscription';
+
 export function generateCSV(filename: string, rows: any[][]) {
+  if (!assertPaidExportAllowed('CSV & ledger exports')) return;
   const csvContent = rows.map(r => 
     r.map(item => {
       // Escape quotes and commas

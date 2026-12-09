@@ -33,6 +33,7 @@ import {
 } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
 import { getClientLegalDisplayName } from '../../lib/accountingBalances';
+import { assertPaidExportAllowed } from '../../lib/subscription';
 import { adjustDeadlineForWeekend } from '../../lib/complianceUtils';
 import { supabase } from '../../lib/supabase';
 import { cn } from '../../lib/utils';
@@ -510,6 +511,7 @@ export default function AccountingFirmComplianceMatrix({
   }, [allClients, columnFilter, isCellOverdue, resolveCellRecord, searchQuery, statusFilter]);
 
   const handleExportCsv = () => {
+    if (!assertPaidExportAllowed('Compliance Matrix CSV exports')) return;
     const headers = [
       'Client Name',
       'TIN',

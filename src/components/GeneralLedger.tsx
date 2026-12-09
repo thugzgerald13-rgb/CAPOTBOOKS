@@ -13,6 +13,7 @@ import { SUSPENSE_ACCOUNT_ID } from '../lib/glPosting';
 import { generateCSV } from '../lib/utils';
 import { entryDateKey, glAccountBalanceBefore } from '../lib/accountingBalances';
 import { buildBirBookHeaderRows } from '../lib/specialJournals';
+import { assertPaidExportAllowed } from '../lib/subscription';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const ALL_ACCOUNTS_VALUE = '__ALL_ACCOUNTS__';
@@ -297,6 +298,7 @@ export function GeneralLedger() {
   };
 
   const handleExportExcel = async () => {
+    if (!assertPaidExportAllowed('General Ledger Excel exports')) return;
     const XLSX = await import('xlsx');
     const aoa = buildExportSheetRows();
     const ws = XLSX.utils.aoa_to_sheet(aoa);

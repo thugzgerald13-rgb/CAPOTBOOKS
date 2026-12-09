@@ -1,5 +1,5 @@
 /**
- * r2Storage.ts — Cloudflare R2 storage gateway client.
+ * r2Storage.ts — Hardened Cloudflare R2 storage gateway client.
  *
  * Drop-in replacement for `supabase.storage.from(bucket)`: exposes the same
  * { upload, remove, getPublicUrl, createSignedUrl, download } shape, so call
@@ -9,17 +9,16 @@
  * When `VITE_R2_ENABLED !== 'true'` (the default), every call falls back to
  * Supabase Storage unchanged — zero risk, can be toggled per deploy.
  *
- * Auth: the Supabase access token is sent as `Authorization: Bearer` on
- * uploads/deletes and as a `?token=` query param on download URLs (so
- * <img src> and fetch both work). The token auto-refreshes and is cached
- * synchronously here so getPublicUrl() can stay synchronous (used in render).
+ * Security (C-01 hardening):
+ *   * Never embeds the user's Supabase access token in `?token=` URLs.
+ *   * `createSignedUrl()` requests a short-lived, single-object HMAC URL
+ *     (`?exp=&sig=`) from `POST /api/r2/<bucket>/<key>` (`X-R2-Action: sign`).
+ *   * `upload()`, `remove()`, and `download()` send `Authorization: Bearer` headers.
  */
 import { supabase } from './supabase';
 
 export const R2_ENABLED = (import.meta as any)?.env?.VITE_R2_ENABLED === 'true';
 
-// Cached access token, kept fresh by Supabase auto-refresh. Read synchronously
-// by getPublicUrl() (called during render in PaymentApproval etc.).
 let cachedToken = '';
 supabase.auth.onAuthStateChange((_event, session) => {
   cachedToken = session?.access_token || '';
@@ -47,9 +46,11 @@ async function r2Upload(
 ): Promise<{ error: { message: string } | null }> {
   try {
     const token = await getAccessToken();
+    if (!token) return { error: { message: 'Authentication required for upload.' } };
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
     if (opts?.contentType) headers['Content-Type'] = opts.contentType;
     if (opts?.cacheControl) headers['X-Cache-Control'] = opts.cacheControl;
+    if (opts?.upsert) headers['X-Upsert'] = 'true';
     const body: BodyInit =
       file instanceof Uint8Array ? (file.buffer as ArrayBuffer) : (file as Blob);
     const res = await fetch(r2Endpoint(bucket, key), { method: 'PUT', headers, body });
@@ -66,6 +67,7 @@ async function r2Upload(
 async function r2Remove(bucket: string, keys: string[]): Promise<{ error: { message: string } | null }> {
   try {
     const token = await getAccessToken();
+    if (!token) return { error: { message: 'Authentication required for delete.' } };
     for (const key of keys) {
       const res = await fetch(r2Endpoint(bucket, key), {
         method: 'DELETE',
@@ -79,15 +81,25 @@ async function r2Remove(bucket: string, keys: string[]): Promise<{ error: { mess
   }
 }
 
-/** Authed GET URL with token in query — works for <img src>, <a href>, fetch. */
-function r2AuthedUrlSync(bucket: string, key: string): string {
-  const token = cachedToken;
-  return `${r2Endpoint(bucket, key)}?token=${encodeURIComponent(token)}`;
-}
-
-async function r2AuthedUrl(bucket: string, key: string): Promise<string> {
-  await getAccessToken();
-  return r2AuthedUrlSync(bucket, key);
+async function r2CreateSignedUrl(bucket: string, key: string, ttlSec = 600): Promise<string> {
+  const token = await getAccessToken();
+  if (!token) throw new Error('Authentication required.');
+  const res = await fetch(r2Endpoint(bucket, key), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      'X-R2-Action': 'sign',
+    },
+    body: JSON.stringify({ expiresIn: ttlSec }),
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    throw new Error(`R2 sign failed (${res.status}): ${text.slice(0, 200)}`);
+  }
+  const data = await res.json();
+  if (!data?.signedUrl) throw new Error('R2 sign response missing signedUrl.');
+  return String(data.signedUrl);
 }
 
 /**
@@ -101,11 +113,11 @@ export function storageBucket(bucket: 'client-files' | 'receipts' | string): any
   return {
     upload: (path: string, file: any, opts?: any) => r2Upload(bucket, path, file, opts),
     remove: (paths: string[]) => r2Remove(bucket, paths),
-    // Synchronous to match Supabase; token cached above.
-    getPublicUrl: (path: string) => ({ data: { publicUrl: r2AuthedUrlSync(bucket, path) } }),
-    createSignedUrl: async (path: string, _ttlSec?: number) => {
+    // Never append raw Bearer JWTs to synchronous public URLs; callers should prefer createSignedUrl().
+    getPublicUrl: (path: string) => ({ data: { publicUrl: r2Endpoint(bucket, path) } }),
+    createSignedUrl: async (path: string, ttlSec = 600) => {
       try {
-        const signedUrl = await r2AuthedUrl(bucket, path);
+        const signedUrl = await r2CreateSignedUrl(bucket, path, ttlSec);
         return { data: { signedUrl }, error: null };
       } catch (e: any) {
         return { data: null, error: { message: e?.message || 'R2 sign failed' } };
@@ -114,6 +126,7 @@ export function storageBucket(bucket: 'client-files' | 'receipts' | string): any
     download: async (path: string) => {
       try {
         const token = await getAccessToken();
+        if (!token) return { data: null, error: { message: 'Authentication required.' } };
         const res = await fetch(r2Endpoint(bucket, path), {
           headers: { Authorization: `Bearer ${token}` },
         });

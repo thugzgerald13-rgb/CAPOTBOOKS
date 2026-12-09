@@ -426,7 +426,12 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         if (embedded) onSaved?.();
       } catch (error) {
         console.error('Saving sale failed:', error);
-        showToast('Unable to save income entry');
+        const msg = error instanceof Error ? error.message : '';
+        if (/Free Core|workspace|plan|Upgrade/i.test(msg)) {
+          showToast(msg);
+        } else {
+          showToast('Unable to save income entry');
+        }
       }
     };
     void persistSale();

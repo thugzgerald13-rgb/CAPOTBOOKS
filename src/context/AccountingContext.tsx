@@ -5,7 +5,16 @@ import { supabase } from '../lib/supabase';
 import { toast } from '../components/ui/Toast';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from './AuthContext';
-import { FREE_TIER_MAX_WORKSPACES, getEntitlements, isFreeTierOnly } from '../lib/subscription';
+import {
+  FREE_TIER_MAX_WORKSPACES,
+  canCreateWorkspace,
+  countMonthlyRecordedTransactions,
+  getEntitlements,
+  getWorkspaceLimit,
+  isFreeTierOnly,
+  isWorkspaceWritable,
+} from '../lib/subscription';
+import { FREE_TIER_MONTHLY_TX_LIMIT } from '../lib/modules';
 import { handleSupabaseError, OperationType } from '../lib/supabaseUtils';
 import {
   syncGeneralLedger,
@@ -1583,9 +1592,30 @@ export function AccountingProvider({
     return storagePath;
   };
 
+  const assertWorkspaceTransactionWriteAllowed = (targetClientId: string, isNewRecord: boolean) => {
+    const ent = getEntitlements();
+    if (!isWorkspaceWritable(ent, clients, targetClientId, dataOwnerId, userRole, isAdmin)) {
+      const limit = getWorkspaceLimit(ent, userRole, isAdmin) ?? 1;
+      const msg = `This client workspace is read-only under your current plan (${limit} active workspace${limit === 1 ? '' : 's'} included). Upgrade to a Practice plan in Plan & Billing to edit additional client workspaces.`;
+      toast.error(msg);
+      navigate('/plan-billing');
+      throw new Error(msg);
+    }
+    if (isNewRecord && isFreeTierOnly(ent, isAdmin)) {
+      const usedThisMonth = countMonthlyRecordedTransactions(clients, dataOwnerId);
+      if (usedThisMonth >= FREE_TIER_MONTHLY_TX_LIMIT) {
+        const msg = `Free Core limit reached (${FREE_TIER_MONTHLY_TX_LIMIT} transactions/month across Income & Purchases). Upgrade in Plan & Billing for unlimited recording.`;
+        toast.error(msg);
+        navigate('/plan-billing');
+        throw new Error(msg);
+      }
+    }
+  };
+
   const saveSale = async (id: string, sale: any) => {
     if (!user || !currentClientId) return;
     const existingSale = (clients[currentClientId]?.sales || []).find((s: any) => String(s.id) === String(id));
+    assertWorkspaceTransactionWriteAllowed(currentClientId, !existingSale);
     const previousStoragePath = existingSale?.attachment?.storagePath || sale?._previousAttachmentStoragePath || null;
     let storagePath = sale?.attachment?.storagePath || null;
     if (sale?.attachment?.data) {
@@ -1626,7 +1656,7 @@ export function AccountingProvider({
     const saleCoaAccounts = getCoaAccounts(clients[currentClientId]);
     const saleGlLines = buildDbGlLinesForSale(sale, saleCoaAccounts);
     if (saleGlLines.length >= 2) {
-      await postBalancedGlBatchToDb({
+      await postBalancedGlBatchToDb(supabase, {
         clientId: currentClientId,
         sourceType: 'sale',
         sourceId: String(id),
@@ -1942,9 +1972,9 @@ export function AccountingProvider({
     const stale = (oldLines || []).map((l: any) => String(l.id)).filter((id: string) => !keep.has(id));
     if (stale.length) { const { error } = await supabase.from('journal_voucher_lines').delete().eq('client_id', clientId).in('id', stale); if (error) throw error; }
     // Phase 2 BIR Annex B: enforce balanced double-entry GL batch at the PostgreSQL layer
-    const jvGlLines = buildDbGlLinesForJournalVoucher(voucher);
+    const jvGlLines = buildDbGlLinesForJournalVoucher(voucher, getCoaAccounts(clients[clientId]));
     if (jvGlLines.length >= 2) {
-      await postBalancedGlBatchToDb({
+      await postBalancedGlBatchToDb(supabase, {
         clientId,
         sourceType: 'journal_voucher',
         sourceId: String(voucher.id),
@@ -2146,7 +2176,7 @@ export function AccountingProvider({
     const memoCoaAccounts = getCoaAccounts(clients[currentClientId]);
     const memoGlLines = buildDbGlLinesForDebitCreditMemo(memo, memoCoaAccounts);
     if (memoGlLines.length >= 2) {
-      await postBalancedGlBatchToDb({
+      await postBalancedGlBatchToDb(supabase, {
         clientId: currentClientId,
         sourceType: memo.type === 'debit' ? 'debit_memo' : 'credit_memo',
         sourceId: String(id),
@@ -2373,6 +2403,7 @@ export function AccountingProvider({
   const savePurchase = async (id: string, purchase: any) => {
     if (!user || !currentClientId) return;
     const existingPurchase = (clients[currentClientId]?.purchases || []).find((p:any) => String(p.id) === String(id));
+    assertWorkspaceTransactionWriteAllowed(currentClientId, !existingPurchase);
     const previousStoragePath = existingPurchase?.attachment?.storagePath || null;
     let storagePath = purchase?.attachment?.storagePath || null;
     if (purchase?.attachment?.data) {
@@ -2422,7 +2453,7 @@ export function AccountingProvider({
     const purchaseCoaAccounts = getCoaAccounts(clients[currentClientId]);
     const purchaseGlLines = buildDbGlLinesForPurchase(purchase, purchaseCoaAccounts);
     if (purchaseGlLines.length >= 2) {
-      await postBalancedGlBatchToDb({
+      await postBalancedGlBatchToDb(supabase, {
         clientId: currentClientId,
         sourceType: 'purchase',
         sourceId: String(id),
@@ -2534,6 +2565,20 @@ export function AccountingProvider({
   const saveFile = async (file: any, targetClientId?: string) => {
     const clientId = targetClientId || currentClientId;
     if (!user || !clientId) return;
+    const ent = getEntitlements();
+    if (isFreeTierOnly(ent, isAdmin)) {
+      const msg = 'Cloud file & receipt storage requires an active trial or paid plan. Upgrade in Plan & Billing.';
+      toast.error(msg);
+      navigate('/plan-billing');
+      throw new Error(msg);
+    }
+    if (!isWorkspaceWritable(ent, clients, clientId, dataOwnerId, userRole, isAdmin)) {
+      const limit = getWorkspaceLimit(ent, userRole, isAdmin) ?? 1;
+      const msg = `This client workspace is read-only under your current plan (${limit} active workspace${limit === 1 ? '' : 's'} included). Upgrade to a Practice plan in Plan & Billing.`;
+      toast.error(msg);
+      navigate('/plan-billing');
+      throw new Error(msg);
+    }
     const row = {
       id: String(file.id), client_id: clientId, name: file.name || '',
       type: file.type || 'application/octet-stream', size: Number(file.size || 0),
@@ -2557,8 +2602,15 @@ export function AccountingProvider({
   const addClient = async (name: string): Promise<string | null> => {
     if (!user || !name.trim()) return null;
 
-    if (isFreeTierOnly(getEntitlements(), isAdmin) && Object.keys(clients).length >= FREE_TIER_MAX_WORKSPACES) {
-      toast.error(`Free Tier is limited to ${FREE_TIER_MAX_WORKSPACES} workspace. Upgrade in Plan & Billing to add more client workspaces.`);
+    const ent = getEntitlements();
+    const ownedCount = Object.values(clients).filter(
+      (c: any) => !dataOwnerId || !c?.userId || String(c.userId) === String(dataOwnerId),
+    ).length;
+    if (!canCreateWorkspace(ent, ownedCount, userRole, isAdmin)) {
+      const limit = getWorkspaceLimit(ent, userRole, isAdmin) ?? FREE_TIER_MAX_WORKSPACES;
+      toast.error(
+        `Your current plan allows up to ${limit} workspace${limit === 1 ? '' : 's'}. Upgrade in Plan & Billing to add more client workspaces.`,
+      );
       navigate('/plan-billing');
       return null;
     }

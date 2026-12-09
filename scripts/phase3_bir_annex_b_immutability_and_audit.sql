@@ -152,7 +152,12 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  IF NOT public.can_access_client_workspace(p_client_id) THEN
+  IF to_regprocedure('public.can_access_client_operation(text,text)') IS NOT NULL THEN
+    IF NOT public.can_access_client_operation(p_client_id, 'delete_transactions') THEN
+      RAISE EXCEPTION 'Access denied: delete_transactions permission required for client workspace %', p_client_id
+        USING ERRCODE = '42501';
+    END IF;
+  ELSIF NOT EXISTS (SELECT 1 FROM public.clients c WHERE c.id = p_client_id AND c.user_id = auth.uid()) THEN
     RAISE EXCEPTION 'Access denied for client workspace %', p_client_id
       USING ERRCODE = '42501';
   END IF;

@@ -77,6 +77,62 @@ set status = 'revoked', updated_at = now()
 where status = 'pending'
   and lower(member_role) = 'staff';
 
+create or replace function public.owner_has_active_team_entitlement(p_owner uuid)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_is_admin boolean := false;
+  v_trial_end timestamptz;
+  v_plan text;
+  v_status text;
+  v_plan_exp timestamptz;
+  v_has_team_mod boolean := false;
+begin
+  if p_owner is null then
+    return false;
+  end if;
+
+  if to_regclass('public.profiles') is not null then
+    select (role = 'admin'), trial_ends_at, subscription_plan, subscription_status, subscription_expires_at
+      into v_is_admin, v_trial_end, v_plan, v_status, v_plan_exp
+    from public.profiles
+    where id = p_owner;
+  end if;
+
+  if coalesce(v_is_admin, false) then
+    return true;
+  end if;
+
+  if v_trial_end is not null and v_trial_end > now() then
+    return true;
+  end if;
+
+  if to_regclass('public.account_modules') is not null then
+    select exists (
+      select 1 from public.account_modules m
+      where m.user_id = p_owner and m.module = 'team' and m.expires_at > now()
+    ) into v_has_team_mod;
+    if v_has_team_mod then
+      return true;
+    end if;
+  end if;
+
+  if v_plan = 'enterprise'
+     and coalesce(v_status, 'active') = 'active'
+     and (v_plan_exp is null or v_plan_exp > now()) then
+    return true;
+  end if;
+
+  return false;
+end;
+$$;
+revoke all on function public.owner_has_active_team_entitlement(uuid) from public;
+grant execute on function public.owner_has_active_team_entitlement(uuid) to authenticated;
+
 -- Staff are created by the managed-staff Edge Function, not by the generic
 -- independent invitation RPC. Professional roles retain their existing flow.
 create or replace function public.send_team_invitation(
@@ -113,6 +169,11 @@ begin
 
   if v_inviter_role not in ('owner', 'accountant', 'bookkeeper') then
     raise exception 'Only a Business Owner, Accountant, or Bookkeeper can invite team members';
+  end if;
+
+  if not public.owner_has_active_team_entitlement(v_owner_id) then
+    raise exception 'Inviting team members requires an active Team & Payroll subscription.'
+      using errcode = 'P0001';
   end if;
 
   if v_role = 'staff' then

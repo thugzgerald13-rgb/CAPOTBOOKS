@@ -3,6 +3,14 @@
 // PDF & Print Generators (Phase 2 BIR Annex B Compliance).
 import { jsPDF } from 'jspdf';
 import type { BusinessProfile } from '../types';
+import { assertPaidExportAllowed, getEntitlements, hasAnnualEntitlement } from './subscription';
+
+function assertAnnual2316Allowed(): boolean {
+  if (!assertPaidExportAllowed('BIR Form 2316 annual certificates')) return false;
+  const ent = getEntitlements();
+  if (hasAnnualEntitlement(ent, 'compliance') || hasAnnualEntitlement(ent, 'team')) return true;
+  return assertPaidExportAllowed('BIR Form 2316 annual certificates', { annualModule: 'compliance' });
+}
 
 export interface Bir2307IncomeRow {
   incomePayment: string;
@@ -123,6 +131,7 @@ export function buildProfileAddress(profile?: BusinessProfile | null): string {
 
 /** Downloads BIR Form 2307 (Certificate of Creditable Tax Withheld at Source) as A4 PDF. */
 export function downloadBir2307Pdf(data: Bir2307CertificateData) {
+  if (!assertPaidExportAllowed('BIR Form 2307 PDF certificates')) return;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 32;
@@ -294,6 +303,7 @@ export function downloadBir2307Pdf(data: Bir2307CertificateData) {
 
 /** Opens browser print preview for BIR Form 2307. */
 export function printBir2307Html(data: Bir2307CertificateData) {
+  if (!assertPaidExportAllowed('BIR Form 2307 printable certificates')) return;
   const win = window.open('', '_blank', 'width=940,height=780');
   if (!win) throw new Error('Pop-up blocked — allow pop-ups to print BIR Form 2307.');
   const totM1 = data.rows.reduce((s, r) => s + Number(r.month1 || 0), 0);
@@ -365,6 +375,7 @@ export function printBir2307Html(data: Bir2307CertificateData) {
 
 /** Downloads BIR Form 2316 (Certificate of Compensation Payment / Tax Withheld) as A4 PDF. */
 export function downloadBir2316Pdf(data: Bir2316CertificateData) {
+  if (!assertAnnual2316Allowed()) return;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 32;
@@ -524,6 +535,7 @@ export function downloadBir2316Pdf(data: Bir2316CertificateData) {
 
 /** Opens browser print preview for BIR Form 2316. */
 export function printBir2316Html(data: Bir2316CertificateData) {
+  if (!assertAnnual2316Allowed()) return;
   const win = window.open('', '_blank', 'width=940,height=780');
   if (!win) throw new Error('Pop-up blocked — allow pop-ups to print BIR Form 2316.');
   win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>BIR Form 2316 - ${escHtml(data.employeeName)} (${data.taxYear})</title><style>

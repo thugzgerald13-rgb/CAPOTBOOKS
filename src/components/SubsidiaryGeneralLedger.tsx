@@ -10,6 +10,7 @@ import { GeneralLedgerAccount, GeneralLedgerEntry } from '../types';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts } from '../lib/journalDefaults';
 import { entryDateKey } from '../lib/accountingBalances';
 import { buildBirBookHeaderRows } from '../lib/specialJournals';
+import { assertPaidExportAllowed } from '../lib/subscription';
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const ALL_PARTIES_VALUE = '__ALL_PARTIES__';
@@ -267,6 +268,7 @@ export function SubsidiaryGeneralLedger() {
   };
 
   const handleExportExcel = async () => {
+    if (!assertPaidExportAllowed('Subsidiary Ledger Excel exports')) return;
     const XLSX = await import('xlsx');
     const ws = XLSX.utils.aoa_to_sheet(buildExportRows());
     ws['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 30 }, { wch: 12 }, { wch: 30 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 18 }];

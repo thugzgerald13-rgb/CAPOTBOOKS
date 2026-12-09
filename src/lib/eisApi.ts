@@ -41,13 +41,21 @@ function edgeFunctionUrl(): string {
 // Edge-proxy mode (production path)
 // ---------------------------------------------------------------------------
 
+import { supabase } from './supabase';
+
 async function callEdgeProxy(action: 'submit' | 'inquiry' | 'auth-test', payload: any, settings: EisSettings): Promise<any> {
   const anonKey = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || '';
+  const { data: { session } } = await supabase.auth.getSession();
+  const accessToken = session?.access_token;
+  if (!accessToken) {
+    throw new Error('Please sign in before transmitting to BIR EIS.');
+  }
   const res = await fetch(edgeFunctionUrl(), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${anonKey}`,
+      apikey: anonKey,
+      Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify({ action, environment: settings.environment, payload }),
   });

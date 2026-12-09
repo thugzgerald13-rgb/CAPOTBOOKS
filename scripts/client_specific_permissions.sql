@@ -114,7 +114,7 @@ begin
   end if;
 
   -- New invitation/account-team-link model.
-  select l.owner_user_id, l.member_role, l.status
+  select l.owner_user_id, l.member_role, l.status, l.member_kind
     into v_link
   from public.account_team_links l
   where l.owner_user_id = v_client_owner
@@ -124,6 +124,13 @@ begin
 
   if found then
     if v_link.status <> 'active' then
+      return false;
+    end if;
+
+    -- H-06: Managed staff and internal viewer seats require an active `team` entitlement (or trial) on the owner account
+    if (coalesce(v_link.member_kind, '') = 'managed' or lower(coalesce(v_link.member_role, '')) in ('staff', 'viewer'))
+       and to_regprocedure('public.owner_has_active_team_entitlement(uuid)') is not null
+       and not public.owner_has_active_team_entitlement(v_client_owner) then
       return false;
     end if;
 

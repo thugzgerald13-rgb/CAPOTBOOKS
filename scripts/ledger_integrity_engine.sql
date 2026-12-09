@@ -145,43 +145,55 @@ ALTER TABLE public.gl_journal_batches ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.gl_posting_lines ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS gl_batches_access ON public.gl_journal_batches;
-CREATE POLICY gl_batches_access
-  ON public.gl_journal_batches
-  FOR ALL
-  TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.clients c
-      WHERE c.id = gl_journal_batches.client_id
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.clients c
-      WHERE c.id = gl_journal_batches.client_id
-    )
-  );
+DROP POLICY IF EXISTS gl_batches_select_authorized ON public.gl_journal_batches;
+DROP POLICY IF EXISTS gl_batches_insert_authorized ON public.gl_journal_batches;
+DROP POLICY IF EXISTS gl_batches_update_authorized ON public.gl_journal_batches;
+DROP POLICY IF EXISTS gl_batches_delete_authorized ON public.gl_journal_batches;
 
 DROP POLICY IF EXISTS gl_lines_access ON public.gl_posting_lines;
-CREATE POLICY gl_lines_access
-  ON public.gl_posting_lines
-  FOR ALL
-  TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.clients c
-      WHERE c.id = gl_posting_lines.client_id
-    )
-  )
-  WITH CHECK (
-    EXISTS (
-      SELECT 1 FROM public.clients c
-      WHERE c.id = gl_posting_lines.client_id
-    )
-  );
+DROP POLICY IF EXISTS gl_lines_select_authorized ON public.gl_posting_lines;
+DROP POLICY IF EXISTS gl_lines_insert_authorized ON public.gl_posting_lines;
+DROP POLICY IF EXISTS gl_lines_update_authorized ON public.gl_posting_lines;
+DROP POLICY IF EXISTS gl_lines_delete_authorized ON public.gl_posting_lines;
+
+DO $$
+BEGIN
+  IF to_regprocedure('public.can_access_client_operation(text,text)') IS NOT NULL THEN
+    EXECUTE $pol$
+      CREATE POLICY gl_batches_select_authorized ON public.gl_journal_batches FOR SELECT TO authenticated
+        USING (public.can_access_client_operation(client_id, 'read'));
+      CREATE POLICY gl_batches_insert_authorized ON public.gl_journal_batches FOR INSERT TO authenticated
+        WITH CHECK (public.can_access_client_operation(client_id, 'edit_transactions'));
+      CREATE POLICY gl_batches_update_authorized ON public.gl_journal_batches FOR UPDATE TO authenticated
+        USING (public.can_access_client_operation(client_id, 'edit_transactions'))
+        WITH CHECK (public.can_access_client_operation(client_id, 'edit_transactions'));
+      CREATE POLICY gl_batches_delete_authorized ON public.gl_journal_batches FOR DELETE TO authenticated
+        USING (public.can_access_client_operation(client_id, 'delete_transactions'));
+
+      CREATE POLICY gl_lines_select_authorized ON public.gl_posting_lines FOR SELECT TO authenticated
+        USING (public.can_access_client_operation(client_id, 'read'));
+      CREATE POLICY gl_lines_insert_authorized ON public.gl_posting_lines FOR INSERT TO authenticated
+        WITH CHECK (public.can_access_client_operation(client_id, 'edit_transactions'));
+      CREATE POLICY gl_lines_update_authorized ON public.gl_posting_lines FOR UPDATE TO authenticated
+        USING (public.can_access_client_operation(client_id, 'edit_transactions'))
+        WITH CHECK (public.can_access_client_operation(client_id, 'edit_transactions'));
+      CREATE POLICY gl_lines_delete_authorized ON public.gl_posting_lines FOR DELETE TO authenticated
+        USING (public.can_access_client_operation(client_id, 'delete_transactions'));
+    $pol$;
+  ELSE
+    EXECUTE $pol$
+      CREATE POLICY gl_batches_access ON public.gl_journal_batches FOR ALL TO authenticated
+        USING (EXISTS (SELECT 1 FROM public.clients c WHERE c.id = gl_journal_batches.client_id AND c.user_id = auth.uid()))
+        WITH CHECK (EXISTS (SELECT 1 FROM public.clients c WHERE c.id = gl_journal_batches.client_id AND c.user_id = auth.uid()));
+      CREATE POLICY gl_lines_access ON public.gl_posting_lines FOR ALL TO authenticated
+        USING (EXISTS (SELECT 1 FROM public.clients c WHERE c.id = gl_posting_lines.client_id AND c.user_id = auth.uid()))
+        WITH CHECK (EXISTS (SELECT 1 FROM public.clients c WHERE c.id = gl_posting_lines.client_id AND c.user_id = auth.uid()));
+    $pol$;
+  END IF;
+END $$;
 
 -- ---------------------------------------------------------------------------
--- 5. Atomic Double-Entry Posting RPC (enforces period locks + balance)
+-- 5. Atomic Double-Entry Posting RPC (enforces edit_transactions + period locks + balance)
 -- ---------------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.post_balanced_gl_batch(
   p_client_id TEXT,
@@ -206,6 +218,16 @@ DECLARE
 BEGIN
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  IF to_regprocedure('public.can_access_client_operation(text,text)') IS NOT NULL THEN
+    IF NOT public.can_access_client_operation(p_client_id, 'edit_transactions') THEN
+      RAISE EXCEPTION 'Access denied: edit_transactions permission required for client workspace %', p_client_id
+        USING ERRCODE = '42501';
+    END IF;
+  ELSIF NOT EXISTS (SELECT 1 FROM public.clients c WHERE c.id = p_client_id AND c.user_id = auth.uid()) THEN
+    RAISE EXCEPTION 'Access denied for client workspace %', p_client_id
+      USING ERRCODE = '42501';
   END IF;
 
   -- Enforce server-side accounting period lock if configured.
