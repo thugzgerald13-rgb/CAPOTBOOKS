@@ -5,7 +5,10 @@ import { PageHeader, Button, Card, CardContent, Select, Field, Input, EmptyState
 import { buildInquiry, inquiryAoa, inquiryPrintHtml, printHtml, formatMoney, taxMonthLabel, type InquiryReport } from '../lib/reliefInquiry';
 import { fetchHistoryMonthRecords } from '../lib/historySource';
 import { ReliefReportPreviewModal } from "./ReliefReportPreviewModal";
+import { useNavigate } from 'react-router-dom';
 import { useAccounting } from '../context/AccountingContext';
+import { useAuth } from '../context/AuthContext';
+import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
 import { usePermission } from '../lib/teamPermissions';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { supabase } from '../lib/supabase';
@@ -130,6 +133,16 @@ function rdo3(raw?: string): string {
 
 export function Relief() {
   const { currentClient, currentClientId, reliefTab, setReliefTab, showToast } = useAccounting();
+  const { isAdmin } = useAuth();
+  const navigate = useNavigate();
+  const entitlements = useEntitlements();
+  const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
+  const requirePaidForExport = () => {
+    if (canPaidExport) return true;
+    showToast('BIR RELIEF (.DAT & Excel) exports require an active paid plan (not available on Free Trial or Free Core). Upgrade in Plan & Billing.');
+    navigate('/plan-billing');
+    return false;
+  };
   const { canAction: canReliefAction, canDropdownOption: canReliefDropdown } = useGranularPermissions('relief');
   const canPrint = usePermission('view_reports') && canReliefAction('print');
   const canExport = usePermission('export_data') && canReliefAction('export');
@@ -807,6 +820,7 @@ export function Relief() {
   const printInquiry = () => { if (canPrint && inqReport) setInqPreviewOpen(true); };
   const exportInquiryXlsx = () => {
     if (!canExport || !inqReport) return;
+    if (!requirePaidForExport()) return;
     const ws = XLSX.utils.aoa_to_sheet(inquiryAoa(inqReport));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, inqReport.title.slice(0, 31));
@@ -815,6 +829,7 @@ export function Relief() {
 
   const handleExport = () => {
     if (!canExport) return;
+    if (!requirePaidForExport()) return;
     if (totals.count === 0 && tab !== 'imports') {
       showToast(`No ${tab} records found for ${monthKey}.`);
       return;
@@ -889,7 +904,7 @@ export function Relief() {
             <Button variant="outline" onClick={() => void handleFileMonth()} disabled={!reliefDataReady} className="gap-2 border-emerald-300 text-emerald-700 dark:border-emerald-700 dark:text-emerald-300 disabled:opacity-40"><Lock className="w-4 h-4" /> Mark as Filed</Button>
           )}
           {canPrint && canReliefDropdown('relief_action', 'view_schedule') && <Button variant="outline" onClick={openInquiry} className="gap-2"><Search className="w-4 h-4" /> Inquire / Print</Button>}
-          {canExport && <Button onClick={handleExport} className="gap-2"><FileDown className="w-4 h-4" /> Export .DAT</Button>}
+          {canExport && <Button onClick={handleExport} className="gap-2" title={canPaidExport ? "Export BIR RELIEF .DAT file" : "Active paid plan required to export .DAT files"}>{canPaidExport ? <FileDown className="w-4 h-4" /> : <Lock className="w-4 h-4" />} Export .DAT</Button>}
         </div>}
       />
 

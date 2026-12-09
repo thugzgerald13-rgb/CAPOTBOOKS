@@ -1,10 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
+import { useAuth } from '../context/AuthContext';
+import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
 import { usePermission } from '../lib/teamPermissions';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { 
-  FileText, Printer, Sparkles, CheckCircle2, FileDown, ExternalLink, Monitor
+  FileText, Printer, Sparkles, CheckCircle2, FileDown, ExternalLink, Monitor, Lock
 } from 'lucide-react';
 import { TaxDeadline, Client, BusinessProfile } from '../types';
 import { adjustDeadlineForWeekend } from '../lib/complianceUtils';
@@ -217,7 +219,16 @@ export function BIRForms() {
   const canExport = usePermission('export_data') && canBirAction('export');
   const canPrint = usePermission('view_reports') && canBirAction('print');
 
-  const { currentClient, currentClientId, setCurrentClientId, clients, businessProfile, activePage, navigateToPage, birFormTab, ownerClientId } = useAccounting();
+  const { currentClient, currentClientId, setCurrentClientId, clients, businessProfile, activePage, navigateToPage, birFormTab, ownerClientId, showToast } = useAccounting();
+  const { isAdmin } = useAuth();
+  const entitlements = useEntitlements();
+  const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
+  const requirePaidForExport = () => {
+    if (canPaidExport) return true;
+    showToast?.('BIR XML & PDF exports require an active paid plan (not available on Free Trial or Free Core). Upgrade in Plan & Billing.');
+    navigate('/plan-billing');
+    return false;
+  };
 
   // Active form choice: '2550Q' | '1701Q' | '2551Q' | '1601-C' | '0619-E' | '1601-EQ'
   const [activeFormType, setActiveFormType] = useState<any>('ebirforms');
@@ -726,6 +737,7 @@ export function BIRForms() {
   const birValidationErrors = validateBirForm(activeFormType, compiledData, businessProfile as any);
   const handleDownloadBirPdf = () => {
     if (!canExport || !canBirDropdown('bir_form', birFormPermissionId[activeFormType])) return;
+    if (!requirePaidForExport()) return;
     downloadBirFormPdf(activeFormType, compiledData, { year: selectedYear, quarter: selectedQuarter, month: selectedMonth, profile: businessProfile as any });
   };
   const canViewActiveBirForm = canBirDropdown('bir_form', birFormPermissionId[activeFormType]);
@@ -842,8 +854,8 @@ export function BIRForms() {
                 </div>
               )}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
-                <button type="button" onClick={() => downloadEBirFormXml(values, ledger, currentClient)} className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm">Download Return XML</button>
-                <button type="button" onClick={() => downloadEBirProfileXml((currentClient || businessProfile || {}) as any, ebirForm)} disabled={!((currentClient || businessProfile) as any)?.tin} title="Requires a TIN in the active Business/Client Information profile" className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-50">Download Profile XML</button>
+                <button type="button" onClick={() => { if (!requirePaidForExport()) return; downloadEBirFormXml(values, ledger, currentClient); }} className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm">{!canPaidExport && <Lock className="w-3 h-3 inline mr-1 -mt-0.5" />}Download Return XML</button>
+                <button type="button" onClick={() => { if (!requirePaidForExport()) return; downloadEBirProfileXml((currentClient || businessProfile || {}) as any, ebirForm); }} disabled={!((currentClient || businessProfile) as any)?.tin} title="Requires a TIN in the active Business/Client Information profile" className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-50">Download Profile XML</button>
                 <button type="button" onClick={() => printEBirForm(values)} className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100">Print Form</button>
                 <a href="capotbooks-ebirforms://open" className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white shadow-sm" title="Requires the optional Windows launcher to be installed">
                   <Monitor className="w-3.5 h-3.5" /> Open eBIRForms <ExternalLink className="w-3 h-3" />
@@ -980,7 +992,7 @@ export function BIRForms() {
                           <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">{payee.tin || 'No TIN'} · WHT ₱{totalWht.toLocaleString('en-US', { minimumFractionDigits: 2 })}</div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <button type="button" onClick={() => downloadBir2307Pdf(payload)} className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">2307 PDF</button>
+                          <button type="button" onClick={() => { if (!requirePaidForExport()) return; downloadBir2307Pdf(payload); }} className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">2307 PDF</button>
                           <button type="button" onClick={() => printBir2307Html(payload)} className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-bold">Print</button>
                         </div>
                       </div>
@@ -1005,7 +1017,7 @@ export function BIRForms() {
                 <input type="number" step="0.01" placeholder="Total Tax Withheld (₱)" value={cert2316Form.taxWithheld} onChange={e => setCert2316Form(prev => ({ ...prev, taxWithheld: e.target.value }))} className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-mono" />
               </div>
               <div className="flex items-center gap-2">
-                <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => downloadBir2316Pdf(build2316Payload())} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40">Download 2316 PDF</button>
+                <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => { if (!requirePaidForExport()) return; downloadBir2316Pdf(build2316Payload()); }} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40">Download 2316 PDF</button>
                 <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => printBir2316Html(build2316Payload())} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold disabled:opacity-40">Print 2316</button>
               </div>
             </div>

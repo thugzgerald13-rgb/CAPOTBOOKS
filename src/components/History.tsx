@@ -9,7 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { Search, Trash2, Receipt, ShoppingCart, FolderClock, History as HistoryIcon, FileDown, FileSpreadsheet, Download, Pencil, Columns3, ChevronDown, ChevronUp, X, Eye, Bookmark, CheckCircle2, AlertTriangle, ShieldCheck, Scale, RefreshCw, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
+import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
 import { cn, MONTHS, generateCSV, formatTIN } from '../lib/utils';
 import { getAttachmentViewUrl } from '../lib/supabaseUtils';
 import { supabase } from '../lib/supabase';
@@ -75,10 +75,12 @@ export function History() {
   const { isAdmin } = useAuth();
   const navigate = useNavigate();
   const entitlements = useEntitlements();
-  const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
+  // Trial-farming protection (Fix #6): CSV & Excel exports require an active paid plan
+  // (blocked on both Free Trial and Free Core so burner trials cannot extract clean ledgers).
+  const freeTierOnly = !hasPaidOnlyFeature(entitlements, isAdmin);
   const requirePaidForExport = () => {
     if (!freeTierOnly) return true;
-    showToast('CSV & Excel exports require a paid plan. Upgrade in Plan & Billing.');
+    showToast('CSV & Excel exports require an active paid plan (not available on Free Trial or Free Core). Upgrade in Plan & Billing.');
     navigate('/plan-billing');
     return false;
   };
