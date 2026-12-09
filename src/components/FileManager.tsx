@@ -74,7 +74,14 @@ export function FileManager() {
   // Account-wide pooled storage across all client workspaces (prevents 10x multiplication on Practice plans)
   const allWorkspaces = Object.values(clients || {});
   const usedStorageBytes = (allWorkspaces.length > 0 ? allWorkspaces : currentClient ? [currentClient] : []).reduce(
-    (acc, client: any) => acc + (client?.files || []).reduce((sum: number, f: any) => sum + (Number(f.size) || 0), 0),
+    (acc, client: any) =>
+      acc +
+      (client?.files || []).reduce((sum: number, f: any) => sum + (Number(f.size) || 0), 0) +
+      // M-02: transaction attachments (sales + purchases) count toward the pooled quota too
+      [...(client?.sales || []), ...(client?.purchases || [])].reduce(
+        (sum: number, t: any) => sum + (Number(t?.attachment?.size) || 0),
+        0,
+      ),
     0,
   );
   const storageFull = storageLimitBytes !== null && storageLimitBytes > 0 && usedStorageBytes >= storageLimitBytes;

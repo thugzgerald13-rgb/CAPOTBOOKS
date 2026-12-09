@@ -43,7 +43,7 @@ export function AuthContainer({
             p_login_name: signInEmail,
           });
           if (lookupError) throw lookupError;
-          if (!managedEmail) throw new Error('Staff Login not found or disabled.');
+          if (!managedEmail) throw new Error('Invalid login credentials');
           signInEmail = managedEmail;
         }
 
