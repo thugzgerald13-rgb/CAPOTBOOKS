@@ -14,6 +14,7 @@
 -- 1. Track active bundle & workspace limit on owner profiles -----------------
 alter table public.profiles add column if not exists active_bundle text;
 alter table public.profiles add column if not exists workspace_limit int default 1;
+alter table public.profiles add column if not exists extra_storage_gb int default 0;
 
 -- 2. Helper: resolve effective workspace cap for an account owner ------------
 create or replace function public.get_owner_workspace_limit(p_owner uuid)
@@ -98,6 +99,8 @@ declare
   v_legacy_exp timestamptz;
   v_is_admin boolean;
   v_max_ws int;
+  v_extra_gb int;
+  v_storage_gb int;
 begin
   if v_uid is null then
     raise exception 'Not authenticated';
@@ -107,8 +110,8 @@ begin
   v_member := v_owner <> v_uid;
 
   select lower(coalesce(user_role, '')), trial_started_at, trial_ends_at,
-         subscription_plan, subscription_status, subscription_expires_at, active_bundle
-    into v_role, v_trial_start, v_trial_end, v_plan, v_status, v_plan_exp, v_bundle
+         subscription_plan, subscription_status, subscription_expires_at, active_bundle, coalesce(extra_storage_gb, 0)
+    into v_role, v_trial_start, v_trial_end, v_plan, v_status, v_plan_exp, v_bundle, v_extra_gb
   from public.profiles where id = v_owner;
 
   v_is_admin := exists (select 1 from public.profiles where id = v_uid and role = 'admin');
@@ -146,6 +149,12 @@ begin
   end if;
 
   v_max_ws := public.get_owner_workspace_limit(v_owner);
+  v_storage_gb := case lower(coalesce(v_bundle, ''))
+    when 'firm_unlimited'   then 50
+    when 'practice_pro'     then 25
+    when 'practice_starter' then 10
+    else 2
+  end + coalesce(v_extra_gb, 0);
 
   return jsonb_build_object(
     'trial_started_at', v_trial_start,
@@ -154,6 +163,7 @@ begin
     'is_team_member',   v_member,
     'is_admin',         v_is_admin,
     'max_workspaces',   v_max_ws,
+    'storage_limit_gb', case when v_is_admin then null else v_storage_gb end,
     'active_bundle',    v_bundle,
     'server_now',       now()
   );
@@ -188,7 +198,12 @@ begin
     raise exception 'Request already %', v_req.status;
   end if;
 
-  if v_req.modules is not null and coalesce(array_length(v_req.modules, 1), 0) > 0 then
+  if lower(coalesce(v_req.plan, '')) = 'storage_10gb' then
+    -- High-Volume Storage Pack (+10 GB add-on)
+    update public.profiles
+       set extra_storage_gb = coalesce(extra_storage_gb, 0) + 10
+     where id = v_req.user_id;
+  elsif v_req.modules is not null and coalesce(array_length(v_req.modules, 1), 0) > 0 then
     v_interval := case v_req.billing_cycle when 'annual' then interval '365 days' else interval '30 days' end;
     foreach v_mod in array v_req.modules loop
       if not (v_mod = any (v_allowed)) then

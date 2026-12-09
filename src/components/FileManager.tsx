@@ -5,7 +5,7 @@ import { usePermission } from '../lib/teamPermissions';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
+import { useEntitlements, isFreeTierOnly, getStorageLimitBytes } from '../lib/subscription';
 import { AppFolder, AppFile } from '../types';
 import { parsePdf } from '../lib/pdfParser';
 import { parseBankStatement, type BankTxn } from '../lib/bankImport';
@@ -65,11 +65,14 @@ export function FileManager() {
   const { isAdmin } = useAuth();
   const entitlements = useEntitlements();
   const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
+  const storageLimitBytes = getStorageLimitBytes(entitlements, isAdmin);
   const canAddFiles = !freeTierOnly && canFilesAction('add') && canFilesDropdown('file_action', 'upload');
   const canEditFiles = canFilesAction('edit');
   const canDownloadFiles = canFilesAction('download') && canFilesDropdown('file_action', 'download');
 
   const { currentClient, saveFolder, deleteFolder, saveFile, deleteFile, showToast } = useAccounting();
+  const usedStorageBytes = (currentClient?.files || []).reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+  const storageFull = storageLimitBytes !== null && storageLimitBytes > 0 && usedStorageBytes >= storageLimitBytes;
   const [selectedFolderId, setSelectedFolderId] = useState<string>('');
   const [newFolderName, setNewFolderName] = useState('');
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
@@ -139,13 +142,18 @@ export function FileManager() {
   // native capture="environment" fallback).
   const autoUploadPhoto = useCallback(async (file: File) => {
     if (!canAddFiles) { showToast('You do not have permission to upload files.'); return; }
+    if (storageFull) { showToast('Storage quota reached. Add a +10 GB Storage Pack in Plan & Billing.'); return; }
     let compressed = file;
     if (file.type.startsWith('image/') && file.type !== 'image/svg+xml') {
       try {
         compressed = await imageCompression(file, {
-          maxSizeMB: 0.75, maxWidthOrHeight: 2400, useWebWorker: true, initialQuality: 0.85,
+          maxSizeMB: 0.25, maxWidthOrHeight: 1600, useWebWorker: true, initialQuality: 0.78,
         });
       } catch { compressed = file; }
+    }
+    if (storageLimitBytes !== null && usedStorageBytes + compressed.size > storageLimitBytes) {
+      showToast('This photo exceeds your plan storage quota. Upgrade storage in Plan & Billing.');
+      return;
     }
     if (compressed.size > 800 * 1024) {
       showToast('Photo too large (max 800KB after compression)');
@@ -423,10 +431,10 @@ export function FileManager() {
       if (originalFile.type.startsWith('image/') && originalFile.type !== 'image/svg+xml') {
         try {
           file = await imageCompression(originalFile, {
-            maxSizeMB: 0.75,
-            maxWidthOrHeight: 2400,
+            maxSizeMB: 0.25,
+            maxWidthOrHeight: 1600,
             useWebWorker: true,
-            initialQuality: 0.85,
+            initialQuality: 0.78,
           });
         } catch {
           // Fall back to the original image if compression is unavailable.
@@ -528,6 +536,11 @@ export function FileManager() {
       });
     }
 
+    const batchBytes = newFiles.reduce((s, f) => s + (Number(f.size) || 0), 0);
+    if (storageLimitBytes !== null && usedStorageBytes + batchBytes > storageLimitBytes) {
+      showToast('Upload exceeds your plan storage quota. Add a +10 GB Storage Pack in Plan & Billing.');
+      return;
+    }
     for (const file of newFiles) {
       await saveFile(file);
     }
@@ -667,6 +680,31 @@ export function FileManager() {
           >
             Upgrade Plan
           </button>
+        </div>
+      )}
+      {!freeTierOnly && storageLimitBytes !== null && storageLimitBytes > 0 && (
+        <div className="mx-4 md:mx-6 mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/70 px-4 py-2.5 text-xs">
+          <div className="flex items-center gap-3 flex-1 min-w-[200px]">
+            <span className="font-bold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+              Storage: {(usedStorageBytes / (1024 * 1024)).toFixed(1)} MB / {(storageLimitBytes / (1024 * 1024 * 1024)).toFixed(0)} GB
+            </span>
+            <div className="flex-1 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden max-w-xs">
+              <div
+                className={`h-full rounded-full transition-all ${usedStorageBytes / storageLimitBytes > 0.85 ? 'bg-amber-500' : 'bg-cyan-600'}`}
+                style={{ width: `${Math.min(100, Math.round((usedStorageBytes / storageLimitBytes) * 100))}%` }}
+              />
+            </div>
+            <span className="text-[11px] text-slate-400 hidden sm:inline">Receipts auto-compressed</span>
+          </div>
+          {usedStorageBytes / storageLimitBytes > 0.75 && (
+            <button
+              type="button"
+              onClick={() => navigate('/plan-billing')}
+              className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline"
+            >
+              Add +10 GB (₱299/mo)
+            </button>
+          )}
         </div>
       )}
       {!fixedCategory && (

@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, AlertTriangle, Lock, Clock, Sparkles, Briefcase } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Lock, Clock, Sparkles, Briefcase, HardDrive } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import {
   useEntitlements, loadEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded, moduleAccess,
 } from '../lib/subscription';
 import {
-  PAID_MODULES, CORE_MODULE, ANNUAL_MONTHS_CHARGED, quote, orderFromSelection, orderFromBundle,
+  PAID_MODULES, CORE_MODULE, ANNUAL_MONTHS_CHARGED, STORAGE_ADDON_PACK, quote, orderFromSelection, orderFromBundle, orderFromStoragePack,
   peso, recommendedBundleId, isModuleId, getModule, bundlesForRole, isAccountantRole,
   isModuleAvailableForRole, type BillingCycle, type ModuleId, type PaymentOrder,
 } from '../lib/modules';
@@ -167,7 +167,7 @@ export function PlanAndModules() {
                     <div className="text-sm font-black text-slate-800 dark:text-slate-100">{b.label}</div>
                     <div className="text-[11px] text-slate-400">{b.tagline}</div>
                     <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1">{price(b.monthly)}</div>
-                    <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">{capLabel}</div>
+                    <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">{capLabel} · {b.storageGb} GB storage</div>
                     {savings > 0 && (
                       <div className="text-[10px] text-slate-400 mt-0.5">Save {peso(savings)}/mo vs. buying separately</div>
                     )}
@@ -274,6 +274,30 @@ export function PlanAndModules() {
             className="px-5 py-2 text-xs font-bold rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {pending !== null ? 'Payment Pending' : 'Subscribe'}
+          </button>
+        </div>
+      )}
+
+      {canBuy && (
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
+          <div className="flex items-start gap-3 min-w-0">
+            <HardDrive className="w-5 h-5 text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
+            <div>
+              <div className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                {STORAGE_ADDON_PACK.label} <span className="text-cyan-600 dark:text-cyan-400">· {price(STORAGE_ADDON_PACK.monthly)}</span>
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {STORAGE_ADDON_PACK.tagline}. Paid plans include unlimited transactions; add extra storage only when you need it.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={pending !== null}
+            onClick={() => setOrder(orderFromStoragePack(cycle))}
+            className="px-4 py-2 text-xs font-bold rounded-xl border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 disabled:opacity-50"
+          >
+            {pending !== null ? 'Payment Pending' : 'Add +10 GB Storage'}
           </button>
         </div>
       )}

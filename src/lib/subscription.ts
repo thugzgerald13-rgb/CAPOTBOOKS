@@ -13,6 +13,7 @@ import { supabase } from './supabase';
 import {
   ALL_PAID_MODULE_IDS,
   BUSINESS_MAX_WORKSPACES,
+  DEFAULT_PAID_STORAGE_GB,
   isAccountantRole,
   isModuleId,
   type ModuleId,
@@ -36,6 +37,8 @@ export interface EntitlementState {
   maxWorkspaces: number | null;
   /** Active bundle id recorded on the owner profile (e.g. 'practice_starter'). */
   activeBundle: string | null;
+  /** Server-enforced receipt/file storage quota in GB (`null` = unlimited). */
+  storageLimitGb: number | null;
   /** serverNow - clientNow at fetch time; keeps expiry checks honest if the device clock is wrong. */
   clockSkewMs: number;
 }
@@ -50,6 +53,7 @@ const EMPTY: EntitlementState = {
   paid: {},
   maxWorkspaces: 1,
   activeBundle: null,
+  storageLimitGb: DEFAULT_PAID_STORAGE_GB,
   clockSkewMs: 0,
 };
 
@@ -153,6 +157,15 @@ export function canCreateWorkspace(
  * Is `id` usable right now? Core is always true. Paid modules require a confirmed
  * server entitlement or active trial; an unavailable entitlement service fails closed.
  */
+/** Effective receipt/file storage cap in bytes (`null` = unlimited, `0` = uploads locked on Free Core). */
+export function getStorageLimitBytes(s: EntitlementState, isAdmin = false): number | null {
+  if (isAdmin || s.isServerAdmin) return null;
+  if (isFreeTierOnly(s, isAdmin)) return 0;
+  if (s.storageLimitGb === null) return null;
+  const gb = s.storageLimitGb > 0 ? s.storageLimitGb : DEFAULT_PAID_STORAGE_GB;
+  return gb * 1024 * 1024 * 1024;
+}
+
 export function isModuleUnlocked(s: EntitlementState, id: ModuleKey, isAdmin = false): boolean {
   if (id === 'core' || isAdmin || s.isServerAdmin) return true;
   if (s.status !== 'ready') return false;
@@ -185,6 +198,9 @@ function parse(userId: string, raw: any): EntitlementState {
     }
   }
   const rawMax = raw?.max_workspaces;
+  const rawStorage = raw?.storage_limit_gb;
+  const storageLimitGb =
+    rawStorage === null ? null : typeof rawStorage === 'number' && Number.isFinite(rawStorage) ? rawStorage : DEFAULT_PAID_STORAGE_GB;
   const maxWorkspaces =
     rawMax === null ? null : typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : 1;
 
@@ -198,6 +214,7 @@ function parse(userId: string, raw: any): EntitlementState {
     paid,
     maxWorkspaces,
     activeBundle: raw?.active_bundle ? String(raw.active_bundle) : null,
+    storageLimitGb,
     clockSkewMs: serverNow - Date.now(),
   };
 }

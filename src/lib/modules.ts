@@ -14,6 +14,15 @@ export type BillingCycle = 'monthly' | 'annual';
 
 export const FREE_TIER_MONTHLY_TX_LIMIT = 30;
 export const BUSINESS_MAX_WORKSPACES = 1;
+export const DEFAULT_PAID_STORAGE_GB = 2;
+
+export const STORAGE_ADDON_PACK = {
+  id: 'storage_10gb',
+  label: 'High-Volume Storage Pack (+10 GB)',
+  tagline: 'Extra receipt & document storage for high-volume businesses (500+ purchases & sales/mo)',
+  monthly: 299,
+  addedGb: 10,
+} as const;
 
 export interface ModuleDef {
   id: ModuleId;
@@ -130,6 +139,8 @@ export interface BundleDef {
   audience: 'owner' | 'accountant';
   /** Maximum client workspaces included. `null` means unlimited. */
   maxWorkspaces: number | null;
+  /** Included receipt/file storage quota in GB. */
+  storageGb: number;
 }
 
 export const BUNDLES: BundleDef[] = [
@@ -137,49 +148,54 @@ export const BUNDLES: BundleDef[] = [
   {
     id: 'essentials',
     label: 'Business Essentials',
-    tagline: 'Books, financial reports and invoicing for 1 business',
+    tagline: 'Unlimited transactions · Books, reports & invoicing (1 business)',
     modules: ['accounting_books', 'reports', 'billing'],
     monthly: 699,
     audience: 'owner',
     maxWorkspaces: 1,
+    storageGb: 2,
   },
   {
     id: 'retail',
     label: 'Retail & Trading',
-    tagline: 'Essentials plus inventory & COGS tracking for 1 business',
+    tagline: 'Unlimited transactions · Essentials + inventory & COGS (1 business)',
     modules: ['accounting_books', 'reports', 'billing', 'inventory'],
     monthly: 949,
     audience: 'owner',
     maxWorkspaces: 1,
+    storageGb: 2,
   },
 
   // ---- Accounting Firm & Bookkeeper Tiers (All 6 modules + multi-client capacity) ----
   {
     id: 'practice_starter',
     label: 'Practice Starter',
-    tagline: 'All 6 modules + BIR compliance · Up to 10 client workspaces',
+    tagline: 'All 6 modules + BIR compliance · Up to 10 clients · Unlimited tx',
     modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'],
     monthly: 1999,
     audience: 'accountant',
     maxWorkspaces: 10,
+    storageGb: 10,
   },
   {
     id: 'practice_pro',
     label: 'Practice Pro',
-    tagline: 'All 6 modules + BIR compliance · Up to 30 client workspaces',
+    tagline: 'All 6 modules + BIR compliance · Up to 30 clients · Unlimited tx',
     modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'],
     monthly: 3499,
     audience: 'accountant',
     maxWorkspaces: 30,
+    storageGb: 25,
   },
   {
     id: 'firm_unlimited',
     label: 'Firm Unlimited',
-    tagline: 'All 6 modules + BIR compliance · Unlimited client workspaces',
+    tagline: 'All 6 modules + BIR compliance · Unlimited clients & transactions',
     modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'],
     monthly: 5499,
     audience: 'accountant',
     maxWorkspaces: null,
+    storageGb: 50,
   },
 ];
 
@@ -267,6 +283,18 @@ export interface PaymentOrder {
 }
 
 /** Build an exact PaymentOrder directly from a chosen bundle (preserves client-tier pricing). */
+/** Build a PaymentOrder for the +10 GB High-Volume Storage Pack add-on. */
+export function orderFromStoragePack(cycle: BillingCycle): PaymentOrder {
+  const total = cycle === 'annual' ? STORAGE_ADDON_PACK.monthly * ANNUAL_MONTHS_CHARGED : STORAGE_ADDON_PACK.monthly;
+  return {
+    label: STORAGE_ADDON_PACK.label,
+    modules: ['accounting_books'],
+    cycle,
+    amount: total,
+    bundleId: STORAGE_ADDON_PACK.id,
+  };
+}
+
 export function orderFromBundle(bundle: BundleDef, cycle: BillingCycle): PaymentOrder {
   const total = cycle === 'annual' ? bundle.monthly * ANNUAL_MONTHS_CHARGED : bundle.monthly;
   return {
