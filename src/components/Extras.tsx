@@ -21,6 +21,7 @@ import { parseBirCorDocument, BirCorExtractionResult } from '../lib/birCorParser
 import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { TaxpayerComplianceBlueprintCard } from './TaxpayerComplianceBlueprintCard';
 import { saveShowAllPages } from '../lib/workspaceVisibility';
+import { getOptionalAdditionalBirFormOptions, OPTIONAL_ADDITIONAL_BIR_FORMS } from '../lib/eBirForms';
 
 export function Extras() {
   useFeatureVisibility();
@@ -718,34 +719,68 @@ export function Extras() {
 
               <div className="mb-4">
                 <label className="form-label">Additional BIR / eBIR Forms (optional):</label>
-                <div className="flex gap-2 mb-2">
-                  <input
-                    type="text"
-                    value={birFormInput}
-                    onChange={e => setBirFormInput(e.target.value.toUpperCase())}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const code = birFormInput.trim();
-                        if (code) { setEditingClient(current => current ? { ...current, additionalBirForms: [...(current.additionalBirForms || []), code] } : current); setBirFormInput(''); }
-                      }
-                    }}
-                    placeholder="e.g. 1702MX, 2000, 1604-F"
-                    className="form-input flex-1 font-mono"
-                  />
-                  <button type="button" onClick={() => { const code = birFormInput.trim(); if (code) { setEditingClient(current => current ? { ...current, additionalBirForms: [...(current.additionalBirForms || []), code] } : current); setBirFormInput(''); } }} className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded">Add</button>
-                </div>
+                {(() => {
+                  const availableOptions = getOptionalAdditionalBirFormOptions(
+                    editingClient.taxpayerClassification,
+                    editingClient.additionalBirForms || [],
+                  );
+                  const groups = ['Withholding Tax', 'DST, Excise, Transfer & Special Forms'] as const;
+                  const addSelectedForm = (selectedCode: string) => {
+                    const code = selectedCode.trim().toUpperCase();
+                    if (!code || code === '1601-C' || code === '1601C') return;
+                    setEditingClient(current => {
+                      if (!current) return current;
+                      const prev = current.additionalBirForms || [];
+                      if (prev.some(c => c.trim().toUpperCase() === code)) return current;
+                      return { ...current, additionalBirForms: [...prev, code] };
+                    });
+                    setBirFormInput('');
+                  };
+                  return (
+                    <div className="flex gap-2 mb-2">
+                      <select
+                        value={birFormInput}
+                        onChange={e => setBirFormInput(e.target.value)}
+                        className="form-input flex-1 text-xs"
+                      >
+                        <option value="">Select additional BIR / eBIR form…</option>
+                        {groups.map(group => {
+                          const items = availableOptions.filter(item => item.group === group);
+                          if (!items.length) return null;
+                          return (
+                            <optgroup key={group} label={group}>
+                              {items.map(item => (
+                                <option key={item.code} value={item.code}>{item.label}</option>
+                              ))}
+                            </optgroup>
+                          );
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!birFormInput}
+                        onClick={() => addSelectedForm(birFormInput)}
+                        className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold rounded shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  );
+                })()}
                 {(editingClient.additionalBirForms || []).length > 0 && (
                   <div className="flex flex-wrap gap-2">
-                    {(editingClient.additionalBirForms || []).map(code => (
-                      <span key={code} className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-200 rounded text-xs font-mono font-bold">
-                        {code}
-                        <button type="button" onClick={() => setEditingClient(current => current ? { ...current, additionalBirForms: (current.additionalBirForms || []).filter(c => c !== code) } : current)} className="hover:text-red-600 leading-none">×</button>
-                      </span>
-                    ))}
+                    {(editingClient.additionalBirForms || []).map(code => {
+                      const matched = OPTIONAL_ADDITIONAL_BIR_FORMS.find(f => f.code.toUpperCase() === code.trim().toUpperCase());
+                      return (
+                        <span key={code} title={matched?.label || code} className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-200 rounded text-xs font-mono font-bold">
+                          {code}
+                          <button type="button" onClick={() => setEditingClient(current => current ? { ...current, additionalBirForms: (current.additionalBirForms || []).filter(c => c !== code) } : current)} className="hover:text-red-600 leading-none">×</button>
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
-                <p className="text-[10px] text-slate-400 mt-1">Forms added here always appear as applicable in the eBIRForms page, alongside the forms auto-detected from your taxpayer classification, VAT type, and income-tax regime.</p>
+                <p className="text-[10px] text-slate-400 mt-1">Forms added here always appear as applicable in the eBIRForms page, alongside the forms auto-detected from your taxpayer classification, VAT type, and income-tax regime. (1601-C is managed via the With Employees option.)</p>
               </div>
 
               <div className="mb-4">
@@ -1472,34 +1507,68 @@ export function Extras() {
 
               <div className="mb-4">
                 <label className="form-label">Additional BIR / eBIR Forms (optional):</label>
-                <div className="flex gap-2 mb-2">
-                  <input
-                    type="text"
-                    value={birFormInput}
-                    onChange={e => setBirFormInput(e.target.value.toUpperCase())}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        const code = birFormInput.trim();
-                        if (code) { setEditingBusiness(current => current ? { ...current, additionalBirForms: [...(current.additionalBirForms || []), code] } : current); setBirFormInput(''); }
-                      }
-                    }}
-                    placeholder="e.g. 1702MX, 2000, 1604-F"
-                    className="form-input flex-1 font-mono"
-                  />
-                  <button type="button" onClick={() => { const code = birFormInput.trim(); if (code) { setEditingBusiness(current => current ? { ...current, additionalBirForms: [...(current.additionalBirForms || []), code] } : current); setBirFormInput(''); } }} className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded">Add</button>
-                </div>
+                {(() => {
+                  const availableOptions = getOptionalAdditionalBirFormOptions(
+                    editingBusiness.taxpayerClassification,
+                    editingBusiness.additionalBirForms || [],
+                  );
+                  const groups = ['Withholding Tax', 'DST, Excise, Transfer & Special Forms'] as const;
+                  const addSelectedForm = (selectedCode: string) => {
+                    const code = selectedCode.trim().toUpperCase();
+                    if (!code || code === '1601-C' || code === '1601C') return;
+                    setEditingBusiness(current => {
+                      if (!current) return current;
+                      const prev = current.additionalBirForms || [];
+                      if (prev.some(c => c.trim().toUpperCase() === code)) return current;
+                      return { ...current, additionalBirForms: [...prev, code] };
+                    });
+                    setBirFormInput('');
+                  };
+                  return (
+                    <div className="flex gap-2 mb-2">
+                      <select
+                        value={birFormInput}
+                        onChange={e => setBirFormInput(e.target.value)}
+                        className="form-input flex-1 text-xs"
+                      >
+                        <option value="">Select additional BIR / eBIR form…</option>
+                        {groups.map(group => {
+                          const items = availableOptions.filter(item => item.group === group);
+                          if (!items.length) return null;
+                          return (
+                            <optgroup key={group} label={group}>
+                              {items.map(item => (
+                                <option key={item.code} value={item.code}>{item.label}</option>
+                              ))}
+                            </optgroup>
+                          );
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!birFormInput}
+                        onClick={() => addSelectedForm(birFormInput)}
+                        className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold rounded shrink-0"
+                      >
+                        Add
+                      </button>
+                    </div>
+                  );
+                })()}
                 {(editingBusiness.additionalBirForms || []).length > 0 && (
                   <div className="flex flex-wrap gap-2">
-                    {(editingBusiness.additionalBirForms || []).map(code => (
-                      <span key={code} className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-200 rounded text-xs font-mono font-bold">
-                        {code}
-                        <button type="button" onClick={() => setEditingBusiness(current => current ? { ...current, additionalBirForms: (current.additionalBirForms || []).filter(c => c !== code) } : current)} className="hover:text-red-600 leading-none">×</button>
-                      </span>
-                    ))}
+                    {(editingBusiness.additionalBirForms || []).map(code => {
+                      const matched = OPTIONAL_ADDITIONAL_BIR_FORMS.find(f => f.code.toUpperCase() === code.trim().toUpperCase());
+                      return (
+                        <span key={code} title={matched?.label || code} className="inline-flex items-center gap-1 px-2 py-1 bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-200 rounded text-xs font-mono font-bold">
+                          {code}
+                          <button type="button" onClick={() => setEditingBusiness(current => current ? { ...current, additionalBirForms: (current.additionalBirForms || []).filter(c => c !== code) } : current)} className="hover:text-red-600 leading-none">×</button>
+                        </span>
+                      );
+                    })}
                   </div>
                 )}
-                <p className="text-[10px] text-slate-400 mt-1">Forms added here always appear as applicable in the eBIRForms page, alongside the forms auto-detected from your taxpayer classification, VAT type, and income-tax regime.</p>
+                <p className="text-[10px] text-slate-400 mt-1">Forms added here always appear as applicable in the eBIRForms page, alongside the forms auto-detected from your taxpayer classification, VAT type, and income-tax regime. (1601-C is managed via the With Employees option.)</p>
               </div>
 
               <div className="mb-4">
