@@ -254,8 +254,10 @@ export function Extras() {
       // Stay on the form (grayed out) only after Supabase confirms the save.
       setIsNewClient(false);
       setIsClientLocked(true);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Client profile save failed:', error);
+      const detail = error?.message ? ` (${error.message})` : '';
+      showToast(`Could not update client profile${detail}. Please try again.`);
     }
   };
 
@@ -984,8 +986,6 @@ export function Extras() {
                 </div>
               </div>
 
-              <TaxpayerComplianceBlueprintCard entity={editingClient} userRole={userRole} isAdmin={isAdmin} />
-
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end mb-6">
                 <div className="sm:col-span-3">
                   <label className="form-label">RDO Code:</label>
@@ -1037,6 +1037,10 @@ export function Extras() {
                 </div>
               </div>
             </fieldset>
+
+            <div className="px-4 mt-2">
+              <TaxpayerComplianceBlueprintCard entity={editingClient} userRole={userRole} isAdmin={isAdmin} />
+            </div>
 
             {/* Form Footer */}
             <div className="border-t border-slate-300 dark:border-slate-700 pt-4 flex justify-end gap-3 px-4">
@@ -1709,8 +1713,6 @@ export function Extras() {
                 </div>
               </div>
 
-              <TaxpayerComplianceBlueprintCard entity={editingBusiness} userRole={userRole} isAdmin={isAdmin} />
-
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end mb-6">
                 <div className="sm:col-span-3">
                   <label className="form-label">RDO Code:</label>
@@ -1762,6 +1764,10 @@ export function Extras() {
                 </div>
               </div>
             </fieldset>
+
+            <div className="px-4 mt-2">
+              <TaxpayerComplianceBlueprintCard entity={editingBusiness} userRole={userRole} isAdmin={isAdmin} />
+            </div>
 
             {/* Form Footer */}
             {!isBusinessLocked && missingBusinessRequired.length > 0 && (

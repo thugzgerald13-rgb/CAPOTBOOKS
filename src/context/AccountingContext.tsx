@@ -410,21 +410,85 @@ const selectSingleClientRow = async (clientId: string, ownerId: string) => {
   return supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('id', clientId).eq('user_id', ownerId).maybeSingle();
 };
 
+const extractMissingClientColName = (error: any): string | null => {
+  const msg = `${String(error?.message || '')} ${String(error?.details || '')} ${String(error?.hint || '')}`;
+  const m1 = msg.match(/Could not find the '([a-zA-Z0-9_]+)' column/i);
+  if (m1) return m1[1];
+  const m2 = msg.match(/column ["']?([a-zA-Z0-9_]+)["']? of relation ["']?clients["']? does not exist/i);
+  if (m2) return m2[1];
+  return null;
+};
+
 const upsertClientParentRow = async (rowWithExtendedCols: Record<string, any>) => {
   writeClientProfileFlags(String(rowWithExtendedCols.id), {
     hasEmployees: rowWithExtendedCols.has_employees,
     isTopWithholdingAgent: rowWithExtendedCols.is_top_withholding_agent,
   });
-  const stripExtended = (r: Record<string, any>) => {
-    const { has_employees: _he, is_top_withholding_agent: _twa, ...rest } = r;
-    return rest;
-  };
-  if (clientsExtendedColsSupported) {
-    const res = await supabase.from('clients').upsert(rowWithExtendedCols, { onConflict: 'id' });
-    if (!res.error || !isMissingExtendedClientColError(res.error)) return res;
-    clientsExtendedColsSupported = false;
+  const payload: Record<string, any> = { ...rowWithExtendedCols };
+  if (!clientsExtendedColsSupported) {
+    delete payload.has_employees;
+    delete payload.is_top_withholding_agent;
   }
-  return supabase.from('clients').upsert(stripExtended(rowWithExtendedCols), { onConflict: 'id' });
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const res = await supabase.from('clients').upsert(payload, { onConflict: 'id' });
+    if (!res.error) return res;
+    if (!isMissingExtendedClientColError(res.error)) return res;
+    const missingCol = extractMissingClientColName(res.error);
+    if (missingCol && missingCol in payload) {
+      if (missingCol === 'has_employees' || missingCol === 'is_top_withholding_agent') {
+        clientsExtendedColsSupported = false;
+      }
+      delete payload[missingCol];
+      continue;
+    }
+    if ('has_employees' in payload || 'is_top_withholding_agent' in payload) {
+      clientsExtendedColsSupported = false;
+      delete payload.has_employees;
+      delete payload.is_top_withholding_agent;
+      continue;
+    }
+    return res;
+  }
+  return supabase.from('clients').upsert(payload, { onConflict: 'id' });
+};
+
+/**
+ * Updates an existing client row in-place using `.update().eq('id', id)` rather than
+ * `.upsert()`, avoiding BEFORE INSERT seat-limit triggers and INSERT-only RLS policies
+ * when an accountant/bookkeeper updates an existing or shared client profile.
+ */
+const updateClientParentRow = async (id: string, rowWithExtendedCols: Record<string, any>) => {
+  writeClientProfileFlags(String(id), {
+    hasEmployees: rowWithExtendedCols.has_employees,
+    isTopWithholdingAgent: rowWithExtendedCols.is_top_withholding_agent,
+  });
+  const { id: _id, user_id: _uid, ...updateCols } = rowWithExtendedCols;
+  const payload: Record<string, any> = { ...updateCols };
+  if (!clientsExtendedColsSupported) {
+    delete payload.has_employees;
+    delete payload.is_top_withholding_agent;
+  }
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const res = await supabase.from('clients').update(payload).eq('id', id);
+    if (!res.error) return res;
+    if (!isMissingExtendedClientColError(res.error)) return res;
+    const missingCol = extractMissingClientColName(res.error);
+    if (missingCol && missingCol in payload) {
+      if (missingCol === 'has_employees' || missingCol === 'is_top_withholding_agent') {
+        clientsExtendedColsSupported = false;
+      }
+      delete payload[missingCol];
+      continue;
+    }
+    if ('has_employees' in payload || 'is_top_withholding_agent' in payload) {
+      clientsExtendedColsSupported = false;
+      delete payload.has_employees;
+      delete payload.is_top_withholding_agent;
+      continue;
+    }
+    return res;
+  }
+  return supabase.from('clients').update(payload).eq('id', id);
 };
 
 // ---------------------------------------------------------------------------
@@ -2379,7 +2443,7 @@ export function AccountingProvider({
       is_top_withholding_agent: clientData.isTopWithholdingAgent ?? null,
       updated_at: new Date().toISOString(),
     };
-    const { error } = await upsertClientParentRow(row);
+    const { error } = await updateClientParentRow(id, row);
     if (error) throw error;
     clearNormalizedClientCache(id);
   };

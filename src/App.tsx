@@ -139,11 +139,6 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [denied, featureLocked, path]);
 
-  if (denied || featureLocked) return <Navigate to="/" replace />;
-  if (moduleId && !isAdmin && isResolving(ent)) return <PageSkeleton />;
-  if (moduleLocked && moduleId) return <ModuleLocked moduleId={moduleId} />;
-  if (annualLocked && moduleId) return <ModuleLocked moduleId={moduleId} annualOnly />;
-
   const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
   const activeEntity = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
   const applicability = isPageApplicableForWorkspace(path, {
@@ -156,6 +151,7 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
     isSwitchedClient,
   });
 
+  // Keep all hooks strictly above conditional returns (Rules of Hooks).
   // When switching clients while standing on a page hidden by the newly selected client's matrix,
   // cleanly redirect back to Dashboard instead of stranding the user on a blocked view.
   const prevClientIdRef = useRef<string | null | undefined>(currentClientId);
@@ -167,6 +163,11 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
       }
     }
   }, [currentClientId, applicability.visible, navigateToPage]);
+
+  if (denied || featureLocked) return <Navigate to="/" replace />;
+  if (moduleId && !isAdmin && isResolving(ent)) return <PageSkeleton />;
+  if (moduleLocked && moduleId) return <ModuleLocked moduleId={moduleId} />;
+  if (annualLocked && moduleId) return <ModuleLocked moduleId={moduleId} annualOnly />;
   if (!applicability.visible) {
     const wf = activeEntity ? resolveBusinessWorkflow(activeEntity) : null;
     return (
