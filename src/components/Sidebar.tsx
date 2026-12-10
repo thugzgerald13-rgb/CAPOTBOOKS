@@ -292,6 +292,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       case 'afs-financial-position':
       case 'afs-income-statements':
       case 'afs-equity-retained-earnings':
+      case 'afs-notes':
       case 'afs-ppe': return 'view_reports';
       case 'account-settings': return null;
       default: return null;
@@ -640,9 +641,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               title={isCollapsed ? "Compliance" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
-                (isFormsOpen || ['compliance-tracker', 'bir-forms', 'eis-center', 'alphalist', 'relief', 'bir-inventory-compliance', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-ppe', 'cashflow'].includes(displayPage)) ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                (isFormsOpen || ['compliance-tracker', 'bir-forms', 'eis-center', 'alphalist', 'relief', 'bir-inventory-compliance', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-notes', 'afs-ppe', 'cashflow'].includes(displayPage)) ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
                 isCollapsed && "md:justify-center md:px-2",
-                (!canAny('view_reports', 'edit_transactions') || !['compliance-tracker','bir-forms','eis-center','alphalist','relief','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe'].some(canUsePage)) && 'hidden'
+                (!canAny('view_reports', 'edit_transactions') || !['compliance-tracker','bir-forms','eis-center','alphalist','relief','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-notes','afs-ppe'].some(canUsePage)) && 'hidden'
               )}
             >
               <div className="flex items-center gap-3">
@@ -765,11 +766,11 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   </AnimatePresence>
                 </div>
                 {/* SEC — nested collapsible; AFS Draft lives under it */}
-                <div className={cn("flex flex-col", !['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe'].some(canUsePage) && 'hidden')}>
+                <div className={cn("flex flex-col", !['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-notes','afs-ppe'].some(canUsePage) && 'hidden')}>
                   <button
                     disabled={!canUse('view_reports')}
                     onClick={() => setIsSecOpen(!isSecOpen)}
-                    className={cn("flex items-center justify-between gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", ['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe','cashflow'].includes(displayPage) && activeIndigo)}
+                    className={cn("flex items-center justify-between gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", ['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-notes','afs-ppe','cashflow'].includes(displayPage) && activeIndigo)}
                   >
                     <span className="flex items-center gap-3">
                       <Building2 className="w-4 h-4" />
@@ -791,7 +792,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                           <button
                             disabled={!canUse('view_reports')}
                             onClick={() => setIsAfsDraftOpen(!isAfsDraftOpen)}
-                            className={cn("flex items-center justify-between gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", ['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe','cashflow'].includes(displayPage) && activeIndigo)}
+                            className={cn("flex items-center justify-between gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", ['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-notes','afs-ppe','cashflow'].includes(displayPage) && activeIndigo)}
                           >
                             <span className="flex items-center gap-3">
                               <FileText className="w-3.5 h-3.5" />
@@ -819,6 +820,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                                 </button>
                                 <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-equity-retained-earnings')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('afs-equity-retained-earnings') && 'hidden')}>
                                   <Scale className="w-3.5 h-3.5" /> Equity & Retained Earnings
+                                </button>
+                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-notes')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('afs-notes') && 'hidden')}>
+                                  <BookText className="w-3.5 h-3.5" /> Notes to Financial Statements
                                 </button>
                                 <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-ppe')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('afs-ppe') && 'hidden')}>
                                   <Wrench className="w-3.5 h-3.5" /> PPE

@@ -98,6 +98,7 @@ const AFS_PAGES = new Set<string>([
   'afs-financial-position',
   'afs-income-statements',
   'afs-equity-retained-earnings',
+  'afs-notes',
   'afs-ppe',
 ]);
 

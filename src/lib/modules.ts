@@ -506,7 +506,7 @@ export function orderFromSelection(
 const ROUTE_MODULES: [RegExp, ModuleId][] = [
   [/^\/(journal-voucher|journal|ledger|subsidiary-ledger|aging-reports|bank-reconciliation|trialbalance|sales-journal|purchase-journal|cash-receipt|cash-disbursement|books)$/, 'accounting_books'],
   [/^\/(pl|balancesheet|cashflow|assetlapsing|reports)$/, 'reports'],
-  [/^\/afs-(financial-position|income-statements|equity-retained-earnings|ppe)$/, 'reports'],
+  [/^\/afs-(financial-position|income-statements|equity-retained-earnings|notes|ppe)$/, 'reports'],
   [/^\/billing$/, 'billing'],
   [/^\/(bir-forms|compliance-tracker|relief|alphalist|eis-center|taxnotes)$/, 'compliance'],
   [/^\/(inventory|bir-inventory-compliance)$/, 'inventory'],
@@ -525,7 +525,7 @@ export function moduleForRoute(path: string): ModuleId | null {
  * (prevents 1-month "tax-season hit-and-run" subscribing and trial dumping).
  */
 const ANNUAL_ONLY_ROUTES: RegExp[] = [
-  /^\/afs-(financial-position|income-statements|equity-retained-earnings|ppe)$/,
+  /^\/afs-(financial-position|income-statements|equity-retained-earnings|notes|ppe)$/,
   /^\/alphalist$/,
   /^\/bir-inventory-compliance$/,
 ];
