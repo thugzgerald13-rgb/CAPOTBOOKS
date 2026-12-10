@@ -18,6 +18,7 @@ import {
 } from '../lib/monthlyAlphalist';
 import { usePermission } from '../lib/teamPermissions';
 import { CompensationAlphalistPanel } from './CompensationAlphalistPanel';
+import { BirCertificatesPanel } from './BirCertificatesPanel';
 import {
   FileSpreadsheet, Plus, Trash2, ShieldCheck, Save, Users, Receipt, Landmark, X, Printer,
   Lock, Unlock, ArrowRightLeft, RotateCcw, RefreshCw, Sparkles, FileDown, CheckCircle2,
@@ -981,6 +982,8 @@ export function Alphalist() {
             <span>1604-C — Compensation &amp; 2316</span>
           </button>
         </div>
+        <BirCertificatesPanel />
+
         <p className="text-xs text-slate-500 -mt-3 no-print">
           {compMode
             ? 'Monthly Payroll Encoder → Auto Annual Summary, Per-Employee BIR Form 2316, 1604-C .DAT / Excel & BIR Submission Packet · BIR Form 1604-C / 2316'
