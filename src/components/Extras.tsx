@@ -19,6 +19,7 @@ import { buildSeededBsData } from '../lib/balanceSheetTemplates';
 import { buildCleanTrialBalance, diagnoseTrialBalance, getAvailableTrialBalanceYears, type TbFixActionTarget } from '../lib/trialBalanceDiagnostics';
 import { parseBirCorDocument, BirCorExtractionResult } from '../lib/birCorParser';
 import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
+import { TaxpayerComplianceBlueprintCard } from './TaxpayerComplianceBlueprintCard';
 
 export function Extras() {
   useFeatureVisibility();
@@ -982,6 +983,8 @@ export function Extras() {
                 </div>
               </div>
 
+              <TaxpayerComplianceBlueprintCard entity={editingClient} userRole={userRole} isAdmin={isAdmin} />
+
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end mb-6">
                 <div className="sm:col-span-3">
                   <label className="form-label">RDO Code:</label>
@@ -1703,6 +1706,8 @@ export function Extras() {
                   </label>
                 </div>
               </div>
+
+              <TaxpayerComplianceBlueprintCard entity={editingBusiness} userRole={userRole} isAdmin={isAdmin} />
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-end mb-6">
                 <div className="sm:col-span-3">
