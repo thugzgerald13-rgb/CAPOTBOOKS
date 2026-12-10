@@ -4,6 +4,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
 import { parseIsoDateParts, lastDayOfMonthUtc } from '../lib/accountingBalances';
+import { useShowAllPages, isPayrollAndCompensationApplicable } from '../lib/workspaceVisibility';
 import {
   downloadBir2307Pdf,
   printBir2307Html,
@@ -20,6 +21,8 @@ export function BirCertificatesPanel() {
   const { currentClient, businessProfile, showToast } = useAccounting();
   const { isAdmin } = useAuth();
   const entitlements = useEntitlements();
+  const [showAllPages] = useShowAllPages();
+  const show2316 = isAdmin || showAllPages || isPayrollAndCompensationApplicable(currentClient || businessProfile);
   const navigate = useNavigate();
   const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
   const requirePaidForExport = () => {
@@ -117,7 +120,7 @@ export function BirCertificatesPanel() {
         };
 
         return (
-          <div className="mb-6 grid grid-cols-1 xl:grid-cols-2 gap-4 print:hidden">
+          <div className={`mb-6 grid grid-cols-1 ${show2316 ? 'xl:grid-cols-2' : ''} gap-4 print:hidden`}>
             {/* BIR Form 2307 Card */}
             <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-3">
               <div className="flex items-center justify-between gap-2">
@@ -173,6 +176,7 @@ export function BirCertificatesPanel() {
             </div>
 
             {/* BIR Form 2316 Quick Generator Card */}
+            {show2316 && (
             <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-3">
               <div>
                 <h3 className="text-sm font-black text-slate-800 dark:text-slate-100">BIR Form 2316 — Compensation Tax Certificate</h3>
@@ -191,6 +195,7 @@ export function BirCertificatesPanel() {
                 <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => printBir2316Html(build2316Payload())} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold disabled:opacity-40">Print 2316</button>
               </div>
             </div>
+            )}
           </div>
         );
       })()}

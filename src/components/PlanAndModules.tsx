@@ -8,10 +8,12 @@ import {
 } from '../lib/subscription';
 import {
   PAID_MODULES, CORE_MODULE, ANNUAL_MONTHS_CHARGED, STORAGE_ADDON_PACK, quote, orderFromSelection, orderFromBundle, orderFromStoragePack,
-  peso, recommendedBundleId, isModuleId, getModule, bundlesForRole, isAccountantRole,
-  isModuleAvailableForRole, taxpayerPriceCategory, taxpayerPriceMultiplier, scaleMonthlyPrice, TAXPAYER_PRICE_LABELS,
+  peso, isModuleId, getModule, isAccountantRole,
+  isModuleAvailableForRole, isModuleApplicableForProfile, getProfileAdaptedModule, bundlesForProfile, recommendedBundleForProfile,
+  taxpayerPriceCategory, taxpayerPriceMultiplier, scaleMonthlyPrice, TAXPAYER_PRICE_LABELS,
   type BillingCycle, type ModuleId, type PaymentOrder,
 } from '../lib/modules';
+import { resolveBusinessWorkflow } from '../lib/taxEngine';
 import { PaymentInstructions } from './PaymentInstructions';
 
 const fmtDate = (iso: string | null | undefined) =>
@@ -26,15 +28,16 @@ interface PendingRequest { modules: string[] | null; billing_cycle: string | nul
 export function PlanAndModules() {
   const { user, userRole, isSubuser, isAdmin } = useAuth();
   const ent = useEntitlements();
-  const { clients } = useAccounting();
+  const { clients, businessProfile } = useAccounting();
 
-  // Taxpayer-category pricing: taken from the owner's PRIMARY (oldest) workspace — same rule as the server.
+  // Taxpayer-category pricing & workflow: taken from the owner's PRIMARY (oldest) workspace — same rule as the server.
   const primaryClient: any = useMemo(() => {
     const list = Object.values(clients || {}) as any[];
-    return list.sort((a, b) => String(a?.createdAt || '9999').localeCompare(String(b?.createdAt || '9999')))[0] || null;
-  }, [clients]);
+    return list.sort((a, b) => String(a?.createdAt || '9999').localeCompare(String(b?.createdAt || '9999')))[0] || businessProfile || null;
+  }, [clients, businessProfile]);
   const priceCategory = taxpayerPriceCategory(primaryClient?.taxpayerClassification, primaryClient?.vatRegistrationType);
   const priceMult = taxpayerPriceMultiplier(primaryClient?.taxpayerClassification, primaryClient?.vatRegistrationType);
+  const activeWorkflow = useMemo(() => (primaryClient ? resolveBusinessWorkflow(primaryClient) : null), [primaryClient]);
 
   const [cycle, setCycle] = useState<BillingCycle>('monthly');
   const [selected, setSelected] = useState<ModuleId[]>([]);
@@ -42,8 +45,11 @@ export function PlanAndModules() {
   const [pending, setPending] = useState<PendingRequest | null>(null);
 
   const isFirm = isAccountantRole(userRole);
-  const visibleBundles = useMemo(() => bundlesForRole(userRole, isAdmin), [userRole, isAdmin]);
-  const recommended = recommendedBundleId(userRole);
+  const visibleBundles = useMemo(
+    () => bundlesForProfile(userRole, primaryClient, isAdmin, ent.paid),
+    [userRole, primaryClient, isAdmin, ent.paid],
+  );
+  const recommended = recommendedBundleForProfile(userRole, primaryClient);
   const trialOn = isTrialActive(ent);
   const trialOver = hasTrialEnded(ent);
   const daysLeft = trialDaysLeft(ent);
@@ -72,15 +78,31 @@ export function PlanAndModules() {
     const buy = params?.get('buy') || null;
     const reqCycle = params?.get('cycle');
     if (reqCycle === 'annual') setCycle('annual');
-    if (buy && isModuleId(buy) && !HIDDEN_BILLING_MODULES.has(buy) && isModuleAvailableForRole(buy, userRole, isAdmin)) {
+    if (
+      buy &&
+      isModuleId(buy) &&
+      !HIDDEN_BILLING_MODULES.has(buy) &&
+      (isModuleApplicableForProfile(buy, userRole, primaryClient, isAdmin).applicable || Boolean(ent.paid[buy]))
+    ) {
       setSelected([buy]);
       setTimeout(() => document.getElementById('plan-modules')?.scrollIntoView({ behavior: 'smooth' }), 50);
     }
-  }, [userRole, isAdmin]);
+  }, [userRole, primaryClient, isAdmin, ent.paid]);
+
+  // Strip unpaid modules that become inapplicable when the owner updates their profile
+  useEffect(() => {
+    setSelected((cur) => {
+      const filtered = cur.filter(
+        (id) => isModuleApplicableForProfile(id, userRole, primaryClient, isAdmin).applicable || Boolean(ent.paid[id]),
+      );
+      return filtered.length === cur.length ? cur : filtered;
+    });
+  }, [userRole, primaryClient, isAdmin, ent.paid]);
 
   const q = useMemo(() => quote(selected, cycle, userRole, priceMult), [selected, cycle, userRole, priceMult]);
   const toggle = (id: ModuleId) => {
     if (!isModuleAvailableForRole(id, userRole, isAdmin)) return;
+    if (!isModuleApplicableForProfile(id, userRole, primaryClient, isAdmin).applicable && !ent.paid[id]) return;
     setSelected((cur) => {
       const next = new Set(cur);
       if (next.has(id)) next.delete(id); else next.add(id);
@@ -156,16 +178,44 @@ export function PlanAndModules() {
           </div>
 
           {!isFirm && (
-            <div className="rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/20 px-3 py-2 text-[11px] text-indigo-700 dark:text-indigo-300">
-              Business pricing category: <span className="font-black">{TAXPAYER_PRICE_LABELS[priceCategory]}</span>
-              {priceCategory === 'standard'
-                ? ' — set your workspace Taxpayer Classification and VAT status in Account Settings to get category pricing.'
-                : ' — based on your primary workspace’s taxpayer classification and VAT status.'}
+            <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/20 px-3.5 py-2.5 text-[11px] text-indigo-700 dark:text-indigo-300 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-1">
+                <div>
+                  Business pricing &amp; modules configured for:{' '}
+                  <span className="font-black">{TAXPAYER_PRICE_LABELS[priceCategory]}</span>
+                  {priceCategory === 'standard'
+                    ? ' — set your workspace Taxpayer Classification and VAT status in Business Profile to get tailored modules and category pricing.'
+                    : ' — based on your primary workspace’s taxpayer profile.'}
+                </div>
+                {activeWorkflow && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200">
+                      {activeWorkflow.classification} · {activeWorkflow.subClassification.replace(/_/g, ' ')}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200">
+                      {activeWorkflow.vatLabel}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 uppercase">
+                      {activeWorkflow.incomeTaxRegime.replace(/_/g, ' ')}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 capitalize">
+                      EOPT {activeWorkflow.sizeTier} · {activeWorkflow.category} · {activeWorkflow.hasEmployees ? 'With Employees' : 'No Employees'}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => { window.location.hash = '#/business'; }}
+                className="shrink-0 px-2.5 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40"
+              >
+                Edit Business Profile
+              </button>
             </div>
           )}
 
           {/* Bundles */}
-          <div className={`grid gap-3 ${visibleBundles.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
+          <div className={`grid gap-3 ${visibleBundles.length === 1 ? 'md:grid-cols-1 max-w-md' : visibleBundles.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
             {visibleBundles.map((b) => {
               const alaCarte = quote(b.modules, 'monthly', userRole, priceMult).alaCarteMonthly;
               const bundleMonthly = b.audience === 'owner' ? scaleMonthlyPrice(b.monthly, priceMult) : b.monthly;
@@ -198,7 +248,8 @@ export function PlanAndModules() {
                     <ul className="space-y-1 mt-2">
                       {b.modules.map((m) => (
                         <li key={m} className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />{getModule(m).label}
+                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                          {getProfileAdaptedModule(m, primaryClient, userRole).label}
                         </li>
                       ))}
                     </ul>
@@ -220,7 +271,8 @@ export function PlanAndModules() {
 
       {/* Module list */}
       <div className="space-y-2">
-        {PAID_MODULES.filter((m) => !HIDDEN_BILLING_MODULES.has(m.id)).map((m) => {
+        {PAID_MODULES.filter((m) => !HIDDEN_BILLING_MODULES.has(m.id)).map((baseMod) => {
+          const m = getProfileAdaptedModule(baseMod.id, primaryClient, userRole);
           const allowedForRole = isModuleAvailableForRole(m.id, userRole, isAdmin);
           if (!allowedForRole) {
             return (
@@ -244,8 +296,42 @@ export function PlanAndModules() {
             );
           }
 
+          const profileCheck = isModuleApplicableForProfile(m.id, userRole, primaryClient, isAdmin);
           const access = moduleAccess(ent, m.id);
           const paid = ent.paid[m.id];
+
+          if (!profileCheck.applicable && !paid) {
+            return (
+              <div
+                key={m.id}
+                className="flex items-start gap-3 p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/50 opacity-75"
+              >
+                <Lock className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-700 dark:text-slate-200">{m.label}</span>
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                      Not Needed for Current Profile
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {profileCheck.reason}{' '}
+                    <button
+                      type="button"
+                      onClick={() => { window.location.hash = '#/business'; }}
+                      className="text-indigo-600 dark:text-indigo-400 font-bold hover:underline"
+                    >
+                      Change in Business Profile
+                    </button>
+                  </div>
+                </div>
+                <div className="text-xs font-bold text-slate-400 whitespace-nowrap line-through">
+                  {price(isFirm ? m.monthly : scaleMonthlyPrice(m.monthly, priceMult))}
+                </div>
+              </div>
+            );
+          }
+
           const checked = selected.includes(m.id);
           return (
             <label

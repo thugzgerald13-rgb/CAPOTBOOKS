@@ -197,9 +197,9 @@ export const TAX_RATE_CELLS: Record<string, { value: string; text: string }> = {
 };
 
 export interface EBirFormEligibility {
-  /** VAT-registered only (2550 series). */
+  /** VAT-registered or zero-rated only (2550 series). */
   requiresVat?: boolean;
-  /** Non-VAT only; also hidden when taxpayer is on the 8% flat income tax (exempt from percentage tax). */
+  /** Non-VAT percentage tax only; also hidden for VAT-Exempt, Cooperatives, GPPs, 5% GIE, and 8% flat. */
   requiresNonVat?: boolean;
   /** Hide for 8% flat income taxpayers (percentage-tax forms). */
   exemptIf8Percent?: boolean;
@@ -207,10 +207,12 @@ export interface EBirFormEligibility {
   taxpayerType?: 'individual' | 'corporation' | 'any';
   /** Only when the business has employees (compensation withholding / fringe benefit). */
   requiresEmployees?: boolean;
-  /** Only for Top Withholding Agents (or corporations, which are routinely required to withhold). */
+  /** Only for Top Withholding Agents (or corporations / employers). */
   requiresWithholding?: boolean;
   /** EOPT Act (RA 11976) Micro-tier only (Form 1701MS). */
   requiresMicroTier?: boolean;
+  /** Only for Government counterparty businesses (Form 1600-VT). */
+  requiresGovernmentCounterparty?: boolean;
   /** Only for excisable industries (alcohol, tobacco, fuel, mining, automobiles, etc.). */
   requiresExciseIndustry?: boolean;
   /** Situational forms shown in an "Others (as applicable)" group rather than the main list. */
@@ -231,21 +233,21 @@ export interface EBirFormOption {
 }
 
 /**
- * Full eBIRForms v7.9.6.2 form catalog (84 form variants) with eligibility metadata
+ * Full eBIRForms v7.9.6.2 form catalog with eligibility metadata
  * derived from each form's BIR applicability. Filter with getApplicableEBirForms().
  */
 export const EBIR_FORMS: EBirFormOption[] = [
   // ---- Payment (always available) ----
   { id: '0605', title: 'BIR Form 0605 — Payment Form', period: 'adhoc', category: 'payment' },
 
-  // ---- VAT (VAT-registered only; latest 2550Q v2024 — monthly 2550M discontinued) ----
-  { id: '2550Q', title: 'BIR Form 2550Q — Quarterly Value-Added Tax Return', period: 'quarterly', category: 'vat', eligibility: { requiresVat: true }, hiddenReason: 'Requires VAT registration' },
+  // ---- VAT (VAT-registered / zero-rated only; latest 2550Q v2024 — monthly 2550M discontinued) ----
+  { id: '2550Q', title: 'BIR Form 2550Q — Quarterly Value-Added Tax Return', period: 'quarterly', category: 'vat', eligibility: { requiresVat: true }, hiddenReason: 'Requires VAT or Zero-Rated registration' },
 
-  // ---- Percentage Tax (non-VAT, not on 8% flat; monthly 2551M discontinued) ----
-  { id: '2551Q', title: 'BIR Form 2551Q — Quarterly Percentage Tax Return', period: 'quarterly', category: 'percentage', eligibility: { requiresNonVat: true, exemptIf8Percent: true }, hiddenReason: 'Non-VAT only; 8% flat taxpayers are exempt' },
+  // ---- Percentage Tax (non-VAT, not on 8% flat / Exempt / Cooperative / GPP / 5% GIE; monthly 2551M discontinued) ----
+  { id: '2551Q', title: 'BIR Form 2551Q — Quarterly Percentage Tax Return', period: 'quarterly', category: 'percentage', eligibility: { requiresNonVat: true, exemptIf8Percent: true }, hiddenReason: 'Non-VAT taxpayers subject to percentage tax only' },
 
-  // ---- Individual Income Tax (latest v2018 / EOPT MS) ----
-  { id: '1701Q', title: 'BIR Form 1701Q — Quarterly Income Tax Return (Individual)', period: 'quarterly', category: 'income', eligibility: { taxpayerType: 'individual', exemptIf8Percent: true }, hiddenReason: 'Individual; 8% flat taxpayers file annual only' },
+  // ---- Individual Income Tax (latest v2018 / EOPT MS; 8% flat individuals still file quarterly 1701Q Q1–Q3) ----
+  { id: '1701Q', title: 'BIR Form 1701Q — Quarterly Income Tax Return (Individual)', period: 'quarterly', category: 'income', eligibility: { taxpayerType: 'individual' }, hiddenReason: 'Individual taxpayers only' },
   { id: '1701', title: 'BIR Form 1701 — Annual Income Tax Return (Individual / Mixed Income, Itemized)', period: 'annual', category: 'income', eligibility: { taxpayerType: 'individual' }, hiddenReason: 'Individual taxpayers only' },
   { id: '1701A', title: 'BIR Form 1701A — Annual Income Tax Return (Individual Purely Business/Profession, OSD or 8%)', period: 'annual', category: 'income', eligibility: { taxpayerType: 'individual' }, hiddenReason: 'Individual taxpayers only' },
   { id: '1701MS', title: 'BIR Form 1701MS — Annual Income Tax Return for Micro-Taxpayers (EOPT Act RA 11976)', period: 'annual', category: 'income', eligibility: { taxpayerType: 'individual', requiresMicroTier: true }, hiddenReason: 'EOPT Micro-tier taxpayers only' },
@@ -265,18 +267,45 @@ export const EBIR_FORMS: EBirFormOption[] = [
   { id: '1601-EQ', title: 'BIR Form 1601-EQ — Quarterly Remittance of Creditable/Expanded Withholding Tax', period: 'quarterly', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Required for Top Withholding Agents / corporations' },
   { id: '1604-E', title: 'BIR Form 1604-E — Annual Information Return of Creditable Income Taxes Withheld (Expanded)', period: 'annual', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Required for Top Withholding Agents / corporations' },
 
+  // ---- Government Money Payments (GMP) Withholding ----
+  { id: '1600-VT', title: 'BIR Form 1600-VT — Monthly Remittance of Value-Added Tax and Other Percentage Taxes Withheld (Government Money Payments)', period: 'monthly', category: 'withholding', eligibility: { requiresGovernmentCounterparty: true }, hiddenReason: 'Government counterparty money payments only' },
+
   // ---- Fringe Benefit Tax (corporations with managerial/supervisory employees) ----
   { id: '1603', title: 'BIR Form 1603 — Quarterly Remittance of Fringe Benefits Tax Withheld', period: 'quarterly', category: 'withholding', eligibility: { taxpayerType: 'corporation', requiresEmployees: true }, hiddenReason: 'Corporations with managerial employees' },
 ];
 
 
-/** Normalize a VAT registration value from either Client.vatType or BusinessProfile.vatRegistrationType. */
-function isVatRegistered(profile: { vatRegistrationType?: string; vatType?: string } | null | undefined): boolean {
-  const v = (profile?.vatRegistrationType || profile?.vatType || '').toString().toLowerCase();
-  return v === 'vat' || v === 'vatable' || v.startsWith('vat');
+/** Normalize a VAT registration value into canonical buckets without matching 'vat-exempt' as VAT. */
+function normalizedVatKind(profile: { vatRegistrationType?: string; vatType?: string } | null | undefined): 'vat' | 'zero-rated' | 'exempt' | 'non-vat' | '' {
+  const v = (profile?.vatRegistrationType || profile?.vatType || '').toString().trim().toLowerCase();
+  if (!v) return '';
+  if (v === 'zero-rated' || v === 'zero rated' || v === 'zerorated') return 'zero-rated';
+  if (v === 'exempt' || v === 'vat-exempt' || v === 'vat exempt') return 'exempt';
+  if (v === 'non-vat' || v === 'non vat' || v === 'nonvat' || v === 'percentage') return 'non-vat';
+  if (v === 'vat' || v === 'vatable' || v === 'vat registered') return 'vat';
+  return '';
 }
 
-/** True when the taxpayer is an individual on the 8% flat income tax (exempt from percentage tax & quarterly ITR). */
+/** True when VAT return (2550Q) applies: VAT-registered or Zero-Rated (never VAT-Exempt or Non-VAT). */
+function isVatRegistered(profile: { vatRegistrationType?: string; vatType?: string } | null | undefined): boolean {
+  const kind = normalizedVatKind(profile);
+  return kind === 'vat' || kind === 'zero-rated';
+}
+
+/** True when Percentage Tax return (2551Q) applies. */
+function isSubjectToPercentageTax(
+  profile: { vatRegistrationType?: string; vatType?: string; percentageTaxRate?: number } | null | undefined,
+  regime: string,
+  subClass: string,
+  flat8: boolean,
+): boolean {
+  if (normalizedVatKind(profile) !== 'non-vat') return false;
+  if (flat8) return false;
+  if (subClass === 'cooperative' || subClass === 'gpp' || regime === 'corp_special_5') return false;
+  return Number(profile?.percentageTaxRate ?? 0.03) > 0;
+}
+
+/** True when the taxpayer is an individual on the 8% flat income tax (exempt from percentage tax). */
 function is8PercentFlat(profile: { incomeTaxRegime?: string; deductionMethod?: string } | null | undefined): boolean {
   return profile?.incomeTaxRegime === '8_percent_flat' || profile?.deductionMethod === 'none_8_percent';
 }
@@ -319,9 +348,9 @@ export interface ApplicableFormsResult {
 
 /**
  * Filter the full eBIRForms catalog by the active business profile:
- * VAT type, income-tax regime (8% flat vs graduated vs corporate), EOPT tier
- * (Micro → 1701MS), employees (compensation withholding), Top Withholding
- * Agent status (expanded/final withholding), and excise industry.
+ * VAT/zero-rated/exempt/non-vat status, income-tax regime (8% flat vs graduated
+ * vs corporate), EOPT tier (Micro → 1701MS), counterparty category (Government → 1600-VT),
+ * employees (compensation withholding), Top Withholding Agent status, and excise industry.
  */
 export function getApplicableEBirForms(
   profile: {
@@ -334,6 +363,8 @@ export function getApplicableEBirForms(
     hasEmployees?: boolean;
     isTopWithholdingAgent?: boolean;
     industry?: string;
+    category?: string;
+    percentageTaxRate?: number;
     additionalBirForms?: string[];
     deductionMethod?: string;
   } | null | undefined,
@@ -343,9 +374,10 @@ export function getApplicableEBirForms(
   const flat8 = is8PercentFlat(profile);
   const individual = isIndividual(profile);
   const corporation = isCorporation(profile);
-  const hasEmployees = !!profile?.hasEmployees;
-  const topWTA = !!profile?.isTopWithholdingAgent;
+  const hasEmployees = profile?.hasEmployees !== false;
+  const topWTA = profile?.isTopWithholdingAgent ?? (profile?.taxpayerTier === 'medium' || profile?.taxpayerTier === 'large');
   const microTier = profile?.taxpayerTier === 'micro';
+  const isGovernment = String(profile?.category || '').trim().toLowerCase() === 'government';
   const excise = isExciseIndustry(profile);
   // Withholding forms: routinely required for Top WTAs, corporations, or any business with employees.
   const requiresWithholding = topWTA || corporation || hasEmployees;
@@ -361,6 +393,7 @@ export function getApplicableEBirForms(
     cooperative: 'corp_gpp_exempt',
   };
   const regime = profile?.incomeTaxRegime || inferredRegimeBySubClass[subClass] || '';
+  const percentageTaxDue = isSubjectToPercentageTax(profile, regime, subClass, flat8);
 
   const routine: EBirFormOption[] = [];
   const adhoc: EBirFormOption[] = [];
@@ -369,14 +402,15 @@ export function getApplicableEBirForms(
   for (const form of EBIR_FORMS) {
     const e = form.eligibility || {};
     let reason = '';
-    if (e.requiresVat && !vat) reason = form.hiddenReason || 'Requires VAT registration';
-    else if (e.requiresNonVat && vat) reason = form.hiddenReason || 'Non-VAT businesses only';
+    if (e.requiresVat && !vat) reason = form.hiddenReason || 'Requires VAT or Zero-Rated registration';
+    else if (e.requiresNonVat && !percentageTaxDue) reason = form.hiddenReason || 'Non-VAT taxpayers subject to percentage tax only';
     else if (e.exemptIf8Percent && flat8) reason = form.hiddenReason || '8% flat taxpayers are exempt from this form';
     else if (e.taxpayerType === 'individual' && !individual) reason = form.hiddenReason || 'Individual taxpayers only';
     else if (e.taxpayerType === 'corporation' && !corporation) reason = form.hiddenReason || 'Corporations/partnerships only';
     else if (e.requiresEmployees && !hasEmployees) reason = form.hiddenReason || 'Requires employees';
     else if (e.requiresWithholding && !requiresWithholding) reason = form.hiddenReason || 'Required for Top Withholding Agents / corporations';
     else if (e.requiresMicroTier && !microTier) reason = form.hiddenReason || 'EOPT Micro-tier only';
+    else if (e.requiresGovernmentCounterparty && !isGovernment) reason = form.hiddenReason || 'Government counterparty money payments only';
     else if (e.requiresExciseIndustry && !excise) reason = form.hiddenReason || 'Excisable-industry only';
     else if (e.corporateRegime && e.corporateRegime.length > 0 && regime && !e.corporateRegime.includes(regime)) reason = form.hiddenReason || 'Does not match selected corporate income-tax regime';
 

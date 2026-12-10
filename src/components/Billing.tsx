@@ -108,11 +108,34 @@ export function Billing() {
   const [customerName, setCustomerName] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
+  const billingVatReg = String(currentClient?.vatRegistrationType || '').toLowerCase();
+  const billingVatOptions = (() => {
+    const allOptions = [
+      { value: 'VATable', label: 'VATable (12% VAT-inclusive)' },
+      { value: 'Non-VAT', label: 'Non-VAT (No Output VAT)' },
+      { value: 'VAT Exempt', label: 'VAT Exempt' },
+      { value: 'Zero-Rated', label: 'Zero-Rated' },
+    ];
+    let order: string[];
+    if (billingVatReg === 'non-vat' || billingVatReg === 'nonvat') {
+      order = ['Non-VAT', 'VAT Exempt'];
+    } else if (billingVatReg === 'exempt' || billingVatReg === 'vat-exempt' || billingVatReg === 'vat_exempt') {
+      order = ['VAT Exempt'];
+    } else if (billingVatReg === 'zero-rated' || billingVatReg === 'zero_rated') {
+      order = ['Zero-Rated', 'VATable', 'VAT Exempt'];
+    } else if (billingVatReg === 'vat') {
+      order = ['VATable', 'VAT Exempt', 'Zero-Rated'];
+    } else {
+      order = ['VATable', 'Non-VAT', 'VAT Exempt', 'Zero-Rated'];
+    }
+    return order
+      .map((val) => allOptions.find((o) => o.value === val))
+      .filter((o): o is (typeof allOptions)[number] => Boolean(o));
+  })();
   const defaultBillingVatType = (() => {
-    const reg = String(currentClient?.vatRegistrationType || '').toLowerCase();
-    if (reg === 'non-vat') return 'Non-VAT';
-    if (reg === 'exempt') return 'VAT Exempt';
-    if (reg === 'zero-rated') return 'Zero-Rated';
+    if (billingVatReg === 'non-vat' || billingVatReg === 'nonvat') return 'Non-VAT';
+    if (billingVatReg === 'exempt' || billingVatReg === 'vat-exempt' || billingVatReg === 'vat_exempt') return 'VAT Exempt';
+    if (billingVatReg === 'zero-rated' || billingVatReg === 'zero_rated') return 'Zero-Rated';
     return 'VATable';
   })();
   const [vatType, setVatType] = useState(defaultBillingVatType);
@@ -219,7 +242,7 @@ export function Billing() {
     return {
       ...item,
       description: item.description.trim(),
-      natureBilling: item.natureBilling === 'Advances' ? 'Advances' : 'Income',
+      natureBilling: (item.natureBilling === 'Advances' ? 'Advances' : 'Income') as 'Income' | 'Advances',
       advanceAccountId: item.natureBilling === 'Advances' ? (defaultAdvanceAccountId || String(item.advanceAccountId || '').trim()) : '',
       advanceAccountTitle: item.natureBilling === 'Advances' ? (defaultAdvanceAccountTitle || String(item.advanceAccountTitle || '').trim()) : '',
       postingAccountTitle: String(item.postingAccountTitle || (item.natureBilling === 'Advances' ? '' : defaultIncomeAccountTitle)).trim(),
@@ -493,7 +516,7 @@ export function Billing() {
       vatType,
       lineItems: normalizedLines,
       discountPercent: discountRate,
-      customerClassification,
+      customerClassification: customerClassification as unknown as BillingInvoice['customerClassification'],
       scPwdIdNo: customerClassification !== 'regular' ? scPwdIdNo.trim() || undefined : undefined,
       scPwdName: customerClassification !== 'regular' ? (scPwdName.trim() || customerName.trim()) || undefined : undefined,
       scPwdDiscount: customerClassification !== 'regular' ? Math.round(discountAmount * 100) / 100 : 0,
@@ -549,9 +572,9 @@ export function Billing() {
     const generatedNo = memoNo.trim() || `${memoType === 'debit' ? 'DM' : 'CM'}-${String(debitCreditMemos.length + 1).padStart(4, '0')}`;
     const net = memoVatType === 'VATable' ? +(amt / 1.12).toFixed(2) : amt;
     const vat = memoVatType === 'VATable' ? +(amt - net).toFixed(2) : 0;
-    const payload: DebitCreditMemo = {
+    const payload = {
       id,
-      type: memoType,
+      type: memoType as unknown as DebitCreditMemo['type'],
       memoNo: generatedNo,
       partyType: 'customer',
       invoiceId: memoInvoiceId,
@@ -567,7 +590,7 @@ export function Billing() {
       amount: amt,
       reason: memoReason.trim() || `${memoType === 'debit' ? 'Debit' : 'Credit'} adjustment`,
       createdAt: new Date().toISOString(),
-    };
+    } as DebitCreditMemo;
     setIsSavingMemo(true);
     try {
       await saveDebitCreditMemo(id, payload);
@@ -989,7 +1012,7 @@ export function Billing() {
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {debitCreditMemos.map(m => (
                       <tr key={m.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                        <td className="p-3"><span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${m.type === 'debit' ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300' : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'}`}>{m.type}</span></td>
+                        <td className="p-3"><span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${String(m.type).toLowerCase() === 'debit' ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/50 dark:text-teal-300' : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-300'}`}>{m.type}</span></td>
                         <td className="p-3 font-mono font-bold">{m.memoNo || m.id.slice(-6)}</td>
                         <td className="p-3 font-mono">{m.date}</td>
                         <td className="p-3 font-mono">{m.invoiceNumber || '—'}</td>
@@ -1068,7 +1091,7 @@ export function Billing() {
               <div><label className="form-label">Customer name <span className="text-rose-500">*</span></label><input type="text" value={customerName} onChange={e => setCustomerName(e.target.value)} placeholder="Company / Full Name" className="form-input" /></div>
               <div className="md:col-span-2"><label className="form-label">Customer address <span className="text-rose-500">*</span></label><input type="text" value={customerAddress} onChange={e => setCustomerAddress(e.target.value)} placeholder="Business / Residential Address" className="form-input" /></div>
               <div><label className="form-label">Customer email (optional)</label><input type="email" value={customerEmail} onChange={e => setCustomerEmail(e.target.value)} placeholder="customer@example.com" className="form-input" /></div>
-              <div><label className="form-label">VAT classification</label><select value={vatType} onChange={e => setVatType(e.target.value)} className="form-input">{currentClient?.vatRegistrationType !== 'non-vat' && currentClient?.vatRegistrationType !== 'exempt' && <option value="VATable">VATable (12% VAT-inclusive)</option>}<option value="Non-VAT">Non-VAT (No Output VAT)</option><option value="VAT Exempt">VAT Exempt</option><option value="Zero-Rated">Zero-Rated</option></select></div>
+              <div><label className="form-label">VAT classification</label><select value={vatType} onChange={e => setVatType(e.target.value)} className="form-input">{billingVatOptions.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}{vatType && !billingVatOptions.some(opt => opt.value === vatType) && <option value={vatType}>{vatType}</option>}</select></div>
             </div>
             <div className="mt-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/50 p-3 text-[11px] text-indigo-800 dark:text-indigo-200">
               For VATable invoices, entered Income amounts are treated as VAT-inclusive and output VAT is computed only on Income lines. Advances lines are excluded from VAT and credited in full to the company's linked Advance Account. VAT Exempt and Zero-Rated bills do not calculate output VAT.

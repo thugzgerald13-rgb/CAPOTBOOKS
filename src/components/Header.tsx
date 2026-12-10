@@ -8,6 +8,7 @@ import { Badge } from './ui/Badge';
 import { ClientSwitcher, clientDisplayName } from './ClientSwitcher';
 import { cn } from '../lib/utils';
 import { applyActionOverride, useUiVariants } from '../lib/uiVariants';
+import { isPageApplicableForWorkspace, useShowAllPages } from '../lib/workspaceVisibility';
 
 interface HeaderProps {
   onMenuClick: () => void;
@@ -26,8 +27,9 @@ function useClickOutside<T extends HTMLElement>(onOutside: () => void) {
 }
 
 export function Header({ onMenuClick }: HeaderProps) {
-  const { clients, currentClient, currentClientId, setCurrentClientId, isDarkMode, setDarkMode, isSyncing, navigateToPage, showToast, ownerClientId } = useAccounting();
+  const { clients, currentClient, currentClientId, setCurrentClientId, isDarkMode, setDarkMode, isSyncing, navigateToPage, showToast, ownerClientId, businessProfile } = useAccounting();
   const { user, isAdmin, userRole, signOut, isSubuser, hasPermission } = useAuth();
+  const [showAllPages] = useShowAllPages();
   const canUse = (permission: string) => !isSubuser || hasPermission(permission);
   const navigate = useNavigate();
   // Managed staff / team members reach only the clients they were granted
@@ -36,6 +38,16 @@ export function Header({ onMenuClick }: HeaderProps) {
   // /clients management page itself is locked behind `manage_settings`, which
   // staff never hold, so this header control is their only switch surface.
   const clientCount = Object.keys(clients).length;
+  const activeEntity = currentClient || businessProfile;
+  const visibilityCtx = {
+    userRole,
+    isSubuser,
+    client: activeEntity,
+    isAdmin,
+    showAllOverride: showAllPages,
+    clientCount,
+  };
+  const canOpenComplianceTracker = isPageApplicableForWorkspace('compliance-tracker', visibilityCtx).visible;
   const canSwitchClient = clientCount > 1 || (userRole === 'accountant' && clientCount > 0);
   const todayIso = new Date().toISOString().slice(0, 10);
   const deadlineAlerts = (currentClient?.taxDeadlines || [])
@@ -100,6 +112,7 @@ export function Header({ onMenuClick }: HeaderProps) {
     { label: 'Journal Voucher', icon: FileSignature, page: 'journal-voucher' },
     { label: 'Upload Receipt / File', icon: FolderUp, page: 'files' },
   ].flatMap(base => {
+    if (!isPageApplicableForWorkspace(base.page, visibilityCtx).visible) return [];
     const item = applyActionOverride(`action.header.quick-add.${base.page}`, base);
     return item ? [{ ...item, slotKey: base.page }] : [];
   });
@@ -217,8 +230,12 @@ export function Header({ onMenuClick }: HeaderProps) {
                   {deadlineAlerts.map(({ d, days }) => (
                     <button
                       key={d.id}
-                      onClick={() => { navigateToPage('compliance-tracker'); setNotifOpen(false); }}
-                      className="w-full text-left px-4 py-3 flex gap-3 hover:bg-surface-subtle"
+                      type="button"
+                      onClick={() => {
+                        if (canOpenComplianceTracker) navigateToPage('compliance-tracker');
+                        setNotifOpen(false);
+                      }}
+                      className={cn("w-full text-left px-4 py-3 flex gap-3", canOpenComplianceTracker ? "hover:bg-surface-subtle cursor-pointer" : "cursor-default")}
                     >
                       <div className={cn("w-8 h-8 rounded-full flex items-center justify-center shrink-0", days < 0 ? "bg-red-100 dark:bg-red-900/40" : "bg-amber-100 dark:bg-amber-900/40")}>
                         <Bell className={cn("w-4 h-4", days < 0 ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400")} />
@@ -231,7 +248,9 @@ export function Header({ onMenuClick }: HeaderProps) {
                   ))}
                   <div className="px-4 py-3 text-center space-y-2">
                     {deadlineAlerts.length === 0 && <Badge variant="success" dot>You're all caught up</Badge>}
-                    <button onClick={() => { navigateToPage('compliance-tracker'); setNotifOpen(false); }} className="block w-full text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline">Open Compliance Tracker</button>
+                    {canOpenComplianceTracker && (
+                      <button onClick={() => { navigateToPage('compliance-tracker'); setNotifOpen(false); }} className="block w-full text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline">Open Compliance Tracker</button>
+                    )}
                   </div>
                 </div>
               </div>

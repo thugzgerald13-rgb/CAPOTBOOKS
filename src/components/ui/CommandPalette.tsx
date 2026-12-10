@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Search, CornerDownLeft, FileText, Receipt, ShoppingCart, FileSignature, FolderUp, Home, BookOpen, CreditCard, History, Landmark, TrendingUp, Scale, Wrench, BookText, LineChart, Wallet, Boxes, Settings, Shield, FileSpreadsheet, ScanBarcode } from 'lucide-react';
+import { Search, CornerDownLeft, FileText, Receipt, ShoppingCart, FileSignature, FolderUp, Home, BookOpen, CreditCard, History, Landmark, TrendingUp, Scale, Wrench, BookText, LineChart, Wallet, Boxes, Settings, Shield, FileSpreadsheet, ScanBarcode, Banknote, Users } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAccounting } from '@/context/AccountingContext';
 import { useAuth } from '@/context/AuthContext';
 import { routeRequiresPermission, featureAllows } from '@/lib/pagePermissions';
+import { isPageApplicableForWorkspace, useShowAllPages } from '@/lib/workspaceVisibility';
 
 interface PaletteItem {
   id: string;
@@ -21,62 +22,84 @@ export interface CommandPaletteProps {
 
 /** Global command palette (Cmd/Ctrl+K) — search pages and quick actions.
  *  Commercial-app parity: QuickBooks global search / Xero nav search. */
-/** Command id -> route path, for permission filtering (Goal A). */
+/** Command id -> route path, for permission & profile filtering (Goal A). */
 const COMMAND_ROUTE: Record<string, string> = {
   coa: '/coa', billing: '/billing', sales: '/sales', purchases: '/purchases',
   'journal-voucher': '/journal-voucher', 'expense-history': '/history', 'income-history': '/history',
   'compliance-tracker': '/compliance-tracker', 'bir-forms': '/bir-forms', cashflow: '/cashflow',
+  journal: '/journal', ledger: '/ledger', 'sales-journal': '/sales-journal',
+  'purchase-journal': '/purchase-journal', 'cash-disbursement': '/cash-disbursement',
+  'cash-receipt': '/cash-receipt', payroll: '/payroll', relief: '/relief',
+  alphalist: '/alphalist', 'eis-center': '/eis-center',
   trialbalance: '/trialbalance', balancesheet: '/balancesheet', pl: '/pl', assetlapsing: '/assetlapsing',
-  files: '/files', inventory: '/inventory', clients: '/clients', business: '/business', pos: '/pos',
+  files: '/files', inventory: '/inventory', clients: '/clients', business: '/business',
+  'account-settings': '/account-settings', pos: '/pos',
 };
 
 /** Commands visible only to the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_COMMANDS = new Set(['compliance-tracker', 'inventory', 'pos']);
+const ADMIN_ONLY_COMMANDS = new Set(['pos']);
 
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
-  const { navigateToPage, setHistoryTab } = useAccounting();
-  // Goal A: hide commands for pages the current subuser is not allowed to open.
+  const { navigateToPage, setHistoryTab, currentClient, clients, businessProfile } = useAccounting();
+  // Goal A: hide commands for pages the current subuser or active taxpayer profile cannot open.
   // The route guard in App.tsx still blocks the destination if anything slips through.
-  const { isSubuser, hasPermission, isAdmin } = useAuth();
+  const { isSubuser, hasPermission, isAdmin, userRole } = useAuth();
+  const [showAllPages] = useShowAllPages();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const items: PaletteItem[] = useMemo(() => [
-    { id: 'dashboard', label: 'Dashboard', hint: 'Home', icon: <Home className="w-4 h-4" />, keywords: 'home overview kpi', action: () => navigateToPage(null) },
-    { id: 'coa', label: 'Chart of Accounts', hint: 'Transactions', icon: <BookOpen className="w-4 h-4" />, keywords: 'accounts ledger coa', action: () => navigateToPage('coa') },
-    { id: 'billing', label: 'New Invoice / Billing', hint: 'Transactions', icon: <FileText className="w-4 h-4" />, keywords: 'invoice billing invoicing receivable', action: () => navigateToPage('billing') },
-    { id: 'sales', label: 'Income / Sales', hint: 'Transactions', icon: <Receipt className="w-4 h-4" />, keywords: 'income sales revenue', action: () => navigateToPage('sales') },
-    { id: 'purchases', label: 'Purchases / Bills', hint: 'Transactions', icon: <ShoppingCart className="w-4 h-4" />, keywords: 'purchases bills expenses payable ap', action: () => navigateToPage('purchases') },
-    { id: 'journal-voucher', label: 'Journal Voucher', hint: 'Transactions', icon: <FileSignature className="w-4 h-4" />, keywords: 'journal entry je voucher adjustment', action: () => navigateToPage('journal-voucher') },
-    { id: 'expense-history', label: 'Expense History', hint: 'Transactions', icon: <ShoppingCart className="w-4 h-4" />, keywords: 'expense history', action: () => { setHistoryTab('expenses'); navigateToPage('history'); } },
-    { id: 'income-history', label: 'Income History', hint: 'Transactions', icon: <Receipt className="w-4 h-4" />, keywords: 'income history', action: () => { setHistoryTab('income'); navigateToPage('history'); } },
-    { id: 'compliance-tracker', label: 'Compliance Tracker', hint: 'Compliance', icon: <Shield className="w-4 h-4" />, keywords: 'compliance bir filing calendar deadline', action: () => navigateToPage('compliance-tracker') },
-    { id: 'bir-forms', label: 'BIR Forms', hint: 'Compliance', icon: <FileSpreadsheet className="w-4 h-4" />, keywords: 'bir forms 1701 2550 1601 tax', action: () => navigateToPage('bir-forms') },
-    { id: 'cashflow', label: 'Cash Flow Statement', hint: 'Compliance / Reports', icon: <Wallet className="w-4 h-4" />, keywords: 'cash flow statement', action: () => navigateToPage('cashflow') },
-    { id: 'journal', label: 'General Journal', hint: 'Books', icon: <BookText className="w-4 h-4" />, keywords: 'general journal gj book', action: () => navigateToPage('journal') },
-    { id: 'ledger', label: 'General Ledger', hint: 'Books', icon: <LineChart className="w-4 h-4" />, keywords: 'general ledger gl book', action: () => navigateToPage('ledger') },
-    { id: 'sales-journal', label: 'Sales Journal', hint: 'Books', icon: <Receipt className="w-4 h-4" />, keywords: 'sales journal book', action: () => navigateToPage('sales-journal') },
-    { id: 'purchase-journal', label: 'Purchase Journal', hint: 'Books', icon: <ShoppingCart className="w-4 h-4" />, keywords: 'purchase journal book', action: () => navigateToPage('purchase-journal') },
-    { id: 'cash-disbursement', label: 'Cash Disbursement Book', hint: 'Books', icon: <CreditCard className="w-4 h-4" />, keywords: 'cash disbursement cdb book', action: () => navigateToPage('cash-disbursement') },
-    { id: 'cash-receipt', label: 'Cash Receipt Journal', hint: 'Books', icon: <Wallet className="w-4 h-4" />, keywords: 'cash receipt crj book', action: () => navigateToPage('cash-receipt') },
-    { id: 'trialbalance', label: 'Trial Balance', hint: 'Reports', icon: <Scale className="w-4 h-4" />, keywords: 'trial balance tb report', action: () => navigateToPage('trialbalance') },
-    { id: 'balancesheet', label: 'Balance Sheet', hint: 'Reports', icon: <Landmark className="w-4 h-4" />, keywords: 'balance sheet bs statement financial position', action: () => navigateToPage('balancesheet') },
-    { id: 'pl', label: 'Profit & Loss', hint: 'Reports', icon: <TrendingUp className="w-4 h-4" />, keywords: 'profit loss pnl income statement report', action: () => navigateToPage('pl') },
-    { id: 'assetlapsing', label: 'Asset Lapsing / Fixed Assets', hint: 'Reports', icon: <Wrench className="w-4 h-4" />, keywords: 'asset lapsing fixed depreciation', action: () => navigateToPage('assetlapsing') },
-    { id: 'files', label: 'Upload Files / File Manager', hint: 'Files', icon: <FolderUp className="w-4 h-4" />, keywords: 'upload files receipts documents attachments', action: () => navigateToPage('files') },
-    { id: 'inventory', label: 'Inventory', hint: 'Inventory', icon: <Boxes className="w-4 h-4" />, keywords: 'inventory stock items sku', action: () => navigateToPage('inventory') },
-    { id: 'pos', label: 'Pharmacy POS', hint: 'Transactions · Dev', icon: <ScanBarcode className="w-4 h-4" />, keywords: 'pos cashier pharmacy checkout barcode scan cart senior pwd discount receipt sale', action: () => navigateToPage('pos') },
-    { id: 'clients', label: 'Clients (Multi-entity)', hint: 'Settings', icon: <History className="w-4 h-4" />, keywords: 'clients entities switch', action: () => navigateToPage('clients') },
-    { id: 'business', label: 'Business Profile', hint: 'Settings', icon: <FileText className="w-4 h-4" />, keywords: 'business profile tin rdo setup', action: () => navigateToPage('business') },
-    { id: 'account-settings', label: 'Account Settings', hint: 'Settings', icon: <Settings className="w-4 h-4" />, keywords: 'account settings profile password', action: () => navigateToPage('account-settings') },
-  ].filter((item) => {
-    const route = COMMAND_ROUTE[item.id];
-    const required = route ? routeRequiresPermission(route) : null;
-    return (!isSubuser || !required || hasPermission(required))
-      && (!ADMIN_ONLY_COMMANDS.has(item.id) || isAdmin)
-      && (isAdmin || featureAllows(item.id));
-  }), [navigateToPage, setHistoryTab, isSubuser, hasPermission, isAdmin]);
+  const items: PaletteItem[] = useMemo(() => {
+    const visibilityCtx = {
+      userRole,
+      isSubuser,
+      client: currentClient || businessProfile,
+      isAdmin,
+      showAllOverride: showAllPages,
+      clientCount: Object.keys(clients || {}).length,
+    };
+    return [
+      { id: 'dashboard', label: 'Dashboard', hint: 'Home', icon: <Home className="w-4 h-4" />, keywords: 'home overview kpi', action: () => navigateToPage(null) },
+      { id: 'coa', label: 'Chart of Accounts', hint: 'Transactions', icon: <BookOpen className="w-4 h-4" />, keywords: 'accounts ledger coa', action: () => navigateToPage('coa') },
+      { id: 'billing', label: 'New Invoice / Billing', hint: 'Transactions', icon: <FileText className="w-4 h-4" />, keywords: 'invoice billing invoicing receivable', action: () => navigateToPage('billing') },
+      { id: 'sales', label: 'Income / Sales', hint: 'Transactions', icon: <Receipt className="w-4 h-4" />, keywords: 'income sales revenue', action: () => navigateToPage('sales') },
+      { id: 'purchases', label: 'Purchases / Bills', hint: 'Transactions', icon: <ShoppingCart className="w-4 h-4" />, keywords: 'purchases bills expenses payable ap', action: () => navigateToPage('purchases') },
+      { id: 'journal-voucher', label: 'Journal Voucher', hint: 'Transactions', icon: <FileSignature className="w-4 h-4" />, keywords: 'journal entry je voucher adjustment', action: () => navigateToPage('journal-voucher') },
+      { id: 'payroll', label: 'Payroll', hint: 'Payroll', icon: <Banknote className="w-4 h-4" />, keywords: 'payroll salary employee dtr payslip 1601c 2316', action: () => navigateToPage('payroll') },
+      { id: 'expense-history', label: 'Expense History', hint: 'Transactions', icon: <ShoppingCart className="w-4 h-4" />, keywords: 'expense history', action: () => { setHistoryTab('expenses'); navigateToPage('history'); } },
+      { id: 'income-history', label: 'Income History', hint: 'Transactions', icon: <Receipt className="w-4 h-4" />, keywords: 'income history', action: () => { setHistoryTab('income'); navigateToPage('history'); } },
+      { id: 'compliance-tracker', label: 'Compliance Tracker', hint: 'Compliance', icon: <Shield className="w-4 h-4" />, keywords: 'compliance bir filing calendar deadline', action: () => navigateToPage('compliance-tracker') },
+      { id: 'bir-forms', label: 'BIR Forms', hint: 'Compliance', icon: <FileSpreadsheet className="w-4 h-4" />, keywords: 'bir forms 1701 2550 1601 tax', action: () => navigateToPage('bir-forms') },
+      { id: 'alphalist', label: 'Alphalist (1604-E / 1604-CF)', hint: 'Compliance', icon: <Users className="w-4 h-4" />, keywords: 'alphalist 1604e 1604c 2307 2316 withholding', action: () => navigateToPage('alphalist') },
+      { id: 'relief', label: 'RELIEF (SLSP)', hint: 'Compliance', icon: <FileText className="w-4 h-4" />, keywords: 'relief slsp vat sales purchases importation', action: () => navigateToPage('relief') },
+      { id: 'eis-center', label: 'BIR E-Invoicing (EIS)', hint: 'Compliance', icon: <FileSignature className="w-4 h-4" />, keywords: 'eis einvoice eopt pti bir json', action: () => navigateToPage('eis-center') },
+      { id: 'cashflow', label: 'Cash Flow Statement', hint: 'Compliance / Reports', icon: <Wallet className="w-4 h-4" />, keywords: 'cash flow statement', action: () => navigateToPage('cashflow') },
+      { id: 'journal', label: 'General Journal', hint: 'Books', icon: <BookText className="w-4 h-4" />, keywords: 'general journal gj book', action: () => navigateToPage('journal') },
+      { id: 'ledger', label: 'General Ledger', hint: 'Books', icon: <LineChart className="w-4 h-4" />, keywords: 'general ledger gl book', action: () => navigateToPage('ledger') },
+      { id: 'sales-journal', label: 'Sales Journal', hint: 'Books', icon: <Receipt className="w-4 h-4" />, keywords: 'sales journal book', action: () => navigateToPage('sales-journal') },
+      { id: 'purchase-journal', label: 'Purchase Journal', hint: 'Books', icon: <ShoppingCart className="w-4 h-4" />, keywords: 'purchase journal book', action: () => navigateToPage('purchase-journal') },
+      { id: 'cash-disbursement', label: 'Cash Disbursement Book', hint: 'Books', icon: <CreditCard className="w-4 h-4" />, keywords: 'cash disbursement cdb book', action: () => navigateToPage('cash-disbursement') },
+      { id: 'cash-receipt', label: 'Cash Receipt Journal', hint: 'Books', icon: <Wallet className="w-4 h-4" />, keywords: 'cash receipt crj book', action: () => navigateToPage('cash-receipt') },
+      { id: 'trialbalance', label: 'Trial Balance', hint: 'Reports', icon: <Scale className="w-4 h-4" />, keywords: 'trial balance tb report', action: () => navigateToPage('trialbalance') },
+      { id: 'balancesheet', label: 'Balance Sheet', hint: 'Reports', icon: <Landmark className="w-4 h-4" />, keywords: 'balance sheet bs statement financial position', action: () => navigateToPage('balancesheet') },
+      { id: 'pl', label: 'Profit & Loss', hint: 'Reports', icon: <TrendingUp className="w-4 h-4" />, keywords: 'profit loss pnl income statement report', action: () => navigateToPage('pl') },
+      { id: 'assetlapsing', label: 'Asset Lapsing / Fixed Assets', hint: 'Reports', icon: <Wrench className="w-4 h-4" />, keywords: 'asset lapsing fixed depreciation', action: () => navigateToPage('assetlapsing') },
+      { id: 'files', label: 'Upload Files / File Manager', hint: 'Files', icon: <FolderUp className="w-4 h-4" />, keywords: 'upload files receipts documents attachments', action: () => navigateToPage('files') },
+      { id: 'inventory', label: 'Inventory', hint: 'Inventory', icon: <Boxes className="w-4 h-4" />, keywords: 'inventory stock items sku', action: () => navigateToPage('inventory') },
+      { id: 'pos', label: 'Pharmacy POS', hint: 'Transactions · Dev', icon: <ScanBarcode className="w-4 h-4" />, keywords: 'pos cashier pharmacy checkout barcode scan cart senior pwd discount receipt sale', action: () => navigateToPage('pos') },
+      { id: 'clients', label: 'Clients (Multi-entity)', hint: 'Settings', icon: <History className="w-4 h-4" />, keywords: 'clients entities switch', action: () => navigateToPage('clients') },
+      { id: 'business', label: 'Business Profile', hint: 'Settings', icon: <FileText className="w-4 h-4" />, keywords: 'business profile tin rdo setup', action: () => navigateToPage('business') },
+      { id: 'account-settings', label: 'Account Settings', hint: 'Settings', icon: <Settings className="w-4 h-4" />, keywords: 'account settings profile password', action: () => navigateToPage('account-settings') },
+    ].filter((item) => {
+      const route = COMMAND_ROUTE[item.id];
+      const required = route ? routeRequiresPermission(route) : null;
+      const featureKey = route || (item.id === 'dashboard' ? null : item.id);
+      return (!isSubuser || !required || hasPermission(required))
+        && (!ADMIN_ONLY_COMMANDS.has(item.id) || isAdmin)
+        && (isAdmin || featureAllows(featureKey))
+        && isPageApplicableForWorkspace(route || (item.id === 'dashboard' ? null : item.id), visibilityCtx).visible;
+    });
+  }, [navigateToPage, setHistoryTab, isSubuser, hasPermission, isAdmin, userRole, currentClient, clients, businessProfile, showAllPages]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

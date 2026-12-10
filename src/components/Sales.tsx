@@ -107,15 +107,39 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     { value: 'Credit Card', label: 'Credit Card', permission: 'credit' },
     { value: 'On Account', label: 'On Account', permission: 'credit' },
   ].filter((option) => canSalesDropdown('payment_type', option.permission));
+  const sellerVatReg = String(currentClient?.vatRegistrationType || '').toLowerCase();
   const isNonVatOrExemptSeller =
-    currentClient?.vatRegistrationType === 'non-vat' ||
-    currentClient?.vatRegistrationType === 'exempt';
-  const vatTypeOptions = [
-    ...(!isNonVatOrExemptSeller ? [{ value: 'VATable', label: 'VATable', permission: 'vatable' }] : []),
+    sellerVatReg === 'non-vat' ||
+    sellerVatReg === 'nonvat' ||
+    sellerVatReg === 'exempt' ||
+    sellerVatReg === 'vat-exempt' ||
+    sellerVatReg === 'vat_exempt';
+  const allSaleVatOptions = [
+    { value: 'VATable', label: 'VATable', permission: 'vatable' },
     { value: 'Non-VAT', label: 'Non-VAT', permission: 'vat_exempt' },
     { value: 'VAT Exempt', label: 'VAT Exempt', permission: 'vat_exempt' },
     { value: 'Zero-Rated', label: 'Zero-Rated', permission: 'zero_rated' },
-  ].filter((option) => canSalesDropdown('vat_type', option.permission));
+  ];
+  const orderedSaleVatValues = (() => {
+    if (sellerVatReg === 'non-vat' || sellerVatReg === 'nonvat') {
+      return ['Non-VAT', 'VAT Exempt'];
+    }
+    if (sellerVatReg === 'exempt' || sellerVatReg === 'vat-exempt' || sellerVatReg === 'vat_exempt') {
+      return ['VAT Exempt'];
+    }
+    if (sellerVatReg === 'zero-rated' || sellerVatReg === 'zero_rated') {
+      return ['Zero-Rated', 'VATable', 'VAT Exempt'];
+    }
+    if (sellerVatReg === 'vat') {
+      return ['VATable', 'VAT Exempt', 'Zero-Rated'];
+    }
+    return ['VATable', 'Non-VAT', 'VAT Exempt', 'Zero-Rated'];
+  })();
+  const vatTypeOptions = orderedSaleVatValues
+    .concat(editSale?.vatType && !orderedSaleVatValues.includes(editSale.vatType) ? [editSale.vatType] : [])
+    .map((val) => allSaleVatOptions.find((o) => o.value === val))
+    .filter((option): option is (typeof allSaleVatOptions)[number] => Boolean(option))
+    .filter((option) => canSalesDropdown('vat_type', option.permission));
   const incomeTypeOptions = [
     { value: 'Service Income', label: 'Service Income', permission: 'services' },
     { value: 'Sale of Goods', label: 'Sale of Goods', permission: 'goods' },
@@ -165,20 +189,29 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   const [buyerName, setBuyerName] = useState('');
   const [buyerAddress, setBuyerAddress] = useState('');
   const defaultSaleVatType = (() => {
-    const reg = String(currentClient?.vatRegistrationType || '').toLowerCase();
-    if (reg === 'non-vat') return 'Non-VAT';
-    if (reg === 'exempt') return 'VAT Exempt';
-    if (reg === 'zero-rated') return 'Zero-Rated';
+    if (sellerVatReg === 'non-vat' || sellerVatReg === 'nonvat') return 'Non-VAT';
+    if (sellerVatReg === 'exempt' || sellerVatReg === 'vat-exempt' || sellerVatReg === 'vat_exempt') return 'VAT Exempt';
+    if (sellerVatReg === 'zero-rated' || sellerVatReg === 'zero_rated') return 'Zero-Rated';
     return 'VATable';
   })();
   const [vatType, setVatType] = useState(defaultSaleVatType);
 
   // Sync default VAT type whenever the active client's VAT registration changes
   useEffect(() => {
-    if (!editSale) {
-      setVatType(defaultSaleVatType);
-    }
+    if (editSale) return;
+    const preferred = vatTypeOptions.some((o) => o.value === defaultSaleVatType)
+      ? defaultSaleVatType
+      : (vatTypeOptions[0]?.value || defaultSaleVatType);
+    setVatType(preferred);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaultSaleVatType, editSale]);
+
+  useEffect(() => {
+    if (editSale || vatTypeOptions.length === 0) return;
+    if (!vatTypeOptions.some((o) => o.value === vatType)) {
+      setVatType(vatTypeOptions[0].value);
+    }
+  }, [vatType, vatTypeOptions, editSale]);
   const [amount, setAmount] = useState('');
   const [incomeType, setIncomeType] = useState('');
   const [desc, setDesc] = useState('');

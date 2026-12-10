@@ -209,6 +209,132 @@ export function recommendedBundleId(userRole: string | null | undefined): string
   return isAccountantRole(userRole) ? 'practice_pro' : 'essentials';
 }
 
+export interface TaxpayerFeatureProfile {
+  taxpayerClassification?: string | null;
+  taxpayerSubClassification?: string | null;
+  vatRegistrationType?: string | null;
+  incomeTaxRegime?: string | null;
+  deductionMethod?: string | null;
+  percentageTaxRate?: number | null;
+  taxpayerTier?: string | null;
+  industry?: string | null;
+  category?: string | null;
+  hasEmployees?: boolean | null;
+  isTopWithholdingAgent?: boolean | null;
+}
+
+const NON_INVENTORY_SUBTYPES = new Set(['professional', 'gpp']);
+
+export function isModuleApplicableForProfile(
+  id: ModuleId,
+  userRole: string | null | undefined,
+  profile?: TaxpayerFeatureProfile | null,
+  isAdmin = false,
+): { applicable: boolean; reason?: string } {
+  if (!isModuleAvailableForRole(id, userRole, isAdmin)) {
+    return { applicable: false, reason: 'Exclusive to Accountant & Bookkeeper accounts.' };
+  }
+  if (isAdmin) return { applicable: true };
+  if (!isAccountantRole(userRole) && profile) {
+    const sub = String(profile.taxpayerSubClassification || '').trim().toLowerCase();
+    const ind = String(profile.industry || '').trim().toLowerCase();
+    if (id === 'inventory' && (ind === 'general-services' || NON_INVENTORY_SUBTYPES.has(sub))) {
+      return {
+        applicable: false,
+        reason: 'Not needed for General Services / Professional / GPP profiles. Switch Industry to Retail, Manufacturing, or Construction in Business Profile to enable Inventory.',
+      };
+    }
+  }
+  return { applicable: true };
+}
+
+export function getProfileAdaptedModule(
+  id: ModuleId,
+  profile?: TaxpayerFeatureProfile | null,
+  userRole?: string | null,
+): ModuleDef {
+  const base = getModule(id);
+  const adapted: ModuleDef = { ...base, includes: [...base.includes] };
+  if (isAccountantRole(userRole) || !profile) return adapted;
+
+  const cls = String(profile.taxpayerClassification || '').trim().toLowerCase();
+  const sub = String(profile.taxpayerSubClassification || '').trim().toLowerCase();
+  const vat = String(profile.vatRegistrationType || 'vat').trim().toLowerCase();
+  const regime = String(profile.incomeTaxRegime || '').trim().toLowerCase();
+  const category = String(profile.category || 'private').trim().toLowerCase();
+  const isVatSide = (vat === 'vat' || vat === 'zero-rated') && regime !== '8_percent_flat';
+
+  if (id === 'accounting_books') {
+    adapted.includes = [
+      isVatSide
+        ? 'Summary Lists of Sales & Purchases (SLS / SLP)'
+        : 'Non-VAT Sales & Purchase Journals, CRJ & CDJ (no VAT SLSP needed)',
+      'General Journal, General Ledger & Subsidiary Ledger',
+      'A/R & A/P Aging Reports & Trial Balance',
+      'Bank Reconciliation (CSV/OFX) & Journal Vouchers',
+      ...(category === 'government' ? ['Government GMP Withholding (5% VAT / EWT) tracking'] : []),
+      'Receipt attachments & Excel/CSV book exports',
+    ];
+  } else if (id === 'reports') {
+    const showSecAfs = cls === 'non-individual' && sub !== 'cooperative' && regime !== '8_percent_flat';
+    const hideAssetLapsing = cls === 'individual' && (regime === '8_percent_flat' || regime === 'graduated_osd');
+    adapted.includes = [
+      'Balance Sheet',
+      'Profit & Loss',
+      'Cash Flow',
+      ...(!hideAssetLapsing ? ['Asset Lapsing'] : []),
+      ...(showSecAfs ? ['SEC AFS drafts (Annual plan)'] : []),
+    ];
+  } else if (id === 'billing') {
+    adapted.includes = [
+      isVatSide
+        ? 'VATable / Zero-Rated / Exempt BIR-compliant invoices'
+        : 'BIR EOPT Non-VAT / Exempt compliant invoices',
+      'Branded invoice PDFs',
+      'Receivables tracking',
+      ...(category === 'government' ? ['Government GMP withholding billing support'] : []),
+    ];
+  } else if (id === 'team' && profile.hasEmployees === false) {
+    adapted.label = 'Team & Staff Access (Payroll Ready)';
+    adapted.tagline = 'Staff logins, granular role permissions & payroll when ready';
+    adapted.includes = [
+      'Team members & managed staff logins',
+      'Role-based permissions & audit controls',
+      'Payroll & 1601-C/2316 auto-unlock when "With Employees" is enabled',
+    ];
+  }
+
+  return adapted;
+}
+
+export function bundlesForProfile(
+  userRole: string | null | undefined,
+  profile?: TaxpayerFeatureProfile | null,
+  isAdmin = false,
+  activePaidModules?: Partial<Record<ModuleId, unknown>>,
+): BundleDef[] {
+  const roleBundles = bundlesForRole(userRole, isAdmin);
+  if (isAdmin || isAccountantRole(userRole) || !profile) return roleBundles;
+  const invApplicable = isModuleApplicableForProfile('inventory', userRole, profile, isAdmin).applicable;
+  if (invApplicable || Boolean(activePaidModules?.inventory)) return roleBundles;
+  return roleBundles.filter((b) => b.id !== 'retail');
+}
+
+export function recommendedBundleForProfile(
+  userRole: string | null | undefined,
+  profile?: TaxpayerFeatureProfile | null,
+): string {
+  if (isAccountantRole(userRole)) return 'practice_pro';
+  const ind = String(profile?.industry || '').trim().toLowerCase();
+  if (
+    isModuleApplicableForProfile('inventory', userRole, profile, false).applicable &&
+    ['retail', 'manufacturing', 'construction'].includes(ind)
+  ) {
+    return 'retail';
+  }
+  return 'essentials';
+}
+
 // ---------------------------------------------------------------------------
 // Trial + billing cycle
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import { PageHeader } from './ui/PageHeader';
 import { printReportPage } from '../lib/reportPrint';
 import { printHtml } from '../lib/reliefInquiry';
 import { useAccounting } from '../context/AccountingContext';
+import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
 import { MONTHS, formatTIN } from '../lib/utils';
 import { downloadBir2307Pdf, printBir2307Html, buildProfileAddress } from '../lib/birCertificatePdf';
@@ -17,6 +18,11 @@ import {
   type MonthlyAlphalistFiledMonth,
 } from '../lib/monthlyAlphalist';
 import { usePermission } from '../lib/teamPermissions';
+import {
+  useShowAllPages,
+  isGovernmentCounterpartyApplicable,
+  isPayrollAndCompensationApplicable,
+} from '../lib/workspaceVisibility';
 import { CompensationAlphalistPanel } from './CompensationAlphalistPanel';
 import { BirCertificatesPanel } from './BirCertificatesPanel';
 import {
@@ -164,13 +170,32 @@ function parseTin9AndBranch(rawTin: string): { tin9: string; branchCode: string 
 }
 
 export function Alphalist() {
-  const { currentClient, currentClientId, showToast } = useAccounting();
+  const { currentClient, businessProfile, currentClientId, showToast } = useAccounting();
+  const { isAdmin } = useAuth();
+  const [showAllPages] = useShowAllPages();
   const canAdd = usePermission('edit_transactions');
   const canDelete = usePermission('delete_transactions');
   const canExport = usePermission('export_data');
 
-  const [module, setModule] = useState<AlphaModule>('1601E');
+  const profileTarget = currentClient || businessProfile;
+  const showGov1600 = isAdmin || showAllPages || isGovernmentCounterpartyApplicable(profileTarget);
+  const showComp1604C = isAdmin || showAllPages || isPayrollAndCompensationApplicable(profileTarget);
+  const visibleModules = useMemo(
+    () => MODULES.filter((m) => (m.id === '1600' ? showGov1600 : true)),
+    [showGov1600],
+  );
+
+  const [module, setModule] = useState<AlphaModule>(() => (showGov1600 ? '1601E' : '1601E'));
   const [compMode, setCompMode] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!showGov1600 && module === '1600') {
+      setModule('1601E');
+    }
+    if (!showComp1604C && compMode) {
+      setCompMode(false);
+    }
+  }, [showGov1600, showComp1604C, module, compMode]);
   const [view, setView] = useState<AlphaView>('auto');
   const now = new Date();
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -947,7 +972,7 @@ export function Alphalist() {
       <div className="p-4 md:p-6 flex-1 flex flex-col gap-5">
         {/* Module tabs */}
         <div className="flex flex-wrap items-center gap-2 no-print">
-          {MODULES.map(m => (
+          {visibleModules.map(m => (
             <button
               key={m.id}
               onClick={() => {
@@ -966,21 +991,23 @@ export function Alphalist() {
               <span>{m.label}</span>
             </button>
           ))}
-          <button
-            type="button"
-            onClick={() => {
-              setCompMode(true);
-              setValidationResults(null);
-            }}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
-              compMode
-                ? 'bg-emerald-600 text-white border-emerald-600 shadow-md'
-                : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
-            }`}
-          >
-            <Users className="w-4 h-4" />
-            <span>1604-C — Compensation &amp; 2316</span>
-          </button>
+          {showComp1604C && (
+            <button
+              type="button"
+              onClick={() => {
+                setCompMode(true);
+                setValidationResults(null);
+              }}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all border cursor-pointer ${
+                compMode
+                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-md'
+                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+              }`}
+            >
+              <Users className="w-4 h-4" />
+              <span>1604-C — Compensation &amp; 2316</span>
+            </button>
+          )}
         </div>
         <BirCertificatesPanel />
 

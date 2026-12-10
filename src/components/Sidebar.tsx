@@ -9,7 +9,7 @@ import { useEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded } from '..
 import type { Permission } from '../lib/accessControl';
 import { featureAllows } from '../lib/pagePermissions';
 import { useFeatureVisibility } from '../lib/featureVisibility';
-import { isPageApplicableForWorkspace, loadShowAllPages, saveShowAllPages } from '../lib/workspaceVisibility';
+import { isPageApplicableForWorkspace, isReliefAndSlspApplicable, useShowAllPages } from '../lib/workspaceVisibility';
 import { dropdownPermissionKey, moduleIdForSidebarPage, modulePermissionKey } from '../lib/granularPermissions';
 import { supabase } from '../lib/supabase';
 import { 
@@ -46,22 +46,14 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     reliefTab,
     currentClient,
     clients,
+    businessProfile,
   } = useAccounting();
   const { user, isAdmin, userRole, isSubuser, hasPermission, signOut } = useAuth();
   const ent = useEntitlements();
-  // RELIEF (Summary List of Sales/Purchases / SLSP) is a BIR requirement only for
-  // VAT-registered and zero-rated taxpayers. When the active taxpayer is registered
-  // as Non-VAT or VAT Exempt, the RELIEF module has no filing obligation, so its
-  // menu entry is hidden and locked.
-  const [showAllPages, setShowAllPages] = useState<boolean>(() => loadShowAllPages());
+  const [showAllPages, setShowAllPages] = useShowAllPages();
   const toggleShowAllPages = () => {
-    setShowAllPages((prev) => {
-      const next = !prev;
-      saveShowAllPages(next);
-      return next;
-    });
+    setShowAllPages(!showAllPages);
   };
-  const reliefLocked = !isAdmin && !showAllPages && (currentClient?.vatRegistrationType === 'non-vat' || currentClient?.vatRegistrationType === 'exempt' || currentClient?.incomeTaxRegime === '8_percent_flat');
   const trialOn = isTrialActive(ent);
   const trialOver = hasTrialEnded(ent) && Object.keys(ent.paid).length === 0;
   const planButtonLabel = trialOn
@@ -310,7 +302,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     if (!isAdmin && !featureAllows(pageId)) return false;
     if (!isPageApplicableForWorkspace(pageId, {
       userRole,
-      client: currentClient,
+      isSubuser,
+      client: currentClient || businessProfile,
       isAdmin,
       showAllOverride: showAllPages,
       clientCount: Object.keys(clients || {}).length,
@@ -325,6 +318,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     ? SIDEBAR_NAV_INDEX.filter(i =>
         i.label.toLowerCase().includes(sidebarQuery.trim().toLowerCase()) ||
         i.keywords.includes(sidebarQuery.trim().toLowerCase())).filter(i => {
+        if ((i.historyTab === 'slp' || i.historyTab === 'sls') && !isAdmin && !showAllPages && !isReliefAndSlspApplicable(currentClient || businessProfile)) {
+          return false;
+        }
         return canUsePage(i.pageId);
       }).filter(i => !ADMIN_ONLY_PAGES.has(String(i.pageId)) || isAdmin)
         .filter(i => isAdmin || featureAllows(i.pageId))
@@ -447,7 +443,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
             <span className={cn(isCollapsed && "md:hidden")}>Dashboard</span>
           </button>
 
-          {(userRole === 'accountant' || userRole === 'accounting_firm') && (
+          {canUsePage('clients') && (
             <button
               onClick={() => {
                 if (!canUsePage('clients')) return;
@@ -459,7 +455,6 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 displayPage === 'clients'
                   ? "font-bold text-blue-700 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-900/25"
                   : "font-medium text-slate-700 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                !canUsePage('clients') && 'hidden',
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
@@ -587,7 +582,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                       </button>
                     );
                   })}
-                  {(isAdmin || featureAllows('history')) && canUsePage('history') && !reliefLocked && (
+                  {(isAdmin || featureAllows('history')) && canUsePage('history') && (isAdmin || showAllPages || isReliefAndSlspApplicable(currentClient || businessProfile)) && (
                     <>
                       {canUsePage('purchase-journal') && (
                         <button
@@ -645,10 +640,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               title={isCollapsed ? "Compliance" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
-                (isFormsOpen || displayPage === 'compliance-tracker' || displayPage === 'bir-forms' || displayPage === 'relief' || ['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe','cashflow'].includes(displayPage)) ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                (isFormsOpen || ['compliance-tracker', 'bir-forms', 'eis-center', 'alphalist', 'relief', 'bir-inventory-compliance', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-ppe', 'cashflow'].includes(displayPage)) ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
                 isCollapsed && "md:justify-center md:px-2",
-                (!isAdmin && !featureAllows('compliance-tracker')) && 'hidden',
-                (!canUse('view_reports') || !['bir-forms','relief','cashflow','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe'].some(canUsePage)) && 'hidden'
+                (!canAny('view_reports', 'edit_transactions') || !['compliance-tracker','bir-forms','eis-center','alphalist','relief','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe'].some(canUsePage)) && 'hidden'
               )}
             >
               <div className="flex items-center gap-3">
@@ -670,16 +664,16 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 <button
                   disabled={!canUse('view_reports')}
                   onClick={() => {
-                    navigateToPage('compliance-tracker');
+                    handleNavClick('compliance-tracker');
                     setIsOpen(false);
                   }}
-                  className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-emerald-600 dark:text-emerald-400 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/10 border border-emerald-100/30 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/20 transition-all w-full text-left", displayPage === 'compliance-tracker' && activeEmerald)}
+                  className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-emerald-600 dark:text-emerald-400 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/10 border border-emerald-100/30 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/20 transition-all w-full text-left", displayPage === 'compliance-tracker' && activeEmerald, (!canUse('view_reports') || !canUsePage('compliance-tracker')) && 'hidden')}
                 >
                   <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                   Compliance Tracker
                 </button>
                 {/* BIR — nested collapsible; Forms lives under it */}
-                <div className="flex flex-col">
+                <div className={cn("flex flex-col", !['bir-forms','eis-center','alphalist','relief'].some(canUsePage) && !(isAdmin && canUsePage('bir-inventory-compliance')) && 'hidden')}>
                   <button
                     onClick={() => setIsBirOpen(!isBirOpen)}
                     className={cn("flex items-center justify-between gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", (displayPage === 'bir-forms' || displayPage === 'eis-center' || displayPage === 'relief' || displayPage === 'alphalist' || displayPage === 'bir-inventory-compliance') && activeIndigo)}
@@ -703,10 +697,10 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                           disabled={!canUse('view_reports')}
                           onClick={() => {
                             setBirFormTab('ebirforms');
-                            navigateToPage('bir-forms');
+                            handleNavClick('bir-forms');
                             setIsOpen(false);
                           }}
-                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'bir-forms' && birFormTab === 'ebirforms' && activeIndigo)}
+                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'bir-forms' && birFormTab === 'ebirforms' && activeIndigo, (!canUse('view_reports') || !canUsePage('bir-forms')) && 'hidden')}
                         >
                           <FileDown className="w-3.5 h-3.5" />
                           eBIRForms
@@ -714,10 +708,10 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                         <button
                           disabled={!canUse('edit_transactions')}
                           onClick={() => {
-                            navigateToPage('eis-center');
+                            handleNavClick('eis-center');
                             setIsOpen(false);
                           }}
-                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'eis-center' && activeIndigo)}
+                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'eis-center' && activeIndigo, (!canUse('edit_transactions') || !canUsePage('eis-center')) && 'hidden')}
                         >
                           <FileSignature className="w-3.5 h-3.5" />
                           E-Invoicing (EIS)
@@ -725,21 +719,21 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                         <button
                           disabled={!canUse('view_reports')}
                           onClick={() => {
-                            navigateToPage('alphalist');
+                            handleNavClick('alphalist');
                             setIsOpen(false);
                           }}
-                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'alphalist' && activeIndigo)}
+                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'alphalist' && activeIndigo, (!canUse('view_reports') || !canUsePage('alphalist')) && 'hidden')}
                         >
                           <Users className="w-3.5 h-3.5" />
                           Alphalist (1604-E/CF)
                         </button>
                         {/* RELIEF — single link; Sales / Purchases / Importation are tabs inside the page.
-                            Hidden & locked for Non-VAT / VAT-Exempt taxpayers (no RELIEF filing obligation). */}
-                        {!reliefLocked && (
+                            Hidden & locked for Non-VAT / VAT-Exempt / 8%-Flat taxpayers (no RELIEF filing obligation). */}
+                        {canUsePage('relief') && (
                           <button
                             disabled={!canUse('view_reports')}
                             onClick={() => {
-                              navigateToPage('relief');
+                              handleNavClick('relief');
                               setIsOpen(false);
                             }}
                             className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'relief' && activeIndigo)}
@@ -749,7 +743,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                           </button>
                         )}
                         {/* BIR Inventory Compliance (RMC 8-2023) — developer-only first (Business + Firm editions) */}
-                        {isAdmin && (
+                        {isAdmin && canUsePage('bir-inventory-compliance') && (
                           <button
                             onClick={() => {
                               navigateToPage('bir-inventory-compliance');
@@ -771,7 +765,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   </AnimatePresence>
                 </div>
                 {/* SEC — nested collapsible; AFS Draft lives under it */}
-                <div className="flex flex-col">
+                <div className={cn("flex flex-col", !['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-ppe'].some(canUsePage) && 'hidden')}>
                   <button
                     disabled={!canUse('view_reports')}
                     onClick={() => setIsSecOpen(!isSecOpen)}
@@ -814,19 +808,19 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                                 transition={{ duration: 0.15 }}
                                 className="overflow-hidden flex flex-col gap-1 pl-4"
                               >
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-financial-position')} className="flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left">
+                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-financial-position')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('afs-financial-position') && 'hidden')}>
                                   <Landmark className="w-3.5 h-3.5" /> Financial Position
                                 </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-income-statements')} className="flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left">
+                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-income-statements')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('afs-income-statements') && 'hidden')}>
                                   <TrendingUp className="w-3.5 h-3.5" /> Income Statements
                                 </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('cashflow')} className="flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left">
+                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('cashflow')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('cashflow') && 'hidden')}>
                                   <ArrowLeftRight className="w-3.5 h-3.5" /> Cash Flow
                                 </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-equity-retained-earnings')} className="flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left">
+                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-equity-retained-earnings')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('afs-equity-retained-earnings') && 'hidden')}>
                                   <Scale className="w-3.5 h-3.5" /> Equity & Retained Earnings
                                 </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-ppe')} className="flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left">
+                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-ppe')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", !canUsePage('afs-ppe') && 'hidden')}>
                                   <Wrench className="w-3.5 h-3.5" /> PPE
                                 </button>
                               </motion.div>
@@ -842,7 +836,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
             </AnimatePresence>
           </div>
 
-          {navItems.filter((i) => i.id !== 'files' && (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id))).map((item) => {
+          {navItems.filter((i) => i.id !== 'files' && (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)).map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -954,7 +948,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
                 (isBooksOpen || ['journal','ledger','subsidiary-ledger','aging-reports','sales-journal','purchase-journal','cash-disbursement','cash-receipt','bank-reconciliation'].includes(displayPage)) ? "bg-cyan-50 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                !canAny('view_reports', 'edit_transactions') && 'hidden',
+                (!canAny('view_reports', 'edit_transactions') || !bookItems.some((i) => (isAdmin || featureAllows(i.id)) && canUsePage(i.id))) && 'hidden',
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >

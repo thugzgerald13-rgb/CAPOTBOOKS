@@ -10,6 +10,7 @@ import type { GeneralLedgerAccount } from '../types';
 import { glAccountCurrentBalance, glAccountBalanceBefore, getProfitAndLossForPeriod, getMonthlyPnL } from '../lib/accountingBalances';
 import { forecastCashFlow, compactMoney } from '../lib/cashFlowForecast';
 import { cn } from '../lib/utils';
+import { isPageApplicableForWorkspace, useShowAllPages } from '../lib/workspaceVisibility';
 
 type PeriodKey = 'this-month' | 'last-month' | 'this-quarter' | 'this-year' | 'last-year';
 
@@ -145,8 +146,9 @@ const LINE_ACTIVE_DOT = { r: 5 };
 const AREA_DOT = { r: 3 };
 
 export function Dashboard() {
-  const { currentClient, navigateToPage, setHistoryTab, syncData } = useAccounting();
-  const { isSubuser, hasPermission } = useAuth();
+  const { currentClient, clients, businessProfile, navigateToPage, setHistoryTab, syncData } = useAccounting();
+  const { isSubuser, hasPermission, userRole, isAdmin } = useAuth();
+  const [showAllPages] = useShowAllPages();
   const canUse = (permission: string) => !isSubuser || hasPermission(permission);
   const [refreshKey, setRefreshKey] = useState(0);
   const [period, setPeriod] = useState<PeriodKey>('this-year');
@@ -234,7 +236,17 @@ export function Dashboard() {
     { label: 'New bill', icon: ShoppingBag, page: 'purchases' },
     { label: 'Upload receipt', icon: FolderUp, page: 'files' },
     { label: 'Journal entry', icon: FileSignature, page: 'journal-voucher' },
-  ];
+  ].filter(
+    (a) =>
+      isPageApplicableForWorkspace(a.page, {
+        userRole,
+        isSubuser,
+        client: currentClient || businessProfile,
+        isAdmin,
+        showAllOverride: showAllPages,
+        clientCount: Object.keys(clients || {}).length,
+      }).visible
+  );
 
   const handleRefresh = () => { setRefreshKey(v => v + 1); try { void syncData?.(); } catch { /* ignore */ } };
   const open = (card: { page?: string; historyTab?: 'income' | 'expenses' }) => {

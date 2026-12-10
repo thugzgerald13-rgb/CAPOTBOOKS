@@ -173,12 +173,6 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     { value: 'On Account', label: 'On Account (A/P)', permission: 'credit' },
   ].filter((option) => canPurchaseDropdown('payment_method', option.permission));
 
-  const vatTypeOptions = [
-    { value: 'vat', label: 'VAT (12%)', permission: 'vat' },
-    { value: 'non-vat', label: 'Non-VAT / Exempt', permission: 'non_vat' },
-    { value: 'vat-nonvat', label: 'VAT & Non-VAT (Mixed)', permission: 'vat_nonvat' },
-    { value: 'zero-rated', label: 'Zero-Rated (0%)', permission: 'zero_rated' },
-  ].filter((option) => canPurchaseDropdown('vat_type', option.permission));
 
   const withholdingOptions = [
     { value: 'w/o', label: 'W/O Withholding Tax', permission: 'none' },
@@ -218,11 +212,37 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const [supplierAddress, setSupplierAddress] = useState('');
   const [amount, setAmount] = useState('');
   const [netAmount, setNetAmount] = useState(0);
+  const buyerVatReg = String(currentClient?.vatRegistrationType || '').toLowerCase();
   const isNonVatOrExemptBuyer =
-    currentClient?.vatRegistrationType === 'non-vat' ||
-    currentClient?.vatRegistrationType === 'exempt';
-  const defaultPurchaseVatType = isNonVatOrExemptBuyer ? 'non-vat' : (vatTypeOptions[0]?.value || 'vat');
+    buyerVatReg === 'non-vat' ||
+    buyerVatReg === 'nonvat' ||
+    buyerVatReg === 'exempt' ||
+    buyerVatReg === 'vat-exempt' ||
+    buyerVatReg === 'vat_exempt';
+  const allPurchaseVatOptions = [
+    { value: 'vat', label: 'VAT (12%)', permission: 'vat' },
+    { value: 'non-vat', label: 'Non-VAT / Exempt', permission: 'non_vat' },
+    { value: 'vat-nonvat', label: 'VAT & Non-VAT (Mixed)', permission: 'vat_nonvat' },
+    { value: 'zero-rated', label: 'Zero-Rated (0%)', permission: 'zero_rated' },
+  ].filter((option) => canPurchaseDropdown('vat_type', option.permission));
+  const basePurchaseVatOptions = allPurchaseVatOptions.filter((option) =>
+    isNonVatOrExemptBuyer ? (option.value !== 'vat' && option.value !== 'vat-nonvat') : true
+  );
+  const defaultPurchaseVatType = isNonVatOrExemptBuyer
+    ? (basePurchaseVatOptions.find((o) => o.value === 'non-vat')?.value || basePurchaseVatOptions[0]?.value || 'non-vat')
+    : (basePurchaseVatOptions[0]?.value || 'vat');
   const [vatType, setVatType] = useState(defaultPurchaseVatType);
+  const vatTypeOptions = allPurchaseVatOptions.filter((option) =>
+    !isNonVatOrExemptBuyer ||
+    (option.value !== 'vat' && option.value !== 'vat-nonvat') ||
+    (Boolean(editingPurchaseId) && vatType === option.value)
+  );
+
+  useEffect(() => {
+    if (!editingPurchaseId) {
+      setVatType(defaultPurchaseVatType);
+    }
+  }, [defaultPurchaseVatType, editingPurchaseId]);
   const [exemptAmount, setExemptAmount] = useState('');
   const [zeroRatedAmount, setZeroRatedAmount] = useState('');
   const [withholdingOption, setWithholdingOption] = useState<'w/o' | 'with'>('w/o');
@@ -528,7 +548,10 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   useEffect(() => {
     if (withholdingOption === 'with' && !atcCode && ATC_SCHEDULE.length > 0) {
       const isGov = currentClient?.category === 'government';
-      const preferredCodes = isGov ? ['WC157', 'WC640', 'WI157', 'WI640'] : ['WC158', 'WC160', 'WI158'];
+      const isCorp = currentClient?.taxpayerClassification !== 'Individual';
+      const preferredCodes = isGov
+        ? (isCorp ? ['WC157', 'WC640', 'WI157', 'WI640'] : ['WI157', 'WI640', 'WC157', 'WC640'])
+        : (isCorp ? ['WC158', 'WC160', 'WI158'] : ['WI158', 'WI160', 'WC158']);
       const match = preferredCodes
         .map(code => ATC_SCHEDULE.find(a => String(a.code || '').toUpperCase() === code))
         .find(Boolean);
@@ -537,7 +560,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     if (withholdingOption === 'w/o' && atcCode) {
       setAtcCode('');
     }
-  }, [withholdingOption, atcCode, currentClient?.category]);
+  }, [withholdingOption, atcCode, currentClient?.category, currentClient?.taxpayerClassification]);
 
   // Re-compute EWT strictly from the active mode / VAT type's tax-exclusive base
   useEffect(() => {

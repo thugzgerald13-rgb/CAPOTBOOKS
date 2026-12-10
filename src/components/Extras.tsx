@@ -617,7 +617,18 @@ export function Extras() {
                   <label className="form-label">EOPT Taxpayer Size Tier (RA 11976):</label>
                   <select
                     value={editingClient.taxpayerTier || ''}
-                    onChange={e => setEditingClient({ ...editingClient, taxpayerTier: (e.target.value || undefined) as TaxpayerSizeTier | undefined })}
+                    onChange={e => {
+                      const nextTier = (e.target.value || undefined) as TaxpayerSizeTier | undefined;
+                      setEditingClient(current => {
+                        if (!current) return current;
+                        const next = { ...current, taxpayerTier: nextTier };
+                        if (nextTier && nextTier !== 'micro' && next.incomeTaxRegime === '8_percent_flat') {
+                          next.incomeTaxRegime = 'graduated_itemized';
+                          next.deductionMethod = 'itemized';
+                        }
+                        return next;
+                      });
+                    }}
                     className="form-input"
                   >
                     <option value="">Auto-detect from Gross Sales</option>
@@ -640,8 +651,18 @@ export function Extras() {
                     <option value="">Auto / Default for Classification</option>
                     {editingClient.taxpayerClassification !== 'Non-Individual' ? (
                       <>
-                        {editingClient.vatRegistrationType === 'non-vat' && (
-                          <option value="8_percent_flat">8% Flat Income Tax (Non-VAT ≤ ₱3M, Exempt from 2551Q)</option>
+                        {(((editingClient.vatRegistrationType === 'non-vat' || editingClient.vatRegistrationType === 'exempt') &&
+                          (!editingClient.taxpayerTier || editingClient.taxpayerTier === 'micro')) ||
+                          editingClient.incomeTaxRegime === '8_percent_flat') && (
+                          <option
+                            value="8_percent_flat"
+                            disabled={
+                              (editingClient.vatRegistrationType !== 'non-vat' && editingClient.vatRegistrationType !== 'exempt') ||
+                              Boolean(editingClient.taxpayerTier && editingClient.taxpayerTier !== 'micro')
+                            }
+                          >
+                            8% Flat Income Tax (Non-VAT &amp; Micro &lt; ₱3M, Exempt from 2551Q)
+                          </option>
                         )}
                         <option value="graduated_itemized">Graduated TRAIN (0%–35%) + Itemized Deductions</option>
                         <option value="graduated_osd">Graduated TRAIN (0%–35%) + 40% OSD on Gross Sales</option>
@@ -930,7 +951,7 @@ export function Extras() {
                     <span className="text-xs font-bold uppercase tracking-tight">Government</span>
                   </label>
                 </div>
-                <div className="sm:col-span-12 -mt-2 mb-2">
+                <div className="sm:col-span-12 -mt-2 mb-2 flex flex-wrap gap-x-6 gap-y-2">
                   <label className="flex items-center gap-2 cursor-pointer group w-max">
                     <input
                       type="checkbox"
@@ -939,6 +960,24 @@ export function Extras() {
                       onChange={e => setEditingClient({...editingClient, hasMultipleBusinessLines: e.target.checked})}
                     />
                     <span className="text-xs font-bold text-slate-600 dark:text-slate-400">Multiple lines of business (e.g. sale of goods and services)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer group w-max">
+                    <input
+                      type="checkbox"
+                      className="w-4 h-4 rounded"
+                      checked={editingClient.hasEmployees !== false}
+                      onChange={e => setEditingClient({...editingClient, hasEmployees: e.target.checked})}
+                    />
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-400">With Employees (enables Payroll, Form 1601-C, 1604-C &amp; Form 2316)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer group w-max">
+                    <input
+                      type="checkbox"
+                      className="w-4 h-4 rounded"
+                      checked={Boolean(editingClient.isTopWithholdingAgent ?? (editingClient.taxpayerTier === 'medium' || editingClient.taxpayerTier === 'large'))}
+                      onChange={e => setEditingClient({...editingClient, isTopWithholdingAgent: e.target.checked})}
+                    />
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-400">Top Withholding Agent (mandatory EWT 0619-E / 1601-EQ / 1604-E)</span>
                   </label>
                 </div>
               </div>
@@ -1331,8 +1370,18 @@ export function Extras() {
                     <option value="">Auto / Default for Classification</option>
                     {editingBusiness.taxpayerClassification !== 'Non-Individual' ? (
                       <>
-                        {editingBusiness.vatRegistrationType === 'non-vat' && (
-                          <option value="8_percent_flat">8% Flat Income Tax (in lieu of Graduated + 2551Q)</option>
+                        {(((editingBusiness.vatRegistrationType === 'non-vat' || editingBusiness.vatRegistrationType === 'exempt') &&
+                          (!editingBusiness.taxpayerTier || editingBusiness.taxpayerTier === 'micro')) ||
+                          editingBusiness.incomeTaxRegime === '8_percent_flat') && (
+                          <option
+                            value="8_percent_flat"
+                            disabled={
+                              (editingBusiness.vatRegistrationType !== 'non-vat' && editingBusiness.vatRegistrationType !== 'exempt') ||
+                              Boolean(editingBusiness.taxpayerTier && editingBusiness.taxpayerTier !== 'micro')
+                            }
+                          >
+                            8% Flat Income Tax (Micro &lt; ₱3M, in lieu of Graduated + 2551Q)
+                          </option>
                         )}
                         <option value="graduated_itemized">Graduated TRAIN + Itemized</option>
                         <option value="graduated_osd">Graduated TRAIN + 40% OSD</option>
@@ -1361,7 +1410,21 @@ export function Extras() {
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 mb-4">
                 <div className="sm:col-span-4">
                   <label className="form-label">EOPT Taxpayer Size Tier (RA 11976):</label>
-                  <select value={editingBusiness.taxpayerTier || ''} onChange={e => setEditingBusiness({ ...editingBusiness, taxpayerTier: (e.target.value || undefined) as any })} className="form-input">
+                  <select
+                    value={editingBusiness.taxpayerTier || ''}
+                    onChange={e => {
+                      const nextTier = (e.target.value || undefined) as TaxpayerSizeTier | undefined;
+                      setEditingBusiness(current => {
+                        const next = { ...current, taxpayerTier: nextTier };
+                        if (nextTier && nextTier !== 'micro' && next.incomeTaxRegime === '8_percent_flat') {
+                          next.incomeTaxRegime = 'graduated_itemized';
+                          next.deductionMethod = 'itemized';
+                        }
+                        return next;
+                      });
+                    }}
+                    className="form-input"
+                  >
                     <option value="">Auto-detect from Gross Sales</option>
                     <option value="micro">Micro Taxpayer (&lt; ₱3M)</option>
                     <option value="small">Small Taxpayer (₱3M to &lt; ₱20M)</option>
@@ -1610,7 +1673,7 @@ export function Extras() {
                     <span className="text-xs font-bold uppercase tracking-tight">Government</span>
                   </label>
                 </div>
-                <div className="sm:col-span-12 -mt-2 mb-2">
+                <div className="sm:col-span-12 -mt-2 mb-2 flex flex-wrap gap-x-6 gap-y-2">
                   <label className="flex items-center gap-2 cursor-pointer group w-max">
                     <input
                       type="checkbox"
@@ -1619,6 +1682,24 @@ export function Extras() {
                       onChange={e => setEditingBusiness({...editingBusiness, hasMultipleBusinessLines: e.target.checked})}
                     />
                     <span className="text-xs font-bold text-slate-600 dark:text-slate-400">Multiple lines of business (e.g. sale of goods and services)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer group w-max">
+                    <input
+                      type="checkbox"
+                      className="w-4 h-4 rounded"
+                      checked={editingBusiness.hasEmployees !== false}
+                      onChange={e => setEditingBusiness({...editingBusiness, hasEmployees: e.target.checked})}
+                    />
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-400">With Employees (enables Payroll, Form 1601-C, 1604-C &amp; Form 2316)</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer group w-max">
+                    <input
+                      type="checkbox"
+                      className="w-4 h-4 rounded"
+                      checked={Boolean(editingBusiness.isTopWithholdingAgent ?? (editingBusiness.taxpayerTier === 'medium' || editingBusiness.taxpayerTier === 'large'))}
+                      onChange={e => setEditingBusiness({...editingBusiness, isTopWithholdingAgent: e.target.checked})}
+                    />
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-400">Top Withholding Agent (mandatory EWT 0619-E / 1601-EQ / 1604-E)</span>
                   </label>
                 </div>
               </div>

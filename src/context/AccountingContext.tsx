@@ -196,6 +196,8 @@ const buildMatchingClient = (profileData: BusinessProfile, existing: Client | un
     deductionMethod: profileData.deductionMethod || existing?.deductionMethod,
     percentageTaxRate: profileData.percentageTaxRate ?? existing?.percentageTaxRate ?? 0.03,
     hasEmployees: profileData.hasEmployees ?? existing?.hasEmployees ?? true,
+    isTopWithholdingAgent: profileData.isTopWithholdingAgent ?? existing?.isTopWithholdingAgent,
+    additionalBirForms: profileData.additionalBirForms ?? existing?.additionalBirForms ?? [],
     registeredName: profileData.registeredName || profileData.name,
     lastName: profileData.lastName || '',
     firstName: profileData.firstName || '',
@@ -354,6 +356,76 @@ const SNAPSHOTS_COLUMNS = 'report_type,data';
 // select('*') was shipping all of that on every client-list load and on
 // every single realtime row refresh. Project only what's mapped below.
 const CLIENTS_LIST_COLUMNS = 'id,name,tin,taxpayer_classification,registered_name,last_name,first_name,middle_name,trade_name,substreet,street,barangay,district,city,zip_code,rdo_code,phone,email,category,has_multiple_business_lines,accounting_type,fiscal_month_end,coa_format,industry,default_advance_account_id,default_advance_account_title,vat_registration_type,taxpayer_sub_classification,taxpayer_tier,income_tax_regime,deduction_method,percentage_tax_rate,additional_bir_forms';
+const CLIENTS_LIST_COLUMNS_EXTENDED = `${CLIENTS_LIST_COLUMNS},has_employees,is_top_withholding_agent`;
+let clientsExtendedColsSupported = true;
+
+const isMissingExtendedClientColError = (error: any): boolean => {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = `${String(error.message || '')} ${String(error.details || '')} ${String(error.hint || '')}`.toLowerCase();
+  return code === '42703' || code === 'PGRST204' || msg.includes('has_employees') || msg.includes('is_top_withholding_agent');
+};
+
+type CachedClientProfileFlags = { hasEmployees?: boolean; isTopWithholdingAgent?: boolean };
+
+const readClientProfileFlags = (clientId: string): CachedClientProfileFlags | null => {
+  try {
+    const raw = localStorage.getItem(`capot.clientProfileFlags.${clientId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as CachedClientProfileFlags) : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeClientProfileFlags = (clientId: string, flags: CachedClientProfileFlags): void => {
+  try {
+    const prev = readClientProfileFlags(clientId) || {};
+    localStorage.setItem(
+      `capot.clientProfileFlags.${clientId}`,
+      JSON.stringify({
+        hasEmployees: flags.hasEmployees ?? prev.hasEmployees ?? true,
+        isTopWithholdingAgent: flags.isTopWithholdingAgent !== undefined ? flags.isTopWithholdingAgent : prev.isTopWithholdingAgent,
+      }),
+    );
+  } catch { /* ignore storage errors */ }
+};
+
+const selectClientsRowsForOwner = async (ownerId: string) => {
+  if (clientsExtendedColsSupported) {
+    const res = await supabase.from('clients').select(CLIENTS_LIST_COLUMNS_EXTENDED).eq('user_id', ownerId);
+    if (!res.error || !isMissingExtendedClientColError(res.error)) return res;
+    clientsExtendedColsSupported = false;
+  }
+  return supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('user_id', ownerId);
+};
+
+const selectSingleClientRow = async (clientId: string, ownerId: string) => {
+  if (clientsExtendedColsSupported) {
+    const res = await supabase.from('clients').select(CLIENTS_LIST_COLUMNS_EXTENDED).eq('id', clientId).eq('user_id', ownerId).maybeSingle();
+    if (!res.error || !isMissingExtendedClientColError(res.error)) return res;
+    clientsExtendedColsSupported = false;
+  }
+  return supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('id', clientId).eq('user_id', ownerId).maybeSingle();
+};
+
+const upsertClientParentRow = async (rowWithExtendedCols: Record<string, any>) => {
+  writeClientProfileFlags(String(rowWithExtendedCols.id), {
+    hasEmployees: rowWithExtendedCols.has_employees,
+    isTopWithholdingAgent: rowWithExtendedCols.is_top_withholding_agent,
+  });
+  const stripExtended = (r: Record<string, any>) => {
+    const { has_employees: _he, is_top_withholding_agent: _twa, ...rest } = r;
+    return rest;
+  };
+  if (clientsExtendedColsSupported) {
+    const res = await supabase.from('clients').upsert(rowWithExtendedCols, { onConflict: 'id' });
+    if (!res.error || !isMissingExtendedClientColError(res.error)) return res;
+    clientsExtendedColsSupported = false;
+  }
+  return supabase.from('clients').upsert(stripExtended(rowWithExtendedCols), { onConflict: 'id' });
+};
 
 // ---------------------------------------------------------------------------
 // Incremental ("delta") sync for the highest-volume, most-frequently-edited
@@ -660,9 +732,9 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
     zip_code:client.zipCode||null,rdo_code:client.rdoCode||null,phone:client.phone||null,email:client.email||null,
     category:client.category||'private',has_multiple_business_lines:!!client.hasMultipleBusinessLines,
     accounting_type:client.accountingType||'Calendar',fiscal_month_end:client.fiscalMonthEnd||12,
-    coa_format:client.coaFormat||'numeric',industry:client.industry||'general-services',default_advance_account_id:client.defaultAdvanceAccountId||null,default_advance_account_title:client.defaultAdvanceAccountTitle||null,vat_registration_type:client.vatRegistrationType||null,taxpayer_sub_classification:client.taxpayerSubClassification||null,taxpayer_tier:client.taxpayerTier||null,income_tax_regime:client.incomeTaxRegime||null,deduction_method:client.deductionMethod||null,percentage_tax_rate:client.percentageTaxRate??null,additional_bir_forms:client.additionalBirForms||[],updated_at:new Date().toISOString()
+    coa_format:client.coaFormat||'numeric',industry:client.industry||'general-services',default_advance_account_id:client.defaultAdvanceAccountId||null,default_advance_account_title:client.defaultAdvanceAccountTitle||null,vat_registration_type:client.vatRegistrationType||null,taxpayer_sub_classification:client.taxpayerSubClassification||null,taxpayer_tier:client.taxpayerTier||null,income_tax_regime:client.incomeTaxRegime||null,deduction_method:client.deductionMethod||null,percentage_tax_rate:client.percentageTaxRate??null,additional_bir_forms:client.additionalBirForms||[],has_employees:client.hasEmployees ?? true,is_top_withholding_agent:client.isTopWithholdingAgent ?? null,updated_at:new Date().toISOString()
   };
-  const { error: parentError } = await supabase.from('clients').upsert(parent,{onConflict:'id'});
+  const { error: parentError } = await upsertClientParentRow(parent);
   if (parentError) throw parentError;
 
   // Normalized persistence is intentionally non-destructive.  The old implementation
@@ -867,7 +939,7 @@ export function AccountingProvider({
     setIsSyncing(true);
 
     try {
-      const { data, error } = await supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('user_id', dataOwnerId);
+      const { data, error } = await selectClientsRowsForOwner(dataOwnerId);
       if (error) throw error;
       // A manual sync means "give me exactly what Supabase has now".
       clearNormalizedClientCache();
@@ -880,6 +952,8 @@ export function AccountingProvider({
       const cloudEntries = permittedRows.map((row: any) => {
         const isHydrated = row.id === activeSyncId && activeNormalized !== null;
         const normalized = isHydrated ? activeNormalized : ({} as any);
+        const cachedFlags = readClientProfileFlags(row.id);
+        const isOwnerRow = row.id === ownerClientId(dataOwnerId);
         const client = {
           id: row.id, name: row.name || 'Client',
           tin: row.tin, taxpayerClassification: row.taxpayer_classification, registeredName: row.registered_name,
@@ -896,6 +970,8 @@ export function AccountingProvider({
           deductionMethod: row.deduction_method || undefined,
           percentageTaxRate: row.percentage_tax_rate ?? undefined,
           additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : [],
+          hasEmployees: row.has_employees ?? cachedFlags?.hasEmployees ?? (isOwnerRow ? businessProfile?.hasEmployees : undefined) ?? true,
+          isTopWithholdingAgent: row.is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? (isOwnerRow ? businessProfile?.isTopWithholdingAgent : undefined),
           tinLibrary: normalized.tinLibrary ?? {customers:[], suppliers:[]},
           sales: normalized.sales ?? [], purchases: normalized.purchases ?? [], expenses: purchasesToExpenses(normalized.purchases ?? []),
           ...(normalized as any)
@@ -1115,7 +1191,7 @@ export function AccountingProvider({
 
     const initClients = async () => {
       try {
-        const { data, error } = await supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('user_id', dataOwnerId);
+        const { data, error } = await selectClientsRowsForOwner(dataOwnerId);
         if (isTimedOut) return;
         if (error) throw error;
 
@@ -1138,6 +1214,8 @@ export function AccountingProvider({
         const cloudEntries = permittedRows.map((row: any) => {
           const isHydrated = row.id === initialHydrateId && initialNormalized !== null;
           const normalized = isHydrated ? initialNormalized : ({} as any);
+          const cachedFlags = readClientProfileFlags(row.id);
+          const isOwnerRow = row.id === ownerClientId(dataOwnerId);
           const client = { id: row.id, name: row.name || 'Client',
             tin: row.tin, taxpayerClassification: row.taxpayer_classification, registeredName: row.registered_name,
             lastName: row.last_name, firstName: row.first_name, middleName: row.middle_name, tradeName: row.trade_name,
@@ -1153,6 +1231,8 @@ export function AccountingProvider({
             deductionMethod: row.deduction_method || undefined,
             percentageTaxRate: row.percentage_tax_rate ?? undefined,
             additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : [],
+            hasEmployees: row.has_employees ?? cachedFlags?.hasEmployees ?? (isOwnerRow ? businessProfile?.hasEmployees : undefined) ?? true,
+            isTopWithholdingAgent: row.is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? (isOwnerRow ? businessProfile?.isTopWithholdingAgent : undefined),
             tinLibrary: normalized.tinLibrary ?? {customers:[], suppliers:[]}, sales: normalized.sales ?? [], purchases: normalized.purchases ?? [], expenses: purchasesToExpenses(normalized.purchases ?? []), ...(normalized as any), __hydrated: isHydrated } as Client;
           return [row.id, client] as const;
         });
@@ -1346,9 +1426,10 @@ export function AccountingProvider({
               setClients(prev => { const next = { ...prev }; delete next[clientId]; return next; });
             } else {
               // Client profile changes are tiny; refresh only the root row.
-              void supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('id', clientId).eq('user_id', dataOwnerId).maybeSingle()
+              void selectSingleClientRow(clientId, dataOwnerId)
                 .then(({ data: row, error }) => {
                   if (error || !row) return;
+                  const cachedFlags = readClientProfileFlags(clientId);
                   setClients(prev => {
                     const existing = prev[clientId];
                     if (!existing) return prev;
@@ -1368,7 +1449,9 @@ export function AccountingProvider({
                       incomeTaxRegime: row.income_tax_regime || undefined,
                       deductionMethod: row.deduction_method || undefined,
                       percentageTaxRate: row.percentage_tax_rate ?? undefined,
-                      additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : []
+                      additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : [],
+                      hasEmployees: (row as Record<string, any>).has_employees ?? cachedFlags?.hasEmployees ?? existing.hasEmployees ?? true,
+                      isTopWithholdingAgent: (row as Record<string, any>).is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? existing.isTopWithholdingAgent
                     } as Client };
                   });
                 });
@@ -1411,6 +1494,22 @@ export function AccountingProvider({
       }
     };
 
+    const syncOwnerFlagsFromBiz = (biz: BusinessProfile) => {
+      const oid = ownerClientId(dataOwnerId);
+      setClients(prev => {
+        const existing = prev[oid];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [oid]: {
+            ...existing,
+            hasEmployees: biz.hasEmployees ?? existing.hasEmployees ?? true,
+            isTopWithholdingAgent: biz.isTopWithholdingAgent !== undefined ? biz.isTopWithholdingAgent : existing.isTopWithholdingAgent,
+          },
+        };
+      });
+    };
+
     const initBizProfile = async () => {
       const { data, error } = await supabase
         .from('business_profiles')
@@ -1420,7 +1519,9 @@ export function AccountingProvider({
 
       if (isCancelled) return;
       if (!error && data) {
-        setBusinessProfile(data.data as BusinessProfile);
+        const biz = data.data as BusinessProfile;
+        setBusinessProfile(biz);
+        syncOwnerFlagsFromBiz(biz);
       } else {
         const defaultBiz = defaultBusinessProfile(
           (user.user_metadata?.full_name as string) || user.email?.split('@')[0] || 'My Business Organization'
@@ -1443,7 +1544,9 @@ export function AccountingProvider({
           { event: '*', schema: 'public', table: 'business_profiles', filter: `user_id=eq.${dataOwnerId}` },
           (payload) => {
             if (payload.eventType !== 'DELETE') {
-              setBusinessProfile((payload.new as any).data as BusinessProfile);
+              const biz = (payload.new as any).data as BusinessProfile;
+              setBusinessProfile(biz);
+              syncOwnerFlagsFromBiz(biz);
             }
           }
         )
@@ -2272,9 +2375,11 @@ export function AccountingProvider({
       deduction_method: clientData.deductionMethod || null,
       percentage_tax_rate: clientData.percentageTaxRate ?? null,
       additional_bir_forms: clientData.additionalBirForms || [],
+      has_employees: clientData.hasEmployees ?? true,
+      is_top_withholding_agent: clientData.isTopWithholdingAgent ?? null,
       updated_at: new Date().toISOString(),
     };
-    const { error } = await supabase.from('clients').upsert(row, { onConflict: 'id' });
+    const { error } = await upsertClientParentRow(row);
     if (error) throw error;
     clearNormalizedClientCache(id);
   };

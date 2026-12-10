@@ -14,6 +14,8 @@ import { routeRequiresPermission, routeIsAdminOnly, routeIsFeatureLocked } from 
 import { moduleForRoute, routeRequiresAnnual, isModuleAvailableForRole } from './lib/modules';
 import { setUiVariantAccountRole } from './lib/uiVariants';
 import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, hasAnnualEntitlement, isResolving, setClientAdminOverride } from './lib/subscription';
+import { isPageApplicableForWorkspace, useShowAllPages } from './lib/workspaceVisibility';
+import { resolveBusinessWorkflow } from './lib/taxEngine';
 import { ModuleLocked } from './components/ModuleLocked';
 import { logAudit } from './lib/accessControl';
 import { AIAssistant } from './components/AIAssistant';
@@ -79,6 +81,8 @@ const BirInventoryCompliance = lazy(() => import('./components/BirInventoryCompl
 function RequirePermission({ children }: { children: React.ReactNode }) {
   useFeatureVisibility();
   const { hasPermission, isAdmin, user, userRole, isSubuser } = useAuth();
+  const { currentClient, clients, businessProfile, navigateToPage, ownerClientId } = useAccounting();
+  const [showAllPages, setShowAllPages] = useShowAllPages();
   const ent = useEntitlements();
   const location = useLocation();
   const path = location.pathname;
@@ -128,6 +132,69 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
   if (moduleId && !isAdmin && isResolving(ent)) return <PageSkeleton />;
   if (moduleLocked && moduleId) return <ModuleLocked moduleId={moduleId} />;
   if (annualLocked && moduleId) return <ModuleLocked moduleId={moduleId} annualOnly />;
+
+  const activeEntity = currentClient || businessProfile;
+  const applicability = isPageApplicableForWorkspace(path, {
+    userRole,
+    isSubuser,
+    client: activeEntity,
+    isAdmin,
+    showAllOverride: showAllPages,
+    clientCount: Object.keys(clients || {}).length,
+  });
+  if (!applicability.visible) {
+    const wf = activeEntity ? resolveBusinessWorkflow(activeEntity) : null;
+    return (
+      <div className="mt-6 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-sm space-y-4">
+        <div className="space-y-1">
+          <div className="text-base font-black text-slate-900 dark:text-white">
+            {applicability.dimension === 'accountant_view'
+              ? 'Hidden in Simplified Business View'
+              : 'Not Applicable to Active Taxpayer Profile'}
+          </div>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {applicability.reason || 'This feature is not active for the selected taxpayer configuration.'}
+          </p>
+        </div>
+        {wf && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200">
+              {wf.classification} · {wf.subClassification.replace(/_/g, ' ')}
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200">
+              {wf.vatLabel}
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 uppercase">
+              {wf.incomeTaxRegime.replace(/_/g, ' ')}
+            </span>
+            <span className="px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 capitalize">
+              EOPT {wf.sizeTier} · {wf.category} · {wf.hasEmployees ? 'With Employees' : 'No Employees'}
+            </span>
+          </div>
+        )}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {applicability.canOverrideWithAccountantView && (
+            <Button size="sm" onClick={() => setShowAllPages(true)}>
+              Enable Accountant / Full View
+            </Button>
+          )}
+          {!isSubuser && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => navigateToPage(currentClient && currentClient.id !== ownerClientId ? 'clients' : 'business')}
+            >
+              Update Business / Client Profile
+            </Button>
+          )}
+          <Button size="sm" variant="ghost" onClick={() => navigateToPage(null)}>
+            Back to Dashboard
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
   return <>{children}</>;
 }
 
