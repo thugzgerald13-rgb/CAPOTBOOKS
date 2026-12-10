@@ -357,16 +357,44 @@ const SNAPSHOTS_COLUMNS = 'report_type,data';
 // every single realtime row refresh. Project only what's mapped below.
 const CLIENTS_LIST_COLUMNS = 'id,name,tin,taxpayer_classification,registered_name,last_name,first_name,middle_name,trade_name,substreet,street,barangay,district,city,zip_code,rdo_code,phone,email,category,has_multiple_business_lines,accounting_type,fiscal_month_end,coa_format,industry,default_advance_account_id,default_advance_account_title,vat_registration_type,taxpayer_sub_classification,taxpayer_tier,income_tax_regime,deduction_method,percentage_tax_rate,additional_bir_forms';
 const CLIENTS_LIST_COLUMNS_EXTENDED = `${CLIENTS_LIST_COLUMNS},has_employees,is_top_withholding_agent`;
-let clientsExtendedColsSupported = true;
+const unsupportedClientCols = new Set<string>();
 
 const isMissingExtendedClientColError = (error: any): boolean => {
   if (!error) return false;
   const code = String(error.code || '');
   const msg = `${String(error.message || '')} ${String(error.details || '')} ${String(error.hint || '')}`.toLowerCase();
-  return code === '42703' || code === 'PGRST204' || msg.includes('has_employees') || msg.includes('is_top_withholding_agent');
+  return code === '42703' || code === 'PGRST204' || msg.includes('has_employees') || msg.includes('is_top_withholding_agent') || msg.includes('does not exist') || msg.includes('could not find the');
 };
 
-type CachedClientProfileFlags = { hasEmployees?: boolean; isTopWithholdingAgent?: boolean };
+const extractMissingClientColName = (error: any): string | null => {
+  const msg = `${String(error?.message || '')} ${String(error?.details || '')} ${String(error?.hint || '')}`;
+  const m1 = msg.match(/Could not find the '([a-zA-Z0-9_]+)' column/i);
+  if (m1) return m1[1];
+  const m2 = msg.match(/column (?:[a-zA-Z0-9_]+\.)?["']?([a-zA-Z0-9_]+)["']? (?:of relation ["']?clients["']? )?does not exist/i);
+  if (m2) return m2[1];
+  return null;
+};
+
+const getActiveClientSelectColumns = (): string =>
+  CLIENTS_LIST_COLUMNS_EXTENDED
+    .split(',')
+    .filter((col) => !unsupportedClientCols.has(col.trim()))
+    .join(',');
+
+type CachedClientProfileFlags = {
+  taxpayerClassification?: Client['taxpayerClassification'];
+  taxpayerSubClassification?: Client['taxpayerSubClassification'];
+  vatRegistrationType?: Client['vatRegistrationType'];
+  incomeTaxRegime?: Client['incomeTaxRegime'];
+  deductionMethod?: Client['deductionMethod'];
+  percentageTaxRate?: number;
+  taxpayerTier?: Client['taxpayerTier'];
+  industry?: Client['industry'];
+  category?: Client['category'];
+  additionalBirForms?: string[];
+  hasEmployees?: boolean;
+  isTopWithholdingAgent?: boolean;
+};
 
 const readClientProfileFlags = (clientId: string): CachedClientProfileFlags | null => {
   try {
@@ -382,67 +410,97 @@ const readClientProfileFlags = (clientId: string): CachedClientProfileFlags | nu
 const writeClientProfileFlags = (clientId: string, flags: CachedClientProfileFlags): void => {
   try {
     const prev = readClientProfileFlags(clientId) || {};
-    localStorage.setItem(
-      `capot.clientProfileFlags.${clientId}`,
-      JSON.stringify({
-        hasEmployees: flags.hasEmployees ?? prev.hasEmployees ?? true,
-        isTopWithholdingAgent: flags.isTopWithholdingAgent !== undefined ? flags.isTopWithholdingAgent : prev.isTopWithholdingAgent,
-      }),
-    );
+    const next: CachedClientProfileFlags = {
+      ...prev,
+      taxpayerClassification: flags.taxpayerClassification ?? prev.taxpayerClassification,
+      taxpayerSubClassification: flags.taxpayerSubClassification !== undefined ? flags.taxpayerSubClassification : prev.taxpayerSubClassification,
+      vatRegistrationType: flags.vatRegistrationType ?? prev.vatRegistrationType,
+      incomeTaxRegime: flags.incomeTaxRegime !== undefined ? flags.incomeTaxRegime : prev.incomeTaxRegime,
+      deductionMethod: flags.deductionMethod !== undefined ? flags.deductionMethod : prev.deductionMethod,
+      percentageTaxRate: flags.percentageTaxRate !== undefined ? flags.percentageTaxRate : prev.percentageTaxRate,
+      taxpayerTier: flags.taxpayerTier !== undefined ? flags.taxpayerTier : prev.taxpayerTier,
+      industry: flags.industry ?? prev.industry,
+      category: flags.category ?? prev.category,
+      additionalBirForms: flags.additionalBirForms !== undefined ? flags.additionalBirForms : prev.additionalBirForms,
+      hasEmployees: flags.hasEmployees ?? prev.hasEmployees ?? true,
+      isTopWithholdingAgent: flags.isTopWithholdingAgent !== undefined ? flags.isTopWithholdingAgent : prev.isTopWithholdingAgent,
+    };
+    localStorage.setItem(`capot.clientProfileFlags.${clientId}`, JSON.stringify(next));
   } catch { /* ignore storage errors */ }
 };
 
+const cacheClientMatrixFromRow = (clientId: string, row: Record<string, any>): void => {
+  writeClientProfileFlags(clientId, {
+    taxpayerClassification: row.taxpayer_classification || undefined,
+    taxpayerSubClassification: row.taxpayer_sub_classification || undefined,
+    vatRegistrationType: row.vat_registration_type || undefined,
+    incomeTaxRegime: row.income_tax_regime || undefined,
+    deductionMethod: row.deduction_method || undefined,
+    percentageTaxRate: row.percentage_tax_rate ?? undefined,
+    taxpayerTier: row.taxpayer_tier || undefined,
+    industry: row.industry || undefined,
+    category: row.category || undefined,
+    additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : undefined,
+    hasEmployees: row.has_employees,
+    isTopWithholdingAgent: row.is_top_withholding_agent ?? undefined,
+  });
+};
+
 const selectClientsRowsForOwner = async (ownerId: string) => {
-  if (clientsExtendedColsSupported) {
-    const res = await supabase.from('clients').select(CLIENTS_LIST_COLUMNS_EXTENDED).eq('user_id', ownerId);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const res = await supabase.from('clients').select(getActiveClientSelectColumns()).eq('user_id', ownerId);
     if (!res.error || !isMissingExtendedClientColError(res.error)) return res;
-    clientsExtendedColsSupported = false;
+    const missingCol = extractMissingClientColName(res.error);
+    if (missingCol && !unsupportedClientCols.has(missingCol)) {
+      unsupportedClientCols.add(missingCol);
+      continue;
+    }
+    if (!unsupportedClientCols.has('has_employees') || !unsupportedClientCols.has('is_top_withholding_agent')) {
+      unsupportedClientCols.add('has_employees');
+      unsupportedClientCols.add('is_top_withholding_agent');
+      continue;
+    }
+    return res;
   }
-  return supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('user_id', ownerId);
+  return supabase.from('clients').select(getActiveClientSelectColumns()).eq('user_id', ownerId);
 };
 
 const selectSingleClientRow = async (clientId: string, ownerId: string) => {
-  if (clientsExtendedColsSupported) {
-    const res = await supabase.from('clients').select(CLIENTS_LIST_COLUMNS_EXTENDED).eq('id', clientId).eq('user_id', ownerId).maybeSingle();
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const res = await supabase.from('clients').select(getActiveClientSelectColumns()).eq('id', clientId).eq('user_id', ownerId).maybeSingle();
     if (!res.error || !isMissingExtendedClientColError(res.error)) return res;
-    clientsExtendedColsSupported = false;
+    const missingCol = extractMissingClientColName(res.error);
+    if (missingCol && !unsupportedClientCols.has(missingCol)) {
+      unsupportedClientCols.add(missingCol);
+      continue;
+    }
+    if (!unsupportedClientCols.has('has_employees') || !unsupportedClientCols.has('is_top_withholding_agent')) {
+      unsupportedClientCols.add('has_employees');
+      unsupportedClientCols.add('is_top_withholding_agent');
+      continue;
+    }
+    return res;
   }
-  return supabase.from('clients').select(CLIENTS_LIST_COLUMNS).eq('id', clientId).eq('user_id', ownerId).maybeSingle();
-};
-
-const extractMissingClientColName = (error: any): string | null => {
-  const msg = `${String(error?.message || '')} ${String(error?.details || '')} ${String(error?.hint || '')}`;
-  const m1 = msg.match(/Could not find the '([a-zA-Z0-9_]+)' column/i);
-  if (m1) return m1[1];
-  const m2 = msg.match(/column ["']?([a-zA-Z0-9_]+)["']? of relation ["']?clients["']? does not exist/i);
-  if (m2) return m2[1];
-  return null;
+  return supabase.from('clients').select(getActiveClientSelectColumns()).eq('id', clientId).eq('user_id', ownerId).maybeSingle();
 };
 
 const upsertClientParentRow = async (rowWithExtendedCols: Record<string, any>) => {
-  writeClientProfileFlags(String(rowWithExtendedCols.id), {
-    hasEmployees: rowWithExtendedCols.has_employees,
-    isTopWithholdingAgent: rowWithExtendedCols.is_top_withholding_agent,
-  });
+  cacheClientMatrixFromRow(String(rowWithExtendedCols.id), rowWithExtendedCols);
   const payload: Record<string, any> = { ...rowWithExtendedCols };
-  if (!clientsExtendedColsSupported) {
-    delete payload.has_employees;
-    delete payload.is_top_withholding_agent;
-  }
-  for (let attempt = 0; attempt < 8; attempt++) {
+  unsupportedClientCols.forEach((col) => { delete payload[col]; });
+  for (let attempt = 0; attempt < 10; attempt++) {
     const res = await supabase.from('clients').upsert(payload, { onConflict: 'id' });
     if (!res.error) return res;
     if (!isMissingExtendedClientColError(res.error)) return res;
     const missingCol = extractMissingClientColName(res.error);
     if (missingCol && missingCol in payload) {
-      if (missingCol === 'has_employees' || missingCol === 'is_top_withholding_agent') {
-        clientsExtendedColsSupported = false;
-      }
+      unsupportedClientCols.add(missingCol);
       delete payload[missingCol];
       continue;
     }
     if ('has_employees' in payload || 'is_top_withholding_agent' in payload) {
-      clientsExtendedColsSupported = false;
+      unsupportedClientCols.add('has_employees');
+      unsupportedClientCols.add('is_top_withholding_agent');
       delete payload.has_employees;
       delete payload.is_top_withholding_agent;
       continue;
@@ -458,30 +516,23 @@ const upsertClientParentRow = async (rowWithExtendedCols: Record<string, any>) =
  * when an accountant/bookkeeper updates an existing or shared client profile.
  */
 const updateClientParentRow = async (id: string, rowWithExtendedCols: Record<string, any>) => {
-  writeClientProfileFlags(String(id), {
-    hasEmployees: rowWithExtendedCols.has_employees,
-    isTopWithholdingAgent: rowWithExtendedCols.is_top_withholding_agent,
-  });
+  cacheClientMatrixFromRow(String(id), rowWithExtendedCols);
   const { id: _id, user_id: _uid, ...updateCols } = rowWithExtendedCols;
   const payload: Record<string, any> = { ...updateCols };
-  if (!clientsExtendedColsSupported) {
-    delete payload.has_employees;
-    delete payload.is_top_withholding_agent;
-  }
-  for (let attempt = 0; attempt < 8; attempt++) {
+  unsupportedClientCols.forEach((col) => { delete payload[col]; });
+  for (let attempt = 0; attempt < 10; attempt++) {
     const res = await supabase.from('clients').update(payload).eq('id', id);
     if (!res.error) return res;
     if (!isMissingExtendedClientColError(res.error)) return res;
     const missingCol = extractMissingClientColName(res.error);
     if (missingCol && missingCol in payload) {
-      if (missingCol === 'has_employees' || missingCol === 'is_top_withholding_agent') {
-        clientsExtendedColsSupported = false;
-      }
+      unsupportedClientCols.add(missingCol);
       delete payload[missingCol];
       continue;
     }
     if ('has_employees' in payload || 'is_top_withholding_agent' in payload) {
-      clientsExtendedColsSupported = false;
+      unsupportedClientCols.add('has_employees');
+      unsupportedClientCols.add('is_top_withholding_agent');
       delete payload.has_employees;
       delete payload.is_top_withholding_agent;
       continue;
@@ -1027,13 +1078,13 @@ export function AccountingProvider({
           hasMultipleBusinessLines: row.has_multiple_business_lines, accountingType: row.accounting_type,
           fiscalMonthEnd: row.fiscal_month_end, coaFormat: row.coa_format, industry: row.industry || 'general-services',
           defaultAdvanceAccountId: row.default_advance_account_id || undefined, defaultAdvanceAccountTitle: row.default_advance_account_title || undefined,
-          vatRegistrationType: row.vat_registration_type || 'vat',
-          taxpayerSubClassification: row.taxpayer_sub_classification || undefined,
-          taxpayerTier: row.taxpayer_tier || undefined,
-          incomeTaxRegime: row.income_tax_regime || undefined,
-          deductionMethod: row.deduction_method || undefined,
-          percentageTaxRate: row.percentage_tax_rate ?? undefined,
-          additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : [],
+          vatRegistrationType: row.vat_registration_type || cachedFlags?.vatRegistrationType || 'vat',
+          taxpayerSubClassification: row.taxpayer_sub_classification || cachedFlags?.taxpayerSubClassification || undefined,
+          taxpayerTier: row.taxpayer_tier || cachedFlags?.taxpayerTier || undefined,
+          incomeTaxRegime: row.income_tax_regime || cachedFlags?.incomeTaxRegime || undefined,
+          deductionMethod: row.deduction_method || cachedFlags?.deductionMethod || undefined,
+          percentageTaxRate: row.percentage_tax_rate ?? cachedFlags?.percentageTaxRate ?? undefined,
+          additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : (cachedFlags?.additionalBirForms || []),
           hasEmployees: row.has_employees ?? cachedFlags?.hasEmployees ?? (isOwnerRow ? businessProfile?.hasEmployees : undefined) ?? true,
           isTopWithholdingAgent: row.is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? (isOwnerRow ? businessProfile?.isTopWithholdingAgent : undefined),
           tinLibrary: normalized.tinLibrary ?? {customers:[], suppliers:[]},
@@ -1288,13 +1339,13 @@ export function AccountingProvider({
             hasMultipleBusinessLines: row.has_multiple_business_lines, accountingType: row.accounting_type,
             fiscalMonthEnd: row.fiscal_month_end, coaFormat: row.coa_format, industry: row.industry || 'general-services',
             defaultAdvanceAccountId: row.default_advance_account_id || undefined, defaultAdvanceAccountTitle: row.default_advance_account_title || undefined,
-            vatRegistrationType: row.vat_registration_type || 'vat',
-            taxpayerSubClassification: row.taxpayer_sub_classification || undefined,
-            taxpayerTier: row.taxpayer_tier || undefined,
-            incomeTaxRegime: row.income_tax_regime || undefined,
-            deductionMethod: row.deduction_method || undefined,
-            percentageTaxRate: row.percentage_tax_rate ?? undefined,
-            additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : [],
+            vatRegistrationType: row.vat_registration_type || cachedFlags?.vatRegistrationType || 'vat',
+            taxpayerSubClassification: row.taxpayer_sub_classification || cachedFlags?.taxpayerSubClassification || undefined,
+            taxpayerTier: row.taxpayer_tier || cachedFlags?.taxpayerTier || undefined,
+            incomeTaxRegime: row.income_tax_regime || cachedFlags?.incomeTaxRegime || undefined,
+            deductionMethod: row.deduction_method || cachedFlags?.deductionMethod || undefined,
+            percentageTaxRate: row.percentage_tax_rate ?? cachedFlags?.percentageTaxRate ?? undefined,
+            additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : (cachedFlags?.additionalBirForms || []),
             hasEmployees: row.has_employees ?? cachedFlags?.hasEmployees ?? (isOwnerRow ? businessProfile?.hasEmployees : undefined) ?? true,
             isTopWithholdingAgent: row.is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? (isOwnerRow ? businessProfile?.isTopWithholdingAgent : undefined),
             tinLibrary: normalized.tinLibrary ?? {customers:[], suppliers:[]}, sales: normalized.sales ?? [], purchases: normalized.purchases ?? [], expenses: purchasesToExpenses(normalized.purchases ?? []), ...(normalized as any), __hydrated: isHydrated } as Client;
@@ -1505,15 +1556,16 @@ export function AccountingProvider({
                       zipCode: row.zip_code, rdoCode: row.rdo_code, phone: row.phone, email: row.email, category: row.category,
                       hasMultipleBusinessLines: row.has_multiple_business_lines, accountingType: row.accounting_type,
                       fiscalMonthEnd: row.fiscal_month_end, coaFormat: row.coa_format,
+                      industry: row.industry || cachedFlags?.industry || existing.industry || 'general-services',
                       defaultAdvanceAccountId: row.default_advance_account_id || undefined,
                       defaultAdvanceAccountTitle: row.default_advance_account_title || undefined,
-                      vatRegistrationType: row.vat_registration_type || 'vat',
-                      taxpayerSubClassification: row.taxpayer_sub_classification || undefined,
-                      taxpayerTier: row.taxpayer_tier || undefined,
-                      incomeTaxRegime: row.income_tax_regime || undefined,
-                      deductionMethod: row.deduction_method || undefined,
-                      percentageTaxRate: row.percentage_tax_rate ?? undefined,
-                      additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : [],
+                      vatRegistrationType: row.vat_registration_type || cachedFlags?.vatRegistrationType || existing.vatRegistrationType || 'vat',
+                      taxpayerSubClassification: row.taxpayer_sub_classification || cachedFlags?.taxpayerSubClassification || existing.taxpayerSubClassification || undefined,
+                      taxpayerTier: row.taxpayer_tier || cachedFlags?.taxpayerTier || existing.taxpayerTier || undefined,
+                      incomeTaxRegime: row.income_tax_regime || cachedFlags?.incomeTaxRegime || existing.incomeTaxRegime || undefined,
+                      deductionMethod: row.deduction_method || cachedFlags?.deductionMethod || existing.deductionMethod || undefined,
+                      percentageTaxRate: row.percentage_tax_rate ?? cachedFlags?.percentageTaxRate ?? existing.percentageTaxRate ?? undefined,
+                      additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : (cachedFlags?.additionalBirForms || existing.additionalBirForms || []),
                       hasEmployees: (row as Record<string, any>).has_employees ?? cachedFlags?.hasEmployees ?? existing.hasEmployees ?? true,
                       isTopWithholdingAgent: (row as Record<string, any>).is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? existing.isTopWithholdingAgent
                     } as Client };

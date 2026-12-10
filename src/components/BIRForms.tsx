@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
@@ -22,8 +22,6 @@ import {
   buildProfileAddress,
 } from '../lib/birCertificatePdf';
 import { EBIR_FORMS, getApplicableEBirForms, computeEBirFormValues, downloadEBirFormXml, downloadEBirProfileXml, printEBirForm } from '../lib/eBirForms';
-import { OfflineEBirFormViewer } from './OfflineEBirFormViewer';
-import type { PeriodLedgerInput, RecreatedFormDraftState, ComputedRecreatedTotals } from '../lib/offlineEBirFormCatalog';
 import { useNavigate } from 'react-router-dom';
 
 // Standard & workflow-aware BIR filing deadlines generator for Philippines
@@ -267,7 +265,7 @@ export function BIRForms() {
       additionalBirForms: client.additionalBirForms || business.additionalBirForms || [],
     };
     return getApplicableEBirForms(profile, { includeAdhoc: false });
-  }, [businessProfile, currentClient]);
+  }, [businessProfile, currentClient, currentClientId, ownerClientId]);
   // Keep the selected form valid when the filter changes (e.g. user switches client).
   useEffect(() => {
     const all = [...applicableEbirForms.routine, ...applicableEbirForms.adhoc];
@@ -392,13 +390,10 @@ export function BIRForms() {
   useEffect(() => {
     if (birFormTab && ['2550Q', '1701Q', '2551Q', '1601-C', '0619-E', '1601-EQ'].includes(birFormTab)) {
       setActiveFormType(birFormTab as any);
-      setEbirForm(birFormTab);
     } else if (activePage && activePage.startsWith('bir-')) {
       const type = activePage.split('-')[1]?.toUpperCase() as any;
       if (['2550Q', '1701Q', '2551Q', '1601C', '0619E', '1601EQ'].includes(type)) {
-        const normalized = type === '1601C' ? '1601-C' : type === '0619E' ? '0619-E' : type === '1601EQ' ? '1601-EQ' : type;
-        setActiveFormType(normalized);
-        setEbirForm(normalized);
+        setActiveFormType(type === '1601C' ? '1601-C' : type === '0619E' ? '0619-E' : type === '1601EQ' ? '1601-EQ' : type);
       }
     }
   }, [activePage, birFormTab]);
@@ -430,8 +425,7 @@ export function BIRForms() {
   // client's entire sales/purchases/expenses/AP history into React.
   const [birSales, setBirSales] = useState<any[]>([]);
   const [birPurchases, setBirPurchases] = useState<any[]>([]);
-  const [birPayrollCalcs, setBirPayrollCalcs] = useState<any[]>([]);
-  const viewerActionsRef = useRef<{ printForm: () => void; saveXml: () => void } | null>(null);
+
 
   useEffect(() => {
     let cancelled = false;
@@ -440,48 +434,31 @@ export function BIRForms() {
       if (!currentClientId) {
         setBirSales([]);
         setBirPurchases([]);
-        setBirPayrollCalcs([]);
         return;
       }
 
-      const formDef = EBIR_FORMS.find(f => f.id === ebirForm);
-      const periodKind = formDef?.period || 'quarterly';
-      const startMonth =
-        periodKind === 'monthly'
-          ? ebirMonth
-          : periodKind === 'quarterly'
-            ? (ebirQuarter - 1) * 3 + 1
-            : 1;
-      const endMonth =
-        periodKind === 'monthly'
-          ? ebirMonth
-          : periodKind === 'quarterly'
-            ? startMonth + 2
-            : 12;
-      const startDate = `${ebirYear}-${String(startMonth).padStart(2, '0')}-01`;
-      const endDay = lastDayOfMonthUtc(ebirYear, endMonth);
-      const endDateString = `${ebirYear}-${String(endMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`;
+      const monthly = ['1601-C', '0619-E'].includes(activeFormType);
+      const startMonth = monthly
+        ? selectedMonth
+        : (selectedQuarter - 1) * 3 + 1;
+      const endMonth = monthly ? selectedMonth : startMonth + 2;
+      const startDate = `${selectedYear}-${String(startMonth).padStart(2, '0')}-01`;
+      const endDay = lastDayOfMonthUtc(selectedYear, endMonth);
+      const endDateString = `${selectedYear}-${String(endMonth).padStart(2, '0')}-${String(endDay).padStart(2, '0')}`;
 
-      const [salesRes, purchasesRes, payrollRes] = await Promise.all([
+      const [salesRes, purchasesRes] = await Promise.all([
         supabase
           .from('sales')
-          .select('id,date,amount,vat_type,net_of_vat,output_tax,customer_name')
+          .select('id,date,amount,vat_type,net_of_vat')
           .eq('client_id', currentClientId)
           .gte('date', startDate)
           .lte('date', endDateString),
         supabase
           .from('purchases')
-          .select('id,date,amount,vat_type,input_tax,exempt_amount,zero_rated_amount,account_title,transaction_details,wht_amount,wht_rate,atc_code,supplier_name')
+          .select('id,date,amount,vat_type,input_tax,account_title,transaction_details,wht_amount,wht_rate,atc_code,supplier_name')
           .eq('client_id', currentClientId)
           .gte('date', startDate)
-          .lte('date', endDateString),
-        ebirForm === '1601-C' || ebirForm === '1604-C'
-          ? supabase
-              .from('payroll_records')
-              .select('record_id,data')
-              .eq('client_id', currentClientId)
-              .eq('record_type', 'payroll')
-          : Promise.resolve({ data: [], error: null } as any),
+          .lte('date', endDateString)
       ]);
 
       const firstError = [salesRes, purchasesRes].find(r => r.error)?.error;
@@ -502,8 +479,6 @@ export function BIRForms() {
         amount: Number(s.amount || 0),
         vatType: s.vat_type,
         netOfVat: s.net_of_vat == null ? undefined : Number(s.net_of_vat),
-        outputTax: s.output_tax == null ? undefined : Number(s.output_tax),
-        customerName: s.customer_name || '',
       })));
       setBirPurchases((purchasesRes.data || []).map((p: any) => ({
         id: p.id,
@@ -511,24 +486,17 @@ export function BIRForms() {
         amount: Number(p.amount || 0),
         vatType: p.vat_type,
         inputTax: p.input_tax == null ? undefined : Number(p.input_tax),
-        exemptAmount: p.exempt_amount == null ? 0 : Number(p.exempt_amount),
-        zeroRatedAmount: p.zero_rated_amount == null ? 0 : Number(p.zero_rated_amount),
         category: p.account_title || '',
         description: p.transaction_details || p.supplier_name || '',
         whtAmount: p.wht_amount == null ? 0 : Number(p.wht_amount),
         whtRate: p.wht_rate == null ? 0 : Number(p.wht_rate),
         atcCode: p.atc_code || '',
       })));
-      setBirPayrollCalcs(
-        !payrollRes?.error && Array.isArray(payrollRes?.data)
-          ? payrollRes.data.map((row: any) => row?.data || {}).filter(Boolean)
-          : []
-      );
     };
 
     void loadBIRPeriod();
     return () => { cancelled = true; };
-  }, [currentClientId, ebirYear, ebirQuarter, ebirMonth, ebirForm]);
+  }, [currentClientId, selectedYear, selectedQuarter, selectedMonth, activeFormType]);
 
   // Compile active client statistics
   const compiledData = useMemo(() => {
@@ -792,17 +760,12 @@ export function BIRForms() {
           <ul className="list-disc list-inside space-y-0.5">{birValidationErrors.map((e, i) => <li key={i}>{e}</li>)}</ul>
         </div>
       )}
-      {/* Offline eBIRForms Recreation & XML Generator — activated from BIR dropdown > eBIRForms */}
+      {/* eBIRForms Generator — activated from BIR dropdown > eBIRForms */}
       {(() => {
         try {
         const ebirFormDef = EBIR_FORMS.find(f => f.id === ebirForm) || EBIR_FORMS[0];
-        const useBusinessFallback = !currentClientId || currentClientId === ownerClientId;
-        const activeProfile = {
-          ...(useBusinessFallback ? ((businessProfile as any) || {}) : {}),
-          ...((currentClient as any) || {}),
-        };
-        const sourceSales = (birSales.length > 0 ? birSales : ((currentClient?.sales || []) as any[]));
-        const sourcePurchases = (birPurchases.length > 0 ? birPurchases : ((currentClient?.purchases || []) as any[]));
+        const allSales = (currentClient?.sales || []) as any[];
+        const allPurchases = (currentClient?.purchases || []) as any[];
         const inPeriod = (r: any) => {
           const parts = parseIsoDateParts(r.date);
           if (!parts || parts.year !== ebirYear) return false;
@@ -813,288 +776,107 @@ export function BIRForms() {
           }
           return true;
         };
-        const perSales = sourceSales.filter(r => String(r.vatType || '').toLowerCase() !== 'advances' && inPeriod(r));
-        const perPurchases = sourcePurchases.filter(inPeriod);
+        const perSales = allSales.filter(inPeriod);
+        const perPurchases = allPurchases.filter(inPeriod);
         const num = (v: any) => Number(v || 0);
-
-        let vatableSales = 0;
-        let zeroRatedSales = 0;
-        let exemptSales = 0;
-        let outputTax = 0;
-        for (const s of perSales) {
-          const vt = String(s.vatType || '').toLowerCase();
-          const amt = num(s.amount);
-          if (vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat')) {
-            exemptSales += amt;
-          } else if (vt.includes('zero')) {
-            zeroRatedSales += amt;
-          } else {
-            const net = s.netOfVat !== undefined ? num(s.netOfVat) : amt;
-            vatableSales += net;
-            outputTax += s.outputTax !== undefined ? num(s.outputTax) : net * 0.12;
-          }
-        }
-        const salesTotal = vatableSales + zeroRatedSales + exemptSales;
-
-        let vatablePurchasesGoods = 0;
-        let vatablePurchasesServices = 0;
-        let vatablePurchasesCapital = 0;
-        let nonVatOrExemptPurchases = 0;
-        let inputTaxGoods = 0;
-        let inputTaxServices = 0;
-        let inputTaxCapital = 0;
-        for (const p of perPurchases) {
-          const vt = String(p.vatType || '').toLowerCase();
-          const amt = num(p.amount);
-          const acct = String(p.category || p.accountTitle || '').toLowerCase();
-          if (vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat') || vt === '') {
-            if (num(p.inputTax) <= 0 && vt !== 'vat') {
-              nonVatOrExemptPurchases += amt;
-              continue;
-            }
-          }
-          const inTax = p.inputTax !== undefined ? num(p.inputTax) : amt * 0.12;
-          if (acct.includes('capital') || acct.includes('equipment') || acct.includes('property')) {
-            vatablePurchasesCapital += amt;
-            inputTaxCapital += inTax;
-          } else if (acct.includes('service') || acct.includes('professional') || acct.includes('rent')) {
-            vatablePurchasesServices += amt;
-            inputTaxServices += inTax;
-          } else {
-            vatablePurchasesGoods += amt;
-            inputTaxGoods += inTax;
-          }
-        }
+        const salesTotal = perSales.reduce((s, r) => s + num(r.amount), 0);
+        const outputTax = perSales.reduce((s, r) => s + num(r.outputTax), 0);
         const purchasesTotal = perPurchases.reduce((s, r) => s + num(r.amount), 0);
-        const inputTax = inputTaxGoods + inputTaxServices + inputTaxCapital;
-
-        const qMonths = [
-          (ebirQuarter - 1) * 3 + 1,
-          (ebirQuarter - 1) * 3 + 2,
-          (ebirQuarter - 1) * 3 + 3,
-        ];
-        const ewtMonth1 = perPurchases.filter(p => getMonthNum(p.date) === qMonths[0]).reduce((s, p) => s + num(p.whtAmount), 0);
-        const ewtMonth2 = perPurchases.filter(p => getMonthNum(p.date) === qMonths[1]).reduce((s, p) => s + num(p.whtAmount), 0);
-        const ewtMonth3 = perPurchases.filter(p => getMonthNum(p.date) === qMonths[2]).reduce((s, p) => s + num(p.whtAmount), 0);
-        const ewtPeriodTotal = perPurchases.reduce((s, p) => s + num(p.whtAmount), 0);
-
-        const ewtByAtc: Array<{ atcCode: string; description: string; baseAmount: number; rate: number; taxWithheld: number }> = [];
-        const ewtMap = new Map<string, { desc: string; base: number; wht: number; rateHint: number }>();
+        const inputTax = perPurchases.reduce((s, r) => s + num(r.inputTax), 0);
+        const ewtByAtc: Array<{ atcCode: string; baseAmount: number; rate: number; taxWithheld: number }> = [];
+        const ewtMap = new Map<string, { base: number; wht: number }>();
         for (const p of perPurchases) {
-          const atc = String(p.atcCode || '').trim().toUpperCase();
+          const atc = String(p.atcCode || '').trim();
           const wht = num(p.whtAmount);
           if (atc && wht > 0) {
-            const cur = ewtMap.get(atc) || { desc: p.category || p.description || 'Expanded Withholding Tax', base: 0, wht: 0, rateHint: num(p.whtRate) };
-            cur.base += num(p.amount);
-            cur.wht += wht;
+            const cur = ewtMap.get(atc) || { base: 0, wht: 0 };
+            cur.base += num(p.amount); cur.wht += wht;
             ewtMap.set(atc, cur);
           }
         }
         for (const [atcCode, v] of ewtMap) {
-          const derivedRate = v.rateHint > 0
-            ? (v.rateHint < 1 ? v.rateHint * 100 : v.rateHint)
-            : (v.base > 0 ? Math.round((v.wht / v.base) * 1000) / 10 : 0);
-          ewtByAtc.push({ atcCode, description: v.desc, baseAmount: v.base, rate: derivedRate, taxWithheld: v.wht });
+          const rate = v.base > 0 ? Math.round((v.wht / v.base) * 1000) / 10 : 0;
+          ewtByAtc.push({ atcCode, baseAmount: v.base, rate, taxWithheld: v.wht });
         }
-
-        // Optional Payroll aggregation for 1601-C / 1604-C (matches PR-YYYY-MM-* payrollId prefix)
-        const monthPrefix = `PR-${ebirYear}-${String(ebirMonth).padStart(2, '0')}`;
-        const yearPrefix = `PR-${ebirYear}-`;
-        const matchingPayrolls = birPayrollCalcs.filter((pr: any) => {
-          const pid = String(pr.payrollId || pr.calcId || '');
-          return ebirForm === '1604-C' ? pid.startsWith(yearPrefix) : pid.startsWith(monthPrefix);
-        });
-        let totalCompensation = 0;
-        let mweBasicPay = 0;
-        let mweHolidayOtNsdHazard = 0;
-        let deMinimisBenefits = 0;
-        let mandatoryContributionsEe = 0;
-        let compensationWithholding = 0;
-        for (const pr of matchingPayrolls) {
-          totalCompensation += num(pr.grossPay);
-          if (pr.isMwe) {
-            mweBasicPay += num(pr.regularPay || pr.basicPay);
-            mweHolidayOtNsdHazard += num(pr.overtimePay) + num(pr.nightDiffPay) + num(pr.restDayPay) + num(pr.holidayPay);
-          }
-          deMinimisBenefits += num(pr.nonTaxableEarningsInput);
-          mandatoryContributionsEe += num(pr.totalStatutoryEe || (num(pr.sssEe) + num(pr.philHealthEe) + num(pr.pagIbigEe)));
-          compensationWithholding += num(pr.withholdingTax);
-        }
-
         const ledger = {
-          salesTotal,
-          vatableSales,
-          zeroRatedSales,
-          exemptSales,
-          outputTax,
-          purchasesTotal,
-          vatablePurchases: vatablePurchasesGoods + vatablePurchasesServices + vatablePurchasesCapital,
-          inputTax,
-          capitalGoodsInputTax: inputTaxCapital,
-          servicesInputTax: inputTaxServices,
-          goodsInputTax: inputTaxGoods,
-          ewtTotal: ewtPeriodTotal,
-          ewtByAtc: ewtByAtc.map(({ atcCode, baseAmount, rate, taxWithheld }) => ({ atcCode, baseAmount, rate, taxWithheld })),
-          compensationWithholding,
-          expensesTotal: nonVatOrExemptPurchases,
+          salesTotal, vatableSales: salesTotal, zeroRatedSales: 0, exemptSales: 0, outputTax,
+          purchasesTotal, vatablePurchases: purchasesTotal, inputTax,
+          capitalGoodsInputTax: 0, servicesInputTax: inputTax, goodsInputTax: 0,
+          ewtTotal: ewtByAtc.reduce((s, e) => s + e.taxWithheld, 0), ewtByAtc,
+          compensationWithholding: 0, expensesTotal: 0,
         };
-        const viewerLedger: PeriodLedgerInput = {
-          salesTotal,
-          vatableSales,
-          governmentSales: 0,
-          zeroRatedSales,
-          exemptSales,
-          outputTax,
-          purchasesTotal,
-          vatablePurchasesGoods,
-          vatablePurchasesServices,
-          vatablePurchasesCapital,
-          nonVatOrExemptPurchases,
-          inputTaxGoods,
-          inputTaxServices,
-          inputTaxCapital,
-          inputTaxTotal: inputTax,
-          expensesTotal: nonVatOrExemptPurchases,
-          ewtMonth1,
-          ewtMonth2,
-          ewtMonth3,
-          ewtPeriodTotal,
-          ewtByAtc,
-          totalCompensation,
-          mweBasicPay,
-          mweHolidayOtNsdHazard,
-          thirteenthMonthAndOther: 0,
-          deMinimisBenefits,
-          mandatoryContributionsEe,
-          otherNonTaxableComp: 0,
-          compensationWithholding,
-        };
-
         const periodArg = ebirFormDef.period === 'monthly' ? { year: ebirYear, month: ebirMonth }
           : ebirFormDef.period === 'quarterly' ? { year: ebirYear, quarter: ebirQuarter } : { year: ebirYear };
-        const values = computeEBirFormValues(ebirForm, periodArg, activeProfile, ledger);
-
-        const handleSaveRecreatedXml = (draftState?: RecreatedFormDraftState, computedTotals?: ComputedRecreatedTotals) => {
-          if (!requirePaidForExport()) return;
-          downloadEBirFormXml(values, ledger, activeProfile, draftState, computedTotals);
-        };
-
+        const values = computeEBirFormValues(ebirForm, periodArg, currentClient || {}, ledger);
         return (
-          <div className="space-y-4">
-            <div className="no-print rounded-2xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-black">eB</span>
-                  <div>
-                    <div className="text-sm font-black text-indigo-900 dark:text-indigo-100 uppercase tracking-wide">Offline eBIRForms Workspace</div>
-                    <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold">
-                      Official BIR form recreation pre-populated from {perSales.length} sale(s) &amp; {perPurchases.length} purchase(s) in period
-                    </div>
-                  </div>
-                </div>
-                <a href="https://www.bir.gov.ph/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 hover:underline">
-                  Official BIR Website <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-                <div className="md:col-span-4">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">
-                    BIR Form
-                    <span className="ml-1 normal-case font-semibold text-indigo-500">
-                      ({applicableEbirForms.routine.length} applicable)
-                    </span>
-                  </label>
-                  <select value={ebirForm} onChange={e => setEbirForm(e.target.value)} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
-                    {applicableEbirForms.routine.map(f => (
-                      <option key={f.id} value={f.id}>{f.id} — {f.title.split('—')[1]?.trim() || f.title}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="md:col-span-2">
-                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">Year</label>
-                  <select value={ebirYear} onChange={e => setEbirYear(Number(e.target.value))} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
-                    {[ebirYear - 2, ebirYear - 1, ebirYear, ebirYear + 1].map(y => <option key={y} value={y}>{y}</option>)}
-                  </select>
-                </div>
-                {ebirFormDef.period === 'monthly' && (
-                  <div className="md:col-span-2">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">Month</label>
-                    <select value={ebirMonth} onChange={e => setEbirMonth(Number(e.target.value))} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
-                      {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{String(m).padStart(2, '0')}</option>)}
-                    </select>
-                  </div>
-                )}
-                {ebirFormDef.period === 'quarterly' && (
-                  <div className="md:col-span-2">
-                    <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">Quarter</label>
-                    <select value={ebirQuarter} onChange={e => setEbirQuarter(Number(e.target.value))} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
-                      {[1, 2, 3, 4].map(q => <option key={q} value={q}>Q{q}</option>)}
-                    </select>
-                  </div>
-                )}
-                <div className="md:col-span-4 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => (viewerActionsRef.current ? viewerActionsRef.current.saveXml() : handleSaveRecreatedXml())}
-                    className="flex-1 min-w-[130px] px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm"
-                  >
-                    {!canPaidExport && <Lock className="w-3 h-3 inline mr-1 -mt-0.5" />}Download Return XML
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { if (!requirePaidForExport()) return; downloadEBirProfileXml(activeProfile, ebirForm); }}
-                    disabled={!activeProfile?.tin}
-                    title="Requires a TIN in the active Business/Client Information profile"
-                    className="flex-1 min-w-[125px] px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-50"
-                  >
-                    Profile XML
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!requirePaidForExport()) return;
-                      if (viewerActionsRef.current) viewerActionsRef.current.printForm();
-                      else printEBirForm(values);
-                    }}
-                    className="flex-1 min-w-[105px] px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100"
-                  >
-                    {!canPaidExport && <Lock className="w-3 h-3 inline mr-1 -mt-0.5" />}Print Form
-                  </button>
-                  <a
-                    href="capotbooks-ebirforms://open"
-                    className="flex-1 min-w-[135px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white shadow-sm"
-                    title="Requires the optional Windows launcher to be installed"
-                  >
-                    <Monitor className="w-3.5 h-3.5" /> Open eBIRForms <ExternalLink className="w-3 h-3" />
-                  </a>
-                </div>
+          <div className="mb-4 rounded-2xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/20 p-5">
+            <div className="flex items-center gap-2 mb-3">
+              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-600 text-white text-xs font-black">eB</span>
+              <div>
+                <div className="text-sm font-black text-indigo-900 dark:text-indigo-100 uppercase tracking-wide">eBIRForms Generator</div>
+                <div className="text-[10px] text-indigo-500 dark:text-indigo-400 font-semibold">Prepare a return from your ledger, then review it in the official BIR application</div>
               </div>
             </div>
-
-            {/* Interactive Offline eBIRForms Official Form Recreation */}
-            <OfflineEBirFormViewer
-              formId={ebirForm}
-              year={ebirYear}
-              month={ebirMonth}
-              quarter={ebirQuarter}
-              onChangeYear={setEbirYear}
-              onChangeMonth={setEbirMonth}
-              onChangeQuarter={setEbirQuarter}
-              profile={activeProfile}
-              ledger={viewerLedger}
-              canEdit={canEdit}
-              canPrint={canPrint}
-              canExport={canExport}
-              canPaidExport={canPaidExport}
-              onSaveXml={(draftState, computedTotals) => handleSaveRecreatedXml(draftState, computedTotals)}
-              onDownloadProfileXml={() => {
-                if (!requirePaidForExport()) return;
-                downloadEBirProfileXml(activeProfile, ebirForm);
-              }}
-              onNotify={msg => showToast?.(msg)}
-              actionsRef={viewerActionsRef}
-            />
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4">
+              <div>
+                <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">
+                  BIR Form
+                  <span className="ml-1 normal-case font-semibold text-indigo-500">
+                    ({applicableEbirForms.routine.length} applicable to your business)
+                  </span>
+                </label>
+                <select value={ebirForm} onChange={e => setEbirForm(e.target.value)} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
+                  {applicableEbirForms.routine.map(f => (
+                    <option key={f.id} value={f.id}>{f.id} — {f.title.split('—')[1]?.trim() || f.title}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">Year</label>
+                <select value={ebirYear} onChange={e => setEbirYear(Number(e.target.value))} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
+                  {[ebirYear - 2, ebirYear - 1, ebirYear, ebirYear + 1].map(y => <option key={y} value={y}>{y}</option>)}
+                </select>
+              </div>
+              {ebirFormDef.period === 'monthly' && (
+                <div>
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">Month</label>
+                  <select value={ebirMonth} onChange={e => setEbirMonth(Number(e.target.value))} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
+                    {Array.from({ length: 12 }, (_, i) => i + 1).map(m => <option key={m} value={m}>{String(m).padStart(2, '0')}</option>)}
+                  </select>
+                </div>
+              )}
+              {ebirFormDef.period === 'quarterly' && (
+                <div>
+                  <label className="text-[10px] font-black uppercase tracking-widest text-slate-500 block mb-1">Quarter</label>
+                  <select value={ebirQuarter} onChange={e => setEbirQuarter(Number(e.target.value))} className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2 rounded-xl outline-none">
+                    {[1, 2, 3, 4].map(q => <option key={q} value={q}>Q{q}</option>)}
+                  </select>
+                </div>
+              )}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
+                <button type="button" onClick={() => { if (!requirePaidForExport()) return; downloadEBirFormXml(values, ledger, currentClient); }} className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm">{!canPaidExport && <Lock className="w-3 h-3 inline mr-1 -mt-0.5" />}Download Return XML</button>
+                <button type="button" onClick={() => { if (!requirePaidForExport()) return; downloadEBirProfileXml((currentClient || businessProfile || {}) as any, ebirForm); }} disabled={!((currentClient || businessProfile) as any)?.tin} title="Requires a TIN in the active Business/Client Information profile" className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-50">Download Profile XML</button>
+                <button type="button" onClick={() => { if (!requirePaidForExport()) return; printEBirForm(values); }} className="flex-1 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-white dark:bg-slate-800 border border-indigo-300 dark:border-indigo-700 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100">{!canPaidExport && <Lock className="w-3 h-3 inline mr-1 -mt-0.5" />}Print Form</button>
+                <a href="capotbooks-ebirforms://open" className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-[11px] font-black uppercase rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600 text-white shadow-sm" title="Requires the optional Windows launcher to be installed">
+                  <Monitor className="w-3.5 h-3.5" /> Open eBIRForms <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+            </div>
+            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+              <span className="font-bold">{values.lineItems.length} line items</span> computed from {perSales.length} sales + {perPurchases.length} purchases in period.
+              <span className="ml-2 font-bold">Total Tax Payable: ₱{values.totalTaxPayable.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
+            </div>
+            <div className="mt-3 rounded-xl border border-indigo-200/80 dark:border-indigo-800 bg-white/70 dark:bg-slate-900/40 p-3 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+              <div className="font-bold text-slate-800 dark:text-slate-100 mb-1">Desktop app connection</div>
+              Chrome and Edge cannot launch an installed Windows program directly. Install the optional CAPOTBOOKS Windows launcher once to enable <span className="font-bold">Open eBIRForms</span>; otherwise, open eBIRForms from the Windows Start menu. The launcher only starts the app and does not file returns or send taxpayer data.
+              <div className="mt-1">The downloaded XML is a CAPOTBOOKS-generated save-file export. Compatibility depends on the installed BIR package/form version; always open and verify every field in the official app before filing. The export is not proof of filing.</div>
+              {ebirForm === '1702RT' && (
+                <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 p-2 text-amber-900 dark:text-amber-200">
+                  <span className="font-black">1702-RT test export:</span> This first-pass mapping uses aggregate ledger totals. Itemized expenses are placed in a review-required “Others” line; tax credits, MCIT, and other unsupported schedules are not populated. Do not file this draft until every schedule is reconciled in eBIRForms.
+                </div>
+              )}
+              <a href="https://www.bir.gov.ph/" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 mt-2 font-bold text-indigo-700 dark:text-indigo-300 hover:underline">Visit official BIR website <ExternalLink className="w-3 h-3" /></a>
+            </div>
           </div>
         );
         } catch (e) { console.error('eBIRForms panel error:', e); return null; }

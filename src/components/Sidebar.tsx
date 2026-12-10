@@ -446,25 +446,26 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               </div>
             )}
           </div>
-          <button
-            onClick={() => {
-              if (!canUsePage(null)) return;
-              setPendingPage(null); navigateToPage(null);
-              setIsOpen(false);
-            }}
-            title={isCollapsed ? "Dashboard" : undefined}
-            className={cn(
-              "flex items-center gap-3 px-4 py-3 text-sm rounded-xl transition-all w-full text-left group mb-1 shrink-0",
-              !displayPage
-                ? "font-bold text-blue-700 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-900/25 hover:bg-blue-100 dark:hover:bg-blue-900/30"
-                : "font-medium text-slate-700 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-              !canUsePage(null) && 'hidden',
-              isCollapsed && "md:justify-center md:px-2"
-            )}
-          >
-            <Home className="w-5 h-5 opacity-80 group-hover:opacity-100 transition-opacity shrink-0" />
-            <span className={cn(isCollapsed && "md:hidden")}>Dashboard</span>
-          </button>
+          {canUsePage(null) && (
+            <button
+              onClick={() => {
+                if (!canUsePage(null)) return;
+                setPendingPage(null); navigateToPage(null);
+                setIsOpen(false);
+              }}
+              title={isCollapsed ? "Dashboard" : undefined}
+              className={cn(
+                "flex items-center gap-3 px-4 py-3 text-sm rounded-xl transition-all w-full text-left group mb-1 shrink-0",
+                !displayPage
+                  ? "font-bold text-blue-700 dark:text-blue-400 bg-blue-50/80 dark:bg-blue-900/25 hover:bg-blue-100 dark:hover:bg-blue-900/30"
+                  : "font-medium text-slate-700 dark:text-slate-300 hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                isCollapsed && "md:justify-center md:px-2"
+              )}
+            >
+              <Home className="w-5 h-5 opacity-80 group-hover:opacity-100 transition-opacity shrink-0" />
+              <span className={cn(isCollapsed && "md:hidden")}>Dashboard</span>
+            </button>
+          )}
 
           {canUsePage('clients') && (
             <button
@@ -487,6 +488,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           )}
 
           {/* Transactions Collapsible Dropdown (Income + Expenses + Transaction History, merged) */}
+          {canAny('edit_transactions', 'view_reports', 'manage_settings') && ['coa','billing','sales','purchases','journal-voucher','history'].some(canUsePage) && (
           <div className="flex flex-col">
             <button
               onClick={() => toggleDropdown('transactions')}
@@ -494,7 +496,6 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
                 (isTransactionsOpen || ['coa','billing','sales','journal-voucher','history','pos'].includes(displayPage) || displayPage?.startsWith('purchases')) ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                (!canAny('edit_transactions', 'view_reports', 'manage_settings') || !['coa','billing','sales','purchases','journal-voucher','history'].some(canUsePage)) && 'hidden',
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
@@ -514,61 +515,66 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   transition={{ duration: 0.2 }}
                   className="overflow-hidden flex flex-col gap-1 mt-1 pl-4 pb-1 shrink-0"
                 >
-                  <button
-                    disabled={!canUse('manage_settings')}
-                    onClick={() => {
-                      handleNavClick('coa');
-                      setIsOpen(false);
-                    }}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'coa' && activeIndigo, (!canUse('manage_settings') || !canUsePage('coa')) && 'hidden')}
-                  >
-                    <BookOpen className="w-4 h-4" />
-                    Chart of Accounts
-                  </button>
-                  <button
-                    disabled={!canUse('edit_transactions')}
-                    onClick={() => {
-                      handleNavClick('billing');
-                      setIsOpen(false);
-                    }}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'billing' && activeIndigo, (!canUse('edit_transactions') || !canUsePage('billing') || (!isAdmin && !featureAllows('billing'))) && 'hidden')}
-                  >
-                    <CreditCard className="w-4 h-4" />
-                    Billing
-                  </button>
-                  <button
-                    disabled={!canUse('edit_transactions')}
-                    onClick={() => {
-                      handleNavClick('sales');
-                      setIsOpen(false);
-                    }}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'sales' && activeIndigo, (!canUse('edit_transactions') || !canUsePage('sales') || (!isAdmin && !featureAllows('sales'))) && 'hidden')}
-                  >
-                    <Receipt className="w-4 h-4" />
-                    Income
-                  </button>
-                  <button
-                    disabled={!canUse('edit_transactions')}
-                    onClick={() => {
-                        handleNavClick('purchases');
+                  {canUse('manage_settings') && canUsePage('coa') && (
+                    <button
+                      onClick={() => {
+                        handleNavClick('coa');
                         setIsOpen(false);
-                    }}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage?.startsWith('purchases') && activeIndigo, (!canUse('edit_transactions') || !canUsePage('purchases')) && 'hidden')}
-                  >
-                    <ShoppingCart className="w-4 h-4" />
-                    Purchases
-                  </button>
-                  <button
-                    disabled={!canUse('edit_transactions')}
-                    onClick={() => {
-                      setPendingPage('journal-voucher'); navigateToPage('journal-voucher');
-                      setIsOpen(false);
-                    }}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'journal-voucher' && activeIndigo, (!canUse('edit_transactions') || !canUsePage('journal-voucher')) && 'hidden')}
-                  >
-                    <FileSignature className="w-4 h-4" />
-                    Journal Voucher
-                  </button>
+                      }}
+                      className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'coa' && activeIndigo)}
+                    >
+                      <BookOpen className="w-4 h-4" />
+                      Chart of Accounts
+                    </button>
+                  )}
+                  {canUse('edit_transactions') && canUsePage('billing') && (isAdmin || featureAllows('billing')) && (
+                    <button
+                      onClick={() => {
+                        handleNavClick('billing');
+                        setIsOpen(false);
+                      }}
+                      className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'billing' && activeIndigo)}
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      Billing
+                    </button>
+                  )}
+                  {canUse('edit_transactions') && canUsePage('sales') && (isAdmin || featureAllows('sales')) && (
+                    <button
+                      onClick={() => {
+                        handleNavClick('sales');
+                        setIsOpen(false);
+                      }}
+                      className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'sales' && activeIndigo)}
+                    >
+                      <Receipt className="w-4 h-4" />
+                      Income
+                    </button>
+                  )}
+                  {canUse('edit_transactions') && canUsePage('purchases') && (
+                    <button
+                      onClick={() => {
+                          handleNavClick('purchases');
+                          setIsOpen(false);
+                      }}
+                      className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage?.startsWith('purchases') && activeIndigo)}
+                    >
+                      <ShoppingCart className="w-4 h-4" />
+                      Purchases
+                    </button>
+                  )}
+                  {canUse('edit_transactions') && canUsePage('journal-voucher') && (
+                    <button
+                      onClick={() => {
+                        setPendingPage('journal-voucher'); navigateToPage('journal-voucher');
+                        setIsOpen(false);
+                      }}
+                      className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'journal-voucher' && activeIndigo)}
+                    >
+                      <FileSignature className="w-4 h-4" />
+                      Journal Voucher
+                    </button>
+                  )}
                   {/* Pharmacy POS — developer account only for now; hidden on non-retail switched clients. */}
                   {isAdmin && canUsePage('pos') && (
                     <button
@@ -638,24 +644,26 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               )}
             </AnimatePresence>
           </div>
+          )}
 
           {/* Payroll workspace integrated from Paykaya Enterprise Hub */}
-          <button
-            disabled={!canUse('edit_transactions')}
-            onClick={() => handleNavClick('payroll')}
-            title={isCollapsed ? "Payroll" : undefined}
-            className={cn(
-              "flex items-center gap-3 px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-slate-800 dark:hover:text-emerald-400 transition-all w-full text-left group",
-              displayPage === 'payroll' && "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-400",
-              (!canUse('edit_transactions') || !canUsePage('payroll') || (!isAdmin && !featureAllows('payroll'))) && 'hidden',
-              isCollapsed && "md:justify-center md:px-2"
-            )}
-          >
-            <Banknote className="w-5 h-5 opacity-70 group-hover:opacity-100 transition-opacity shrink-0" />
-            <span className={cn(isCollapsed && "md:hidden")}>Payroll</span>
-          </button>
+          {canUse('edit_transactions') && canUsePage('payroll') && (isAdmin || featureAllows('payroll')) && (
+            <button
+              onClick={() => handleNavClick('payroll')}
+              title={isCollapsed ? "Payroll" : undefined}
+              className={cn(
+                "flex items-center gap-3 px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-slate-800 dark:hover:text-emerald-400 transition-all w-full text-left group",
+                displayPage === 'payroll' && "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-400",
+                isCollapsed && "md:justify-center md:px-2"
+              )}
+            >
+              <Banknote className="w-5 h-5 opacity-70 group-hover:opacity-100 transition-opacity shrink-0" />
+              <span className={cn(isCollapsed && "md:hidden")}>Payroll</span>
+            </button>
+          )}
 
           {/* Compliance Collapsible Dropdown */}
+          {canAny('view_reports', 'edit_transactions') && ['compliance-tracker','bir-forms','eis-center','alphalist','relief','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-cash-flows','afs-notes','afs-ppe'].some(canUsePage) && (
           <div className="flex flex-col">
             <button
               onClick={() => toggleDropdown('forms')}
@@ -663,8 +671,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
                 (isFormsOpen || ['compliance-tracker', 'bir-forms', 'eis-center', 'alphalist', 'relief', 'bir-inventory-compliance', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe'].includes(displayPage)) ? "bg-indigo-50 text-indigo-700 dark:bg-indigo-900/20 dark:text-indigo-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                isCollapsed && "md:justify-center md:px-2",
-                (!canAny('view_reports', 'edit_transactions') || !['compliance-tracker','bir-forms','eis-center','alphalist','relief','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-cash-flows','afs-notes','afs-ppe'].some(canUsePage)) && 'hidden'
+                isCollapsed && "md:justify-center md:px-2"
               )}
             >
               <div className="flex items-center gap-3">
@@ -683,19 +690,21 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 transition={{ duration: 0.2 }}
                 className="overflow-hidden flex flex-col gap-1 mt-1 pl-4 pb-1 shrink-0"
               >
-                <button
-                  disabled={!canUse('view_reports')}
-                  onClick={() => {
-                    handleNavClick('compliance-tracker');
-                    setIsOpen(false);
-                  }}
-                  className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-emerald-600 dark:text-emerald-400 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/10 border border-emerald-100/30 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/20 transition-all w-full text-left", displayPage === 'compliance-tracker' && activeEmerald, (!canUse('view_reports') || !canUsePage('compliance-tracker')) && 'hidden')}
-                >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  Compliance Tracker
-                </button>
+                {canUse('view_reports') && canUsePage('compliance-tracker') && (
+                  <button
+                    onClick={() => {
+                      handleNavClick('compliance-tracker');
+                      setIsOpen(false);
+                    }}
+                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-emerald-600 dark:text-emerald-400 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/10 border border-emerald-100/30 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/20 transition-all w-full text-left", displayPage === 'compliance-tracker' && activeEmerald)}
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                    Compliance Tracker
+                  </button>
+                )}
                 {/* BIR — nested collapsible; Forms lives under it */}
-                <div className={cn("flex flex-col", !['bir-forms','eis-center','alphalist','relief'].some(canUsePage) && !(isAdmin && canUsePage('bir-inventory-compliance')) && 'hidden')}>
+                {(['bir-forms','eis-center','alphalist','relief'].some(canUsePage) || (isAdmin && canUsePage('bir-inventory-compliance'))) && (
+                <div className="flex flex-col">
                   <button
                     onClick={() => setIsBirOpen(!isBirOpen)}
                     className={cn("flex items-center justify-between gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", (displayPage === 'bir-forms' || displayPage === 'eis-center' || displayPage === 'relief' || displayPage === 'alphalist' || displayPage === 'bir-inventory-compliance') && activeIndigo)}
@@ -715,40 +724,43 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                         transition={{ duration: 0.15 }}
                         className="overflow-hidden flex flex-col gap-1 pl-4"
                       >
-                        <button
-                          disabled={!canUse('view_reports')}
-                          onClick={() => {
-                            setBirFormTab('ebirforms');
-                            handleNavClick('bir-forms');
-                            setIsOpen(false);
-                          }}
-                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'bir-forms' && birFormTab === 'ebirforms' && activeIndigo, (!canUse('view_reports') || !canUsePage('bir-forms')) && 'hidden')}
-                        >
-                          <FileDown className="w-3.5 h-3.5" />
-                          eBIRForms
-                        </button>
-                        <button
-                          disabled={!canUse('edit_transactions')}
-                          onClick={() => {
-                            handleNavClick('eis-center');
-                            setIsOpen(false);
-                          }}
-                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'eis-center' && activeIndigo, (!canUse('edit_transactions') || !canUsePage('eis-center')) && 'hidden')}
-                        >
-                          <FileSignature className="w-3.5 h-3.5" />
-                          E-Invoicing (EIS)
-                        </button>
-                        <button
-                          disabled={!canUse('view_reports')}
-                          onClick={() => {
-                            handleNavClick('alphalist');
-                            setIsOpen(false);
-                          }}
-                          className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'alphalist' && activeIndigo, (!canUse('view_reports') || !canUsePage('alphalist')) && 'hidden')}
-                        >
-                          <Users className="w-3.5 h-3.5" />
-                          Alphalist (1604-E/CF)
-                        </button>
+                        {canUse('view_reports') && canUsePage('bir-forms') && (
+                          <button
+                            onClick={() => {
+                              setBirFormTab('ebirforms');
+                              handleNavClick('bir-forms');
+                              setIsOpen(false);
+                            }}
+                            className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'bir-forms' && birFormTab === 'ebirforms' && activeIndigo)}
+                          >
+                            <FileDown className="w-3.5 h-3.5" />
+                            eBIRForms
+                          </button>
+                        )}
+                        {canUse('edit_transactions') && canUsePage('eis-center') && (
+                          <button
+                            onClick={() => {
+                              handleNavClick('eis-center');
+                              setIsOpen(false);
+                            }}
+                            className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'eis-center' && activeIndigo)}
+                          >
+                            <FileSignature className="w-3.5 h-3.5" />
+                            E-Invoicing (EIS)
+                          </button>
+                        )}
+                        {canUse('view_reports') && canUsePage('alphalist') && (
+                          <button
+                            onClick={() => {
+                              handleNavClick('alphalist');
+                              setIsOpen(false);
+                            }}
+                            className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'alphalist' && activeIndigo)}
+                          >
+                            <Users className="w-3.5 h-3.5" />
+                            Alphalist (1604-E/CF)
+                          </button>
+                        )}
                         {/* RELIEF — single link; Sales / Purchases / Importation are tabs inside the page.
                             Hidden & locked for Non-VAT / VAT-Exempt / 8%-Flat taxpayers (no RELIEF filing obligation). */}
                         {canUsePage('relief') && (
@@ -786,8 +798,10 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                     )}
                   </AnimatePresence>
                 </div>
+                )}
                 {/* SEC — nested collapsible; AFS Draft lives under it */}
-                <div className={cn("flex flex-col", !['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-cash-flows','afs-notes','afs-ppe'].some(canUsePage) && 'hidden')}>
+                {['afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-cash-flows','afs-notes','afs-ppe'].some(canUsePage) && (
+                <div className="flex flex-col">
                   <button
                     disabled={!canUse('view_reports')}
                     onClick={() => setIsSecOpen(!isSecOpen)}
@@ -830,24 +844,36 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                                 transition={{ duration: 0.15 }}
                                 className="overflow-hidden flex flex-col gap-1 pl-4"
                               >
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-financial-position')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-financial-position' && activeIndigo, !canUsePage('afs-financial-position') && 'hidden')}>
-                                  <Landmark className="w-3.5 h-3.5 shrink-0" /> Statement of Financial Position
-                                </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-income-statements')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-income-statements' && activeIndigo, !canUsePage('afs-income-statements') && 'hidden')}>
-                                  <TrendingUp className="w-3.5 h-3.5 shrink-0" /> Statement of Comprehensive Income
-                                </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-equity-retained-earnings')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-equity-retained-earnings' && activeIndigo, !canUsePage('afs-equity-retained-earnings') && 'hidden')}>
-                                  <Scale className="w-3.5 h-3.5 shrink-0" /> Statement of Changes in Equity
-                                </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-cash-flows')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-cash-flows' && activeIndigo, !canUsePage('afs-cash-flows') && 'hidden')}>
-                                  <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" /> Statement of Cash Flows
-                                </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-notes')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-notes' && activeIndigo, !canUsePage('afs-notes') && 'hidden')}>
-                                  <BookText className="w-3.5 h-3.5 shrink-0" /> Notes to Financial Statements
-                                </button>
-                                <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-ppe')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-ppe' && activeIndigo, !canUsePage('afs-ppe') && 'hidden')}>
-                                  <Wrench className="w-3.5 h-3.5 shrink-0" /> Property, Plant & Equipment (PPE)
-                                </button>
+                                {canUsePage('afs-financial-position') && (
+                                  <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-financial-position')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-financial-position' && activeIndigo)}>
+                                    <Landmark className="w-3.5 h-3.5 shrink-0" /> Statement of Financial Position
+                                  </button>
+                                )}
+                                {canUsePage('afs-income-statements') && (
+                                  <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-income-statements')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-income-statements' && activeIndigo)}>
+                                    <TrendingUp className="w-3.5 h-3.5 shrink-0" /> Statement of Comprehensive Income
+                                  </button>
+                                )}
+                                {canUsePage('afs-equity-retained-earnings') && (
+                                  <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-equity-retained-earnings')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-equity-retained-earnings' && activeIndigo)}>
+                                    <Scale className="w-3.5 h-3.5 shrink-0" /> Statement of Changes in Equity
+                                  </button>
+                                )}
+                                {canUsePage('afs-cash-flows') && (
+                                  <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-cash-flows')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-cash-flows' && activeIndigo)}>
+                                    <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" /> Statement of Cash Flows
+                                  </button>
+                                )}
+                                {canUsePage('afs-notes') && (
+                                  <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-notes')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-notes' && activeIndigo)}>
+                                    <BookText className="w-3.5 h-3.5 shrink-0" /> Notes to Financial Statements
+                                  </button>
+                                )}
+                                {canUsePage('afs-ppe') && (
+                                  <button disabled={!canUse('view_reports')} onClick={() => handleNavClick('afs-ppe')} className={cn("flex items-center gap-3 px-4 py-2 text-[11px] font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-indigo-50 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400 transition-all w-full text-left", displayPage === 'afs-ppe' && activeIndigo)}>
+                                    <Wrench className="w-3.5 h-3.5 shrink-0" /> Property, Plant & Equipment (PPE)
+                                  </button>
+                                )}
                               </motion.div>
                             )}
                           </AnimatePresence>
@@ -856,12 +882,14 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                     )}
                   </AnimatePresence>
                 </div>
+                )}
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
+          )}
 
-          {navItems.filter((i) => i.id !== 'files' && (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)).map((item) => {
+          {navItems.filter((i) => i.id !== 'files' && (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id) && canUse(i.permission)).map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -872,7 +900,6 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 className={cn(
                   "flex items-center gap-3 px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800 dark:hover:text-blue-400 transition-all w-full text-left group",
                   displayPage === item.id && activeBlue,
-                  !canUse(item.permission) && 'hidden',
                   isCollapsed && "md:justify-center md:px-2"
                 )}
               >
@@ -883,15 +910,14 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           })}
 
           {/* Upload Files Collapsible Dropdown — Income / Expense / Other files */}
+          {canUse('edit_transactions') && (isAdmin || featureAllows('files')) && canUsePage('files') && (
           <div className="flex flex-col">
             <button
-              disabled={!canUse('edit_transactions')}
               onClick={() => setIsFilesOpen(!isFilesOpen)}
               title={isCollapsed ? "Upload Files" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
                 (isFilesOpen || displayPage === 'files') ? "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                (!canUse('edit_transactions') || !featureAllows('files')) && 'hidden',
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
@@ -915,16 +941,16 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               )}
             </AnimatePresence>
           </div>
+          )}
           {/* Reports Collapsible Dropdown */}
+          {canUse('view_reports') && reportItems.some((i) => (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)) && (
           <div className="flex flex-col">
             <button
-              disabled={!canUse('view_reports')}
               onClick={() => toggleDropdown('reports')}
               title={isCollapsed ? "Reports" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
                 (isReportsOpen || ['reports','trialbalance','balancesheet','pl','assetlapsing'].includes(displayPage)) ? "bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                (!canUse('view_reports') || !['reports','trialbalance','balancesheet','pl','assetlapsing'].some(canUsePage)) && 'hidden',
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
@@ -963,17 +989,17 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               )}
             </AnimatePresence>
           </div>
+          )}
 
           {/* Books Collapsible Dropdown */}
+          {canAny('view_reports', 'edit_transactions') && bookItems.some((i) => (isAdmin || featureAllows(i.id)) && canUsePage(i.id)) && (
           <div className="flex flex-col">
             <button
-              disabled={!canAny('view_reports', 'edit_transactions')}
               onClick={() => toggleDropdown('books')}
               title={isCollapsed ? "Books" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
                 (isBooksOpen || ['journal','ledger','subsidiary-ledger','aging-reports','sales-journal','purchase-journal','cash-disbursement','cash-receipt','bank-reconciliation'].includes(displayPage)) ? "bg-cyan-50 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
-                (!canAny('view_reports', 'edit_transactions') || !bookItems.some((i) => (isAdmin || featureAllows(i.id)) && canUsePage(i.id))) && 'hidden',
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
@@ -1012,6 +1038,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               )}
             </AnimatePresence>
           </div>
+          )}
 
           {/* Settings Collapsible Dropdown */}
           <div className="flex flex-col">
@@ -1040,22 +1067,24 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   transition={{ duration: 0.2 }}
                   className="overflow-hidden flex flex-col gap-1 mt-1 pl-4 pb-1 shrink-0"
                 >
-                  <button
-                    disabled={!canUse('manage_settings')}
-                    onClick={() => handleNavClick('business')}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left", (!canUse('manage_settings') || !canUsePage('business')) && 'hidden')}
-                  >
-                    <Building2 className="w-4 h-4" />
-                    Business Profiles
-                  </button>
-                  <button
-                    disabled={!canUse('manage_settings')}
-                    onClick={() => handleNavClick('tinlibrary')}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left", (!canUse('manage_settings') || !canUsePage('tinlibrary')) && 'hidden')}
-                  >
-                    <Building2 className="w-4 h-4" />
-                    TIN Library
-                  </button>
+                  {canUse('manage_settings') && canUsePage('business') && (
+                    <button
+                      onClick={() => handleNavClick('business')}
+                      className="flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left"
+                    >
+                      <Building2 className="w-4 h-4" />
+                      Business Profiles
+                    </button>
+                  )}
+                  {canUse('manage_settings') && canUsePage('tinlibrary') && (
+                    <button
+                      onClick={() => handleNavClick('tinlibrary')}
+                      className="flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left"
+                    >
+                      <Building2 className="w-4 h-4" />
+                      TIN Library
+                    </button>
+                  )}
                   <button
                     onClick={() => handleNavClick('account-settings')}
                     className="flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-all w-full text-left"
@@ -1063,14 +1092,15 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                     <UserCircle className="w-4 h-4" />
                     Account Settings
                   </button>
-                  <button
-                    disabled={!canUse('manage_users')}
-                    onClick={() => handleNavClick('team')}
-                    className={`flex items-center gap-3 px-4 py-2 text-xs font-bold rounded-lg transition-all w-full text-left ${(!canUse('manage_users') || !canUsePage('team')) ? 'hidden ' : ''}${displayPage === 'team' ? 'bg-cyan-50 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-400' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200'}`}
-                  >
-                    <Users className="w-4 h-4" />
-                    Team &amp; Subusers
-                  </button>
+                  {canUse('manage_users') && canUsePage('team') && (
+                    <button
+                      onClick={() => handleNavClick('team')}
+                      className={`flex items-center gap-3 px-4 py-2 text-xs font-bold rounded-lg transition-all w-full text-left ${displayPage === 'team' ? 'bg-cyan-50 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-400' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200'}`}
+                    >
+                      <Users className="w-4 h-4" />
+                      Team &amp; Subusers
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                        syncData();
