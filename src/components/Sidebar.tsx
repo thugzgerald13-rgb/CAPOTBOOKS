@@ -1001,7 +1001,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               title={isCollapsed ? "Settings" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
-                (isSettingsOpen || ['business','tinlibrary','account-settings','team','payroll/settings'].includes(displayPage)) ? "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                (isSettingsOpen || ['business','tinlibrary','account-settings','team'].includes(displayPage)) ? "bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
@@ -1028,14 +1028,6 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   >
                     <Building2 className="w-4 h-4" />
                     Business Profiles
-                  </button>
-                  <button
-                    disabled={!canUse('manage_settings')}
-                    onClick={() => handleNavClick('payroll/settings')}
-                    className={cn("flex items-center gap-3 px-4 py-2 text-xs font-bold rounded-lg transition-all w-full text-left", displayPage === 'payroll/settings' ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300' : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-200', (!canUse('manage_settings') || !canUsePage('payroll/settings') || (!isAdmin && !featureAllows('payroll/settings'))) && 'hidden')}
-                  >
-                    <Settings className="w-4 h-4" />
-                    Payroll Settings
                   </button>
                   <button
                     disabled={!canUse('manage_settings')}

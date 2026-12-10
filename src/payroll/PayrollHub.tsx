@@ -1,3 +1,4 @@
+import { usePermission } from '../lib/teamPermissions';
 import React, { useState, useEffect } from 'react';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
@@ -401,6 +402,7 @@ function defaultPayrollSettings(company: PayrollCompany) {
 }
 
 export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage = 'dashboard' }) => {
+  const canManagePayrollSettings = usePermission('manage_settings');
   const { currentClientId, currentClient } = useAccounting();
   const { user } = useAuth();
   const [cloudReady, setCloudReady] = useState(false);
@@ -1450,7 +1452,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
           </div>
         </header>
 
-        {currentPage !== 'settings' && <nav className="eh-payroll-tabs no-print" aria-label="Payroll sections">
+        <nav className="eh-payroll-tabs no-print" aria-label="Payroll sections">
           {([
             ['dashboard', 'Dashboard'],
             ['employees', 'Employees'],
@@ -1458,12 +1460,13 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
             ['payroll', 'Payroll'],
             ['payslip', 'Payslip'],
             ['reports', 'Reports'],
-          ] as const).map(([page, label]) => (
+            ['settings', 'Settings'],
+          ] as const).filter(([page]) => page !== 'settings' || canManagePayrollSettings).map(([page, label]) => (
             <button key={page} type="button" onClick={() => setCurrentPage(page)} className={currentPage === page ? 'active' : ''}>
               {label}
             </button>
           ))}
-        </nav>}
+        </nav>
 
         {/* CONTENT CONTAINER */}
         <div className="eh-content">
