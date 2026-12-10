@@ -9,7 +9,15 @@ import { useEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded } from '..
 import type { Permission } from '../lib/accessControl';
 import { featureAllows } from '../lib/pagePermissions';
 import { useFeatureVisibility } from '../lib/featureVisibility';
-import { isPageApplicableForWorkspace, isReliefAndSlspApplicable, useShowAllPages } from '../lib/workspaceVisibility';
+import {
+  isFeatureVisibleForClient,
+  isPageApplicableForWorkspace,
+  isReliefAndSlspApplicable,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
+  useShowAllPages,
+} from '../lib/workspaceVisibility';
+import { resolveTaxpayerComplianceBlueprint } from '../lib/taxpayerComplianceMatrix';
 import { dropdownPermissionKey, moduleIdForSidebarPage, modulePermissionKey } from '../lib/granularPermissions';
 import { supabase } from '../lib/supabase';
 import { 
@@ -45,6 +53,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     historyTab,
     reliefTab,
     currentClient,
+    currentClientId,
+    ownerClientId,
     clients,
     businessProfile,
   } = useAccounting();
@@ -54,6 +64,16 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   const toggleShowAllPages = () => {
     setShowAllPages(!showAllPages);
   };
+  const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+  const activeMatrixClient = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
+  const activeMatrixBlueprint = isSwitchedClient && activeMatrixClient
+    ? resolveTaxpayerComplianceBlueprint(activeMatrixClient, { userRole, isAdmin })
+    : null;
+  const slspVisible = isFeatureVisibleForClient(isReliefAndSlspApplicable(activeMatrixClient), {
+    isAdmin,
+    showAllPages,
+    isSwitchedClient,
+  });
   const trialOn = isTrialActive(ent);
   const trialOver = hasTrialEnded(ent) && Object.keys(ent.paid).length === 0;
   const planButtonLabel = trialOn
@@ -305,10 +325,11 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     if (!isPageApplicableForWorkspace(pageId, {
       userRole,
       isSubuser,
-      client: currentClient || businessProfile,
+      client: activeMatrixClient,
       isAdmin,
       showAllOverride: showAllPages,
       clientCount: Object.keys(clients || {}).length,
+      isSwitchedClient,
     }).visible) return false;
     const permission = pagePermission(pageId);
     if (permission && !canUse(permission)) return false;
@@ -320,7 +341,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     ? SIDEBAR_NAV_INDEX.filter(i =>
         i.label.toLowerCase().includes(sidebarQuery.trim().toLowerCase()) ||
         i.keywords.includes(sidebarQuery.trim().toLowerCase())).filter(i => {
-        if ((i.historyTab === 'slp' || i.historyTab === 'sls') && !isAdmin && !showAllPages && !isReliefAndSlspApplicable(currentClient || businessProfile)) {
+        if ((i.historyTab === 'slp' || i.historyTab === 'sls') && !slspVisible) {
           return false;
         }
         return canUsePage(i.pageId);
@@ -548,9 +569,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                     <FileSignature className="w-4 h-4" />
                     Journal Voucher
                   </button>
-                  {/* Pharmacy POS — developer account only for now; can be enabled
-                      for users later via the developer feature-access rules. */}
-                  {isAdmin && (
+                  {/* Pharmacy POS — developer account only for now; hidden on non-retail switched clients. */}
+                  {isAdmin && canUsePage('pos') && (
                     <button
                       disabled={!canUse('edit_transactions')}
                       onClick={() => {
@@ -584,7 +604,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                       </button>
                     );
                   })}
-                  {(isAdmin || featureAllows('history')) && canUsePage('history') && (isAdmin || showAllPages || isReliefAndSlspApplicable(currentClient || businessProfile)) && (
+                  {(isAdmin || featureAllows('history')) && canUsePage('history') && slspVisible && (
                     <>
                       {canUsePage('purchase-journal') && (
                         <button
@@ -1149,7 +1169,20 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                  <Shield className="w-3 h-3 text-emerald-500 shrink-0" title="Developer" />
                )}
             </div>
-            {!isAdmin && (
+            {isSwitchedClient && activeMatrixBlueprint ? (
+              <div
+                title={`Client Matrix Active: ${activeMatrixBlueprint.profileId} — ${activeMatrixBlueprint.profileLabel}. Only modules applicable to this client are shown.`}
+                className={cn(
+                  "flex items-center justify-center gap-2 w-full py-2 px-2.5 rounded-xl text-[11px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/60",
+                  isCollapsed && "md:px-2"
+                )}
+              >
+                <Shield className="w-3.5 h-3.5 shrink-0" />
+                <span className={cn("truncate", isCollapsed && "md:hidden")}>
+                  Matrix: {activeMatrixBlueprint.profileId}
+                </span>
+              </div>
+            ) : !isAdmin && (
               <button
                 type="button"
                 onClick={toggleShowAllPages}

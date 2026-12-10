@@ -10,7 +10,12 @@ import type { GeneralLedgerAccount } from '../types';
 import { glAccountCurrentBalance, glAccountBalanceBefore, getProfitAndLossForPeriod, getMonthlyPnL } from '../lib/accountingBalances';
 import { forecastCashFlow, compactMoney } from '../lib/cashFlowForecast';
 import { cn } from '../lib/utils';
-import { isPageApplicableForWorkspace, useShowAllPages } from '../lib/workspaceVisibility';
+import {
+  isPageApplicableForWorkspace,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
+  useShowAllPages,
+} from '../lib/workspaceVisibility';
 
 type PeriodKey = 'this-month' | 'last-month' | 'this-quarter' | 'this-year' | 'last-year';
 
@@ -146,7 +151,7 @@ const LINE_ACTIVE_DOT = { r: 5 };
 const AREA_DOT = { r: 3 };
 
 export function Dashboard() {
-  const { currentClient, clients, businessProfile, navigateToPage, setHistoryTab, syncData } = useAccounting();
+  const { currentClient, currentClientId, ownerClientId, clients, businessProfile, navigateToPage, setHistoryTab, syncData } = useAccounting();
   const { isSubuser, hasPermission, userRole, isAdmin } = useAuth();
   const [showAllPages] = useShowAllPages();
   const canUse = (permission: string) => !isSubuser || hasPermission(permission);
@@ -225,28 +230,33 @@ export function Dashboard() {
     { label: metrics.netIncome >= 0 ? 'Net income' : 'Net loss', value: Math.abs(metrics.netIncome), prev: Math.abs(metrics.prevNet), icon: DollarSign, page: 'pl', delta: pctDelta(metrics.netIncome, metrics.prevNet), spark: monthly.map(m => m.revenue - m.expenses), accent: 'brand', negative: metrics.netIncome < 0, hint: 'Open Profit & Loss' },
   ], [metrics, monthly]);
 
+  const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+  const activeMatrixClient = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
+  const canOpenWorkspacePage = (page: string) =>
+    isPageApplicableForWorkspace(page, {
+      userRole,
+      isSubuser,
+      client: activeMatrixClient,
+      isAdmin,
+      showAllOverride: showAllPages,
+      clientCount: Object.keys(clients || {}).length,
+      isSwitchedClient,
+    }).visible;
+
+  const canOpenCashflow = canOpenWorkspacePage('cashflow');
+  const canOpenBalanceSheet = canOpenWorkspacePage('balancesheet');
   const position = useMemo<KpiCard[]>(() => [
-    { label: 'Cash balance', value: metrics.cash, prev: metrics.prevCash, icon: Wallet, page: 'cashflow', delta: pctDelta(metrics.cash, metrics.prevCash), accent: 'info', hint: 'Open Cash Flow' },
-    { label: 'Accounts receivable', value: metrics.ar, prev: metrics.prevAr, icon: ArrowDownLeft, page: 'balancesheet', delta: pctDelta(metrics.ar, metrics.prevAr), accent: 'warning', hint: 'Open Balance Sheet' },
-    { label: 'Accounts payable', value: metrics.ap, prev: metrics.prevAp, icon: ArrowUpRight, page: 'balancesheet', delta: pctDelta(metrics.ap, metrics.prevAp), accent: 'warning', invertDelta: true, hint: 'Open Balance Sheet' },
-  ], [metrics]);
+    { label: 'Cash balance', value: metrics.cash, prev: metrics.prevCash, icon: Wallet, page: canOpenCashflow ? 'cashflow' : 'cash-receipt', delta: pctDelta(metrics.cash, metrics.prevCash), accent: 'info', hint: canOpenCashflow ? 'Open Cash Flow' : 'Open Cash Receipt Journal' },
+    { label: 'Accounts receivable', value: metrics.ar, prev: metrics.prevAr, icon: ArrowDownLeft, page: canOpenBalanceSheet ? 'balancesheet' : 'billing', delta: pctDelta(metrics.ar, metrics.prevAr), accent: 'warning', hint: canOpenBalanceSheet ? 'Open Balance Sheet' : 'Open Billing' },
+    { label: 'Accounts payable', value: metrics.ap, prev: metrics.prevAp, icon: ArrowUpRight, page: canOpenBalanceSheet ? 'balancesheet' : 'purchases', delta: pctDelta(metrics.ap, metrics.prevAp), accent: 'warning', invertDelta: true, hint: canOpenBalanceSheet ? 'Open Balance Sheet' : 'Open Purchases' },
+  ], [metrics, canOpenCashflow, canOpenBalanceSheet]);
 
   const quickActions = [
     { label: 'New invoice', icon: FileText, page: 'billing' },
     { label: 'New bill', icon: ShoppingBag, page: 'purchases' },
     { label: 'Upload receipt', icon: FolderUp, page: 'files' },
     { label: 'Journal entry', icon: FileSignature, page: 'journal-voucher' },
-  ].filter(
-    (a) =>
-      isPageApplicableForWorkspace(a.page, {
-        userRole,
-        isSubuser,
-        client: currentClient || businessProfile,
-        isAdmin,
-        showAllOverride: showAllPages,
-        clientCount: Object.keys(clients || {}).length,
-      }).visible
-  );
+  ].filter((a) => canOpenWorkspacePage(a.page));
 
   const handleRefresh = () => { setRefreshKey(v => v + 1); try { void syncData?.(); } catch { /* ignore */ } };
   const open = (card: { page?: string; historyTab?: 'income' | 'expenses' }) => {

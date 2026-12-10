@@ -20,8 +20,12 @@ import {
 import { usePermission } from '../lib/teamPermissions';
 import {
   useShowAllPages,
+  isExpandedWithholdingApplicable,
+  isFeatureVisibleForClient,
   isGovernmentCounterpartyApplicable,
   isPayrollAndCompensationApplicable,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
 } from '../lib/workspaceVisibility';
 import { CompensationAlphalistPanel } from './CompensationAlphalistPanel';
 import { BirCertificatesPanel } from './BirCertificatesPanel';
@@ -170,19 +174,25 @@ function parseTin9AndBranch(rawTin: string): { tin9: string; branchCode: string 
 }
 
 export function Alphalist() {
-  const { currentClient, businessProfile, currentClientId, showToast } = useAccounting();
+  const { currentClient, businessProfile, currentClientId, ownerClientId, showToast } = useAccounting();
   const { isAdmin } = useAuth();
   const [showAllPages] = useShowAllPages();
   const canAdd = usePermission('edit_transactions');
   const canDelete = usePermission('delete_transactions');
   const canExport = usePermission('export_data');
 
-  const profileTarget = currentClient || businessProfile;
-  const showGov1600 = isAdmin || showAllPages || isGovernmentCounterpartyApplicable(profileTarget);
-  const showComp1604C = isAdmin || showAllPages || isPayrollAndCompensationApplicable(profileTarget);
+  const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+  const profileTarget = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
+  const showGov1600 = isFeatureVisibleForClient(isGovernmentCounterpartyApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient });
+  const showComp1604C = isFeatureVisibleForClient(isPayrollAndCompensationApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient });
+  const showEwtModules = isFeatureVisibleForClient(isExpandedWithholdingApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient });
   const visibleModules = useMemo(
-    () => MODULES.filter((m) => (m.id === '1600' ? showGov1600 : true)),
-    [showGov1600],
+    () => MODULES.filter((m) => {
+      if (m.id === '1600') return showGov1600;
+      if (m.id === '1601E' || m.id === '1604E') return showEwtModules;
+      return true;
+    }),
+    [showGov1600, showEwtModules],
   );
 
   const [module, setModule] = useState<AlphaModule>(() => (showGov1600 ? '1601E' : '1601E'));
@@ -190,12 +200,19 @@ export function Alphalist() {
 
   useEffect(() => {
     if (!showGov1600 && module === '1600') {
-      setModule('1601E');
+      setModule(visibleModules[0]?.id || '1601E');
+    }
+    if (!showEwtModules && (module === '1601E' || module === '1604E')) {
+      if (visibleModules.length > 0) {
+        setModule(visibleModules[0].id);
+      } else if (showComp1604C && !compMode) {
+        setCompMode(true);
+      }
     }
     if (!showComp1604C && compMode) {
       setCompMode(false);
     }
-  }, [showGov1600, showComp1604C, module, compMode]);
+  }, [showGov1600, showEwtModules, showComp1604C, visibleModules, module, compMode]);
   const [view, setView] = useState<AlphaView>('auto');
   const now = new Date();
   const [month, setMonth] = useState(now.getMonth() + 1);

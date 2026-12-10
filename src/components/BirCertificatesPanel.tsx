@@ -4,7 +4,15 @@ import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
 import { parseIsoDateParts, lastDayOfMonthUtc } from '../lib/accountingBalances';
-import { useShowAllPages, isPayrollAndCompensationApplicable } from '../lib/workspaceVisibility';
+import {
+  isExpandedWithholdingApplicable,
+  isFeatureVisibleForClient,
+  isGovernmentCounterpartyApplicable,
+  isPayrollAndCompensationApplicable,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
+  useShowAllPages,
+} from '../lib/workspaceVisibility';
 import {
   downloadBir2307Pdf,
   printBir2307Html,
@@ -18,11 +26,17 @@ import {
  * generators — hosted on the Alphalist page where the withholding data lives.
  */
 export function BirCertificatesPanel() {
-  const { currentClient, businessProfile, showToast } = useAccounting();
+  const { currentClient, currentClientId, ownerClientId, businessProfile, showToast } = useAccounting();
   const { isAdmin } = useAuth();
   const entitlements = useEntitlements();
   const [showAllPages] = useShowAllPages();
-  const show2316 = isAdmin || showAllPages || isPayrollAndCompensationApplicable(currentClient || businessProfile);
+  const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+  const activeProfile = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
+  const show2316 = isFeatureVisibleForClient(isPayrollAndCompensationApplicable(activeProfile), { isAdmin, showAllPages, isSwitchedClient });
+  const show2307 = isFeatureVisibleForClient(
+    isExpandedWithholdingApplicable(activeProfile) || isGovernmentCounterpartyApplicable(activeProfile),
+    { isAdmin, showAllPages, isSwitchedClient },
+  );
   const navigate = useNavigate();
   const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
   const requirePaidForExport = () => {
@@ -56,7 +70,7 @@ export function BirCertificatesPanel() {
         </select>
       </div>
       {(() => {
-        const activeProf = (currentClient || businessProfile || {}) as any;
+        const activeProf = (activeProfile || {}) as any;
         const payorName = activeProf.registeredName || activeProf.tradeName || activeProf.name || 'Taxpayer';
         const payorTin = activeProf.tin || '';
         const payorBranchCode = activeProf.branchCode || '00000';
@@ -120,8 +134,9 @@ export function BirCertificatesPanel() {
         };
 
         return (
-          <div className={`mb-6 grid grid-cols-1 ${show2316 ? 'xl:grid-cols-2' : ''} gap-4 print:hidden`}>
+          <div className={`mb-6 grid grid-cols-1 ${show2307 && show2316 ? 'xl:grid-cols-2' : ''} gap-4 print:hidden`}>
             {/* BIR Form 2307 Card */}
+            {show2307 && (
             <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
@@ -175,6 +190,7 @@ export function BirCertificatesPanel() {
               )}
             </div>
 
+            )}
             {/* BIR Form 2316 Quick Generator Card */}
             {show2316 && (
             <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 space-y-3">

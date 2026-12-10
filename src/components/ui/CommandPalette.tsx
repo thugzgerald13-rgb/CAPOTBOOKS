@@ -4,7 +4,12 @@ import { cn } from '@/lib/utils';
 import { useAccounting } from '@/context/AccountingContext';
 import { useAuth } from '@/context/AuthContext';
 import { routeRequiresPermission, featureAllows } from '@/lib/pagePermissions';
-import { isPageApplicableForWorkspace, useShowAllPages } from '@/lib/workspaceVisibility';
+import {
+  isPageApplicableForWorkspace,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
+  useShowAllPages,
+} from '@/lib/workspaceVisibility';
 
 interface PaletteItem {
   id: string;
@@ -40,7 +45,7 @@ const COMMAND_ROUTE: Record<string, string> = {
 const ADMIN_ONLY_COMMANDS = new Set(['pos']);
 
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
-  const { navigateToPage, setHistoryTab, currentClient, clients, businessProfile } = useAccounting();
+  const { navigateToPage, setHistoryTab, currentClient, currentClientId, ownerClientId, clients, businessProfile } = useAccounting();
   // Goal A: hide commands for pages the current subuser or active taxpayer profile cannot open.
   // The route guard in App.tsx still blocks the destination if anything slips through.
   const { isSubuser, hasPermission, isAdmin, userRole } = useAuth();
@@ -50,13 +55,16 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const inputRef = useRef<HTMLInputElement>(null);
 
   const items: PaletteItem[] = useMemo(() => {
+    const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+    const activeMatrixClient = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
     const visibilityCtx = {
       userRole,
       isSubuser,
-      client: currentClient || businessProfile,
+      client: activeMatrixClient,
       isAdmin,
       showAllOverride: showAllPages,
       clientCount: Object.keys(clients || {}).length,
+      isSwitchedClient,
     };
     return [
       { id: 'dashboard', label: 'Dashboard', hint: 'Home', icon: <Home className="w-4 h-4" />, keywords: 'home overview kpi', action: () => navigateToPage(null) },
@@ -99,7 +107,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         && (isAdmin || featureAllows(featureKey))
         && isPageApplicableForWorkspace(route || (item.id === 'dashboard' ? null : item.id), visibilityCtx).visible;
     });
-  }, [navigateToPage, setHistoryTab, isSubuser, hasPermission, isAdmin, userRole, currentClient, clients, businessProfile, showAllPages]);
+  }, [navigateToPage, setHistoryTab, isSubuser, hasPermission, isAdmin, userRole, currentClient, currentClientId, ownerClientId, clients, businessProfile, showAllPages]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

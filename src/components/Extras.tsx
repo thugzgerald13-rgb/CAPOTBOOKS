@@ -20,6 +20,7 @@ import { buildCleanTrialBalance, diagnoseTrialBalance, getAvailableTrialBalanceY
 import { parseBirCorDocument, BirCorExtractionResult } from '../lib/birCorParser';
 import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { TaxpayerComplianceBlueprintCard } from './TaxpayerComplianceBlueprintCard';
+import { saveShowAllPages } from '../lib/workspaceVisibility';
 
 export function Extras() {
   useFeatureVisibility();
@@ -1124,6 +1125,7 @@ export function Extras() {
                       </span>
                       <button
                         onClick={() => {
+                          if (ownerClientId && client.id !== ownerClientId) saveShowAllPages(false);
                           setCurrentClientId(client.id);
                           navigateToPage(null);
                         }}

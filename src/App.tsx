@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { Dashboard } from './components/Dashboard';
@@ -14,7 +14,12 @@ import { routeRequiresPermission, routeIsAdminOnly, routeIsFeatureLocked } from 
 import { moduleForRoute, routeRequiresAnnual, isModuleAvailableForRole } from './lib/modules';
 import { setUiVariantAccountRole } from './lib/uiVariants';
 import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, hasAnnualEntitlement, isResolving, setClientAdminOverride } from './lib/subscription';
-import { isPageApplicableForWorkspace, useShowAllPages } from './lib/workspaceVisibility';
+import {
+  isPageApplicableForWorkspace,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
+  useShowAllPages,
+} from './lib/workspaceVisibility';
 import { resolveBusinessWorkflow } from './lib/taxEngine';
 import { ModuleLocked } from './components/ModuleLocked';
 import { logAudit } from './lib/accessControl';
@@ -87,7 +92,7 @@ const BirInventoryCompliance = lazy(() => import('./components/BirInventoryCompl
 function RequirePermission({ children }: { children: React.ReactNode }) {
   useFeatureVisibility();
   const { hasPermission, isAdmin, user, userRole, isSubuser } = useAuth();
-  const { currentClient, clients, businessProfile, navigateToPage, ownerClientId } = useAccounting();
+  const { currentClient, currentClientId, clients, businessProfile, navigateToPage, ownerClientId } = useAccounting();
   const [showAllPages, setShowAllPages] = useShowAllPages();
   const ent = useEntitlements();
   const location = useLocation();
@@ -139,7 +144,8 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
   if (moduleLocked && moduleId) return <ModuleLocked moduleId={moduleId} />;
   if (annualLocked && moduleId) return <ModuleLocked moduleId={moduleId} annualOnly />;
 
-  const activeEntity = currentClient || businessProfile;
+  const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+  const activeEntity = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
   const applicability = isPageApplicableForWorkspace(path, {
     userRole,
     isSubuser,
@@ -147,7 +153,20 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
     isAdmin,
     showAllOverride: showAllPages,
     clientCount: Object.keys(clients || {}).length,
+    isSwitchedClient,
   });
+
+  // When switching clients while standing on a page hidden by the newly selected client's matrix,
+  // cleanly redirect back to Dashboard instead of stranding the user on a blocked view.
+  const prevClientIdRef = useRef<string | null | undefined>(currentClientId);
+  useEffect(() => {
+    if (prevClientIdRef.current !== currentClientId) {
+      prevClientIdRef.current = currentClientId;
+      if (!applicability.visible) {
+        navigateToPage(null);
+      }
+    }
+  }, [currentClientId, applicability.visible, navigateToPage]);
   if (!applicability.visible) {
     const wf = activeEntity ? resolveBusinessWorkflow(activeEntity) : null;
     return (

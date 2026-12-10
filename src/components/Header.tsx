@@ -8,7 +8,13 @@ import { Badge } from './ui/Badge';
 import { ClientSwitcher, clientDisplayName } from './ClientSwitcher';
 import { cn } from '../lib/utils';
 import { applyActionOverride, useUiVariants } from '../lib/uiVariants';
-import { isPageApplicableForWorkspace, useShowAllPages } from '../lib/workspaceVisibility';
+import {
+  isPageApplicableForWorkspace,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
+  saveShowAllPages,
+  useShowAllPages,
+} from '../lib/workspaceVisibility';
 
 interface HeaderProps {
   onMenuClick: () => void;
@@ -27,7 +33,7 @@ function useClickOutside<T extends HTMLElement>(onOutside: () => void) {
 }
 
 export function Header({ onMenuClick }: HeaderProps) {
-  const { clients, currentClient, currentClientId, setCurrentClientId, isDarkMode, setDarkMode, isSyncing, navigateToPage, showToast, ownerClientId, businessProfile } = useAccounting();
+  const { clients, currentClient, currentClientId, setCurrentClientId, activePage, isDarkMode, setDarkMode, isSyncing, navigateToPage, showToast, ownerClientId, businessProfile } = useAccounting();
   const { user, isAdmin, userRole, signOut, isSubuser, hasPermission } = useAuth();
   const [showAllPages] = useShowAllPages();
   const canUse = (permission: string) => !isSubuser || hasPermission(permission);
@@ -38,7 +44,8 @@ export function Header({ onMenuClick }: HeaderProps) {
   // /clients management page itself is locked behind `manage_settings`, which
   // staff never hold, so this header control is their only switch surface.
   const clientCount = Object.keys(clients).length;
-  const activeEntity = currentClient || businessProfile;
+  const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+  const activeEntity = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
   const visibilityCtx = {
     userRole,
     isSubuser,
@@ -46,6 +53,7 @@ export function Header({ onMenuClick }: HeaderProps) {
     isAdmin,
     showAllOverride: showAllPages,
     clientCount,
+    isSwitchedClient,
   };
   const canOpenComplianceTracker = isPageApplicableForWorkspace('compliance-tracker', visibilityCtx).visible;
   const canSwitchClient = clientCount > 1 || (userRole === 'accountant' && clientCount > 0);
@@ -61,11 +69,23 @@ export function Header({ onMenuClick }: HeaderProps) {
     .slice(0, 8);
   const handleSwitchClient = (id: string) => {
     const target = clients[id];
+    const targetIsSwitched = isStrictSwitchedClientMode(id, ownerClientId);
+    // Clear any prior Accountant View override so the newly selected client's
+    // 4-axis compliance matrix strictly governs visible modules & buttons.
+    if (targetIsSwitched) saveShowAllPages(false);
     setCurrentClientId(id);
-    // A client switch reloads the active permission set in AuthContext (which
-    // clears grants mid-switch to prevent leakage). Land on the open dashboard
-    // route so the route guard never bounces a mid-switch page to "/".
-    if (isSubuser) navigate('/');
+    const targetEntity = resolveActiveMatrixClient(target, businessProfile, id, ownerClientId);
+    const currentPageAllowed = isPageApplicableForWorkspace(activePage, {
+      userRole,
+      isSubuser,
+      client: targetEntity,
+      isAdmin,
+      showAllOverride: targetIsSwitched ? false : showAllPages,
+      clientCount,
+      isSwitchedClient: targetIsSwitched,
+    }).visible;
+    // Land on Dashboard if subuser or if the current page is hidden for the switched client's matrix.
+    if (isSubuser || !currentPageAllowed) navigate('/');
     if (target) showToast(`Switched to ${clientDisplayName(target)}`);
   };
   const [paletteOpen, setPaletteOpen] = useState(false);

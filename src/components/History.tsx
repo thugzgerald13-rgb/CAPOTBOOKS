@@ -7,7 +7,13 @@ import { AttachmentViewer } from './AttachmentViewer';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
-import { useShowAllPages, isReliefAndSlspApplicable } from '../lib/workspaceVisibility';
+import {
+  isFeatureVisibleForClient,
+  isReliefAndSlspApplicable,
+  isStrictSwitchedClientMode,
+  resolveActiveMatrixClient,
+  useShowAllPages,
+} from '../lib/workspaceVisibility';
 import { Search, Trash2, Receipt, ShoppingCart, FolderClock, History as HistoryIcon, FileDown, FileSpreadsheet, Download, Pencil, Columns3, ChevronDown, ChevronUp, X, Eye, Bookmark, CheckCircle2, AlertTriangle, ShieldCheck, Scale, RefreshCw, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
@@ -72,7 +78,7 @@ const mapSaleRow = mapSaleHistoryRow;
 type HistoryTab = 'expenses' | 'income' | 'slp' | 'sls';
 
 export function History() {
-  const { currentClient, businessProfile, currentClientId, savePurchase, deletePurchase, deleteSale, saveTinEntry, showToast, navigateToPage, historyTab, setHistoryTab, activeDevice } = useAccounting();
+  const { currentClient, businessProfile, currentClientId, ownerClientId, savePurchase, deletePurchase, deleteSale, saveTinEntry, showToast, navigateToPage, historyTab, setHistoryTab, activeDevice } = useAccounting();
   const { isAdmin } = useAuth();
   const [showAllPages] = useShowAllPages();
   const navigate = useNavigate();
@@ -620,8 +626,13 @@ export function History() {
   };
 
   const activeTab = historyTab as HistoryTab;
-  const profileTarget = currentClient || businessProfile;
-  const slspApplicable = isAdmin || showAllPages || isReliefAndSlspApplicable(profileTarget);
+  const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
+  const profileTarget = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
+  const slspApplicable = isFeatureVisibleForClient(isReliefAndSlspApplicable(profileTarget), {
+    isAdmin,
+    showAllPages,
+    isSwitchedClient,
+  });
   const canViewHistoryTab = (tab: HistoryTab) => {
     if (tab === 'expenses' || tab === 'income') return canHistoryDropdown('history_type', tab);
     if (!slspApplicable) return false;
