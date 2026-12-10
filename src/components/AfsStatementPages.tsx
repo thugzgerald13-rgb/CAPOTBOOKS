@@ -160,7 +160,7 @@ interface AfsShellProps {
   statementTitle: string;
   periodSubtitle: string;
   pfrsCitation: string;
-  icon: typeof Landmark;
+  icon: React.ReactNode;
   reportingYear: number;
   setReportingYear: (y: number) => void;
   blueprint: ResolvedComplianceBlueprint;
@@ -542,7 +542,7 @@ export function AfsStatementOfFinancialPosition() {
       statementTitle="STATEMENTS OF FINANCIAL POSITION"
       periodSubtitle={`As of December 31, ${reportingYear} and ${reportingYear - 1}`}
       pfrsCitation={citation}
-      icon={Landmark}
+      icon={<Landmark className="w-5 h-5 text-indigo-500" />}
       reportingYear={reportingYear}
       setReportingYear={data.setReportingYear}
       blueprint={blueprint}
@@ -734,7 +734,7 @@ export function AfsStatementOfComprehensiveIncome() {
       statementTitle={statementTitle}
       periodSubtitle={`For the Years Ended December 31, ${reportingYear} and ${reportingYear - 1}`}
       pfrsCitation={citation}
-      icon={TrendingUp}
+      icon={<TrendingUp className="w-5 h-5 text-indigo-500" />}
       reportingYear={reportingYear}
       setReportingYear={data.setReportingYear}
       blueprint={blueprint}
@@ -914,7 +914,7 @@ export function AfsStatementOfChangesInEquity() {
       statementTitle="STATEMENTS OF CHANGES IN EQUITY"
       periodSubtitle={`For the Years Ended December 31, ${reportingYear} and ${reportingYear - 1}`}
       pfrsCitation={citation}
-      icon={Scale}
+      icon={<Scale className="w-5 h-5 text-indigo-500" />}
       reportingYear={reportingYear}
       setReportingYear={data.setReportingYear}
       blueprint={blueprint}
@@ -1047,7 +1047,7 @@ export function AfsStatementOfCashFlows() {
       statementTitle="STATEMENTS OF CASH FLOWS"
       periodSubtitle={`For the Year Ended December 31, ${reportingYear} (Indirect Method)`}
       pfrsCitation={citation}
-      icon={ArrowLeftRight}
+      icon={<ArrowLeftRight className="w-5 h-5 text-indigo-500" />}
       reportingYear={reportingYear}
       setReportingYear={data.setReportingYear}
       blueprint={blueprint}
@@ -1250,7 +1250,7 @@ export function AfsScheduleOfPpe() {
       statementTitle="SCHEDULE OF PROPERTY, PLANT AND EQUIPMENT"
       periodSubtitle={`As of and for the Year Ended December 31, ${reportingYear}`}
       pfrsCitation={citation}
-      icon={Wrench}
+      icon={<Wrench className="w-5 h-5 text-indigo-500" />}
       reportingYear={reportingYear}
       setReportingYear={data.setReportingYear}
       blueprint={blueprint}

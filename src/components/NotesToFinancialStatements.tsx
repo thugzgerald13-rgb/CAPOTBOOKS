@@ -92,7 +92,7 @@ export function NotesToFinancialStatements() {
       <PageHeader
         title="Notes to Financial Statements"
         subtitle="SEC AFS Draft — Each note's governing PFRS/PAS/PFRF standard is resolved automatically from the 4-axis taxpayer compliance matrix."
-        icon={BookText}
+        icon={<BookText className="w-5 h-5 text-indigo-500" />}
       />
 
       {/* Top Controls & Matrix Identity Banner */}
