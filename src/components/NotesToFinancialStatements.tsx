@@ -82,7 +82,7 @@ export function NotesToFinancialStatements() {
   };
 
   const handlePrint = () => {
-    printReportPage('afs-notes-print-area', `Notes to Financial Statements — ${generated.entityLegalName} (${reportingYear})`);
+    printReportPage(`Notes to Financial Statements — ${generated.entityLegalName}`, { sourceSelector: '#afs-notes-print-area', subtitle: `For the Year Ended December 31, ${reportingYear}` });
   };
 
   const years = [currentYear + 1, currentYear, currentYear - 1, currentYear - 2, currentYear - 3];

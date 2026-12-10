@@ -51,6 +51,11 @@ const BalanceSheet = lazy(() => import('./components/BalanceSheet').then(m => ({
 const CashFlow = lazy(() => import('./components/CashFlow').then(m => ({ default: m.CashFlow })));
 const AssetLapsing = lazy(() => import('./components/AssetLapsing').then(m => ({ default: m.AssetLapsing })));
 const NotesToFinancialStatements = lazy(() => import('./components/NotesToFinancialStatements').then(m => ({ default: m.NotesToFinancialStatements })));
+const AfsStatementOfFinancialPosition = lazy(() => import('./components/AfsStatementPages').then(m => ({ default: m.AfsStatementOfFinancialPosition })));
+const AfsStatementOfComprehensiveIncome = lazy(() => import('./components/AfsStatementPages').then(m => ({ default: m.AfsStatementOfComprehensiveIncome })));
+const AfsStatementOfChangesInEquity = lazy(() => import('./components/AfsStatementPages').then(m => ({ default: m.AfsStatementOfChangesInEquity })));
+const AfsStatementOfCashFlows = lazy(() => import('./components/AfsStatementPages').then(m => ({ default: m.AfsStatementOfCashFlows })));
+const AfsScheduleOfPpe = lazy(() => import('./components/AfsStatementPages').then(m => ({ default: m.AfsScheduleOfPpe })));
 const ReportCenter = lazy(() => import('./components/ReportCenter').then(m => ({ default: m.ReportCenter })));
 const Extras = lazy(() => import('./components/Extras').then(m => ({ default: m.Extras })));
 const AdminSettings = lazy(() => import('./components/AdminSettings').then(m => ({ default: m.AdminSettings })));
@@ -336,11 +341,12 @@ function AppLayout() {
             {/* AFS Draft entries currently use the existing report components.
                 Explicit routes prevent navigation to these sidebar entries from
                 producing React Router "No routes matched" errors. */}
-            <Route path="/afs-financial-position" element={<Swappable slot="page.afs-financial-position" Universal={BalanceSheet} />} />
-            <Route path="/afs-income-statements" element={<Swappable slot="page.afs-income-statements" Universal={ProfitAndLoss} />} />
-            <Route path="/afs-equity-retained-earnings" element={<Swappable slot="page.afs-equity-retained-earnings" Universal={BalanceSheet} />} />
+            <Route path="/afs-financial-position" element={<Swappable slot="page.afs-financial-position" Universal={AfsStatementOfFinancialPosition} />} />
+            <Route path="/afs-income-statements" element={<Swappable slot="page.afs-income-statements" Universal={AfsStatementOfComprehensiveIncome} />} />
+            <Route path="/afs-equity-retained-earnings" element={<Swappable slot="page.afs-equity-retained-earnings" Universal={AfsStatementOfChangesInEquity} />} />
+            <Route path="/afs-cash-flows" element={<Swappable slot="page.afs-cash-flows" Universal={AfsStatementOfCashFlows} />} />
             <Route path="/afs-notes" element={<Swappable slot="page.afs-notes" Universal={NotesToFinancialStatements} />} />
-            <Route path="/afs-ppe" element={<Swappable slot="page.afs-ppe" Universal={AssetLapsing} />} />
+            <Route path="/afs-ppe" element={<Swappable slot="page.afs-ppe" Universal={AfsScheduleOfPpe} />} />
             <Route path="/developertools/systemconfig" element={<AdminSettings />} />
             <Route path="/developertools/diagnostics" element={<AdminSettings />} />
             <Route path="/admin/payments" element={<PaymentApproval />} />
