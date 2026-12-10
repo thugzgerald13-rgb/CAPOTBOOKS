@@ -77,7 +77,7 @@ serve(async (req) => {
     const isServerAdmin = profile?.role === 'admin';
     if (
       !isServerAdmin &&
-      !['owner', 'accountant', 'bookkeeper'].includes(
+      !['owner', 'business', 'accountant', 'bookkeeper', 'accounting_firm'].includes(
         String(profile?.user_role ?? '').toLowerCase()
       )
     ) {
@@ -149,6 +149,7 @@ serve(async (req) => {
         authUserId = existing.auth_user_id;
         const { error } = await admin.auth.admin.updateUserById(authUserId, {
           password,
+          ban_duration: 'none',
           user_metadata: {
             managed_staff: true,
             managed_by_owner_id: caller.id,
@@ -260,6 +261,10 @@ serve(async (req) => {
         .eq('owner_user_id', caller.id)
         .eq('member_user_id', userId);
       if (disableError) throw disableError;
+      if (link.member_kind === 'managed') {
+        // Revoke active sessions and prevent refresh token reuse for removed managed staff.
+        await admin.auth.admin.updateUserById(userId, { ban_duration: '876000h' });
+      }
       return json({ removed: true });
     }
 

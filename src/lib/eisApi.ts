@@ -91,6 +91,7 @@ async function authenticateDirect(settings: EisSettings, birPublicJwk: JsonWebKe
   if (!res.ok) throw new Error(`EIS auth failed: ${res.status}`);
   const data = await res.json();
   const token = data.token || data.accessToken || data.authToken;
+  if (!token) throw new Error('EIS auth response missing access token');
   cachedToken = { token, expiresAt: Date.now() + TOKEN_TTL_MS - 60_000 };
   return token;
 }
@@ -162,7 +163,7 @@ export async function inquireResult(
     return data.results || [];
   }
   // Direct mode: poll inquiry endpoint with the auth token.
-  if (!cachedToken) throw new Error('Authenticate first (direct sandbox mode)');
+  if (!cachedToken || cachedToken.expiresAt <= Date.now()) throw new Error('Authenticate first (direct sandbox mode)');
   const ep = EIS_ENDPOINTS[settings.environment];
   const timestamp = new Date().toISOString();
   const body = JSON.stringify({ eisUniqueIds });

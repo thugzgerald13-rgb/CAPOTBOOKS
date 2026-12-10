@@ -5,7 +5,7 @@ import { PageHeader } from './ui/PageHeader';
 import { Modal } from './ui/Modal';
 import { Combobox } from './ui/Combobox';
 import { useAccounting } from '../context/AccountingContext';
-import { formatTIN, MONTHS } from '../lib/utils';
+import { formatTIN, MONTHS, getLocalTodayIso } from '../lib/utils';
 import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock } from 'lucide-react';
 import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts } from '../lib/journalDefaults';
@@ -181,7 +181,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
 
   const { currentClient, currentClientId, currentDat, savePurchase, deletePurchase, showToast, setHistoryTab, navigateToPage } = useAccounting();
 
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getLocalTodayIso());
   const [paymentMethod, setPaymentMethod] = useState(() => {
     if (!embedded && !isOtherPayments && requestedPaymentParam === 'on-account' && paymentMethodOptions.some(o => o.value === 'On Account')) {
       return 'On Account';
@@ -338,7 +338,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   };
   const emptyMultiRow = (): MultiEntryRow => ({
     id: `m${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    date: new Date().toISOString().split('T')[0],
+    date: getLocalTodayIso(),
     supplierName: '', supplierTin: '', supplierAddress: '',
     invoiceNo: '', paymentMethod: paymentMethodOptions[0]?.value || 'Cash', bankName: '', checkNumber: '',
     withholdingOption: 'w/o', atcCode: '', whtAmount: 0,
@@ -483,7 +483,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
 
   const resetForm = () => {
     setEditingPurchaseId(null);
-    setDate(new Date().toISOString().split('T')[0]);
+    setDate(getLocalTodayIso());
     setPaymentMethod(paymentMethodOptions[0]?.value || 'Cash');
     setBankName('');
     setCheckNumber('');

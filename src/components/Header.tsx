@@ -6,7 +6,8 @@ import { useAuth } from '../context/AuthContext';
 import { CommandPalette } from './ui/CommandPalette';
 import { Badge } from './ui/Badge';
 import { ClientSwitcher, clientDisplayName } from './ClientSwitcher';
-import { cn } from '../lib/utils';
+import { cn, getLocalTodayIso } from '../lib/utils';
+import { isAccountantRole } from '../lib/modules';
 import { applyActionOverride, useUiVariants } from '../lib/uiVariants';
 import {
   isPageApplicableForWorkspace,
@@ -56,12 +57,14 @@ export function Header({ onMenuClick }: HeaderProps) {
     isSwitchedClient,
   };
   const canOpenComplianceTracker = isPageApplicableForWorkspace('compliance-tracker', visibilityCtx).visible;
-  const canSwitchClient = clientCount > 1 || (userRole === 'accountant' && clientCount > 0);
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const canSwitchClient = clientCount > 1 || (isAccountantRole(userRole) && clientCount > 0);
+  const todayIso = getLocalTodayIso();
+  const todayMidnightMs = new Date(`${todayIso}T00:00:00`).getTime();
   const deadlineAlerts = (currentClient?.taxDeadlines || [])
     .filter(d => d.status !== 'Filed' && d.status !== 'Paid' && d.dueDate)
     .map(d => {
-      const days = Math.round((new Date(d.dueDate).getTime() - new Date(todayIso).getTime()) / 86400000);
+      const dueKey = String(d.dueDate).slice(0, 10);
+      const days = Math.round((new Date(`${dueKey}T00:00:00`).getTime() - todayMidnightMs) / 86400000);
       return { d, days };
     })
     .filter(x => Number.isFinite(x.days) && x.days <= 14)

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { getNextDocumentSerial } from '../lib/documentSequences';
-import { formatTIN } from '../lib/utils';
+import { formatTIN, getLocalTodayIso } from '../lib/utils';
 import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye, Ban } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { getTransmissionByInvoice } from '../lib/eisStore';
@@ -97,7 +97,7 @@ export function Billing() {
     return <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${s.cls}`} title={`EisUniqueId: ${t.eisUniqueId}`}>{s.label}</span>;
   };
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalTodayIso();
 
   // Bill creation state. Entered line amounts are VAT-inclusive for VATable invoices.
   const [invoiceStep, setInvoiceStep] = useState<1 | 2 | 3 | 4>(1);
@@ -232,6 +232,55 @@ export function Billing() {
     .find(account => /revenue|income|sales/i.test(String(account.type || '')) && account.normalSide !== 'debit'), [postableAccounts]);
   const defaultIncomeAccountTitle = defaultIncomeAccount?.name || '';
 
+  const [voidTarget, setVoidTarget] = useState<BillingInvoice | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [isVoiding, setIsVoiding] = useState(false);
+  const [showVoided, setShowVoided] = useState(false);
+  const [voidedLoading, setVoidedLoading] = useState(false);
+  const [voidedInvoices, setVoidedInvoices] = useState<Array<{
+    id: string;
+    invoiceNo: string;
+    date: string;
+    customerName: string;
+    amount: number;
+    voidedAt: string | null;
+    voidReason: string | null;
+  }>>([]);
+
+  const loadVoidedInvoices = async () => {
+    if (!currentClientId) { setVoidedInvoices([]); return; }
+    setVoidedLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('billing_invoices')
+        .select('id, invoice_no, date, customer_name, amount, voided_at, void_reason')
+        .eq('client_id', currentClientId)
+        .eq('is_voided', true)
+        .order('voided_at', { ascending: false })
+        .limit(100);
+      if (error || !Array.isArray(data)) {
+        setVoidedInvoices([]);
+        return;
+      }
+      setVoidedInvoices(data.map((r: any) => ({
+        id: String(r.id),
+        invoiceNo: String(r.invoice_no || ''),
+        date: String(r.date || ''),
+        customerName: String(r.customer_name || ''),
+        amount: Number(r.amount || 0),
+        voidedAt: r.voided_at || null,
+        voidReason: r.void_reason || null,
+      })));
+    } catch {
+      setVoidedInvoices([]);
+    } finally {
+      setVoidedLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showVoided) void loadVoidedInvoices();
+  }, [showVoided, currentClientId]);
 
   if (!currentClient || !currentClientId) return null;
 
@@ -607,7 +656,7 @@ export function Billing() {
   };
 
   const resetInvoiceForm = () => {
-    const nextToday = new Date().toISOString().split('T')[0];
+    const nextToday = getLocalTodayIso();
     setInvoiceStep(1);
     setDate(nextToday);
     setDueDate(addDays(nextToday, 14));
@@ -778,56 +827,6 @@ export function Billing() {
     }
   };
 
-
-  const [voidTarget, setVoidTarget] = useState<BillingInvoice | null>(null);
-  const [voidReason, setVoidReason] = useState('');
-  const [isVoiding, setIsVoiding] = useState(false);
-  const [showVoided, setShowVoided] = useState(false);
-  const [voidedLoading, setVoidedLoading] = useState(false);
-  const [voidedInvoices, setVoidedInvoices] = useState<Array<{
-    id: string;
-    invoiceNo: string;
-    date: string;
-    customerName: string;
-    amount: number;
-    voidedAt: string | null;
-    voidReason: string | null;
-  }>>([]);
-
-  const loadVoidedInvoices = async () => {
-    if (!currentClientId) { setVoidedInvoices([]); return; }
-    setVoidedLoading(true);
-    try {
-      const { data, error } = await supabase
-        .from('billing_invoices')
-        .select('id, invoice_no, date, customer_name, amount, voided_at, void_reason')
-        .eq('client_id', currentClientId)
-        .eq('is_voided', true)
-        .order('voided_at', { ascending: false })
-        .limit(100);
-      if (error || !Array.isArray(data)) {
-        setVoidedInvoices([]);
-        return;
-      }
-      setVoidedInvoices(data.map((r: any) => ({
-        id: String(r.id),
-        invoiceNo: String(r.invoice_no || ''),
-        date: String(r.date || ''),
-        customerName: String(r.customer_name || ''),
-        amount: Number(r.amount || 0),
-        voidedAt: r.voided_at || null,
-        voidReason: r.void_reason || null,
-      })));
-    } catch {
-      setVoidedInvoices([]);
-    } finally {
-      setVoidedLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (showVoided) void loadVoidedInvoices();
-  }, [showVoided, currentClientId]);
 
   const openVoidModal = (invoice: BillingInvoice) => {
     if (!canBillingAction('delete')) { showToast('Your profile does not have permission to void invoices.'); return; }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
@@ -57,6 +57,26 @@ export function BirCertificatesPanel() {
     nonTaxableMandatoryContrib: '',
     taxWithheld: '',
   });
+
+  useEffect(() => {
+    setCert2316Form({
+      employeeName: '',
+      employeeTin: '',
+      employeeAddress: '',
+      grossCompensation: '',
+      nonTaxable13thMonth: '',
+      nonTaxableMandatoryContrib: '',
+      taxWithheld: '',
+    });
+  }, [currentClientId]);
+
+  const safePrint = (fn: () => void) => {
+    try {
+      fn();
+    } catch (err: any) {
+      showToast?.(err?.message || 'Pop-up blocked — allow pop-ups to print BIR certificates.');
+    }
+  };
 
   return (
     <div className="no-print flex flex-col gap-3">
@@ -181,7 +201,7 @@ export function BirCertificatesPanel() {
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button type="button" onClick={() => { if (!requirePaidForExport()) return; downloadBir2307Pdf(payload); }} className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold">2307 PDF</button>
-                          <button type="button" onClick={() => printBir2307Html(payload)} className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-bold">Print</button>
+                          <button type="button" onClick={() => safePrint(() => printBir2307Html(payload))} className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-bold">Print</button>
                         </div>
                       </div>
                     );
@@ -208,7 +228,7 @@ export function BirCertificatesPanel() {
               </div>
               <div className="flex items-center gap-2">
                 <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => { if (!requirePaidForExport()) return; downloadBir2316Pdf(build2316Payload()); }} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold disabled:opacity-40">Download 2316 PDF</button>
-                <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => printBir2316Html(build2316Payload())} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold disabled:opacity-40">Print 2316</button>
+                <button type="button" disabled={!cert2316Form.employeeName.trim()} onClick={() => safePrint(() => printBir2316Html(build2316Payload()))} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold disabled:opacity-40">Print 2316</button>
               </div>
             </div>
             )}

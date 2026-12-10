@@ -49,7 +49,7 @@ export function Extras() {
   // able to maintain the Business Owner client profile created by an accepted
   // professional invitation. Team subusers remain subject to their granted
   // permissions.
-  const canManageClientProfiles = canManageSettings || (!isSubuser && (userRole === 'owner' || userRole === 'accountant' || userRole === 'bookkeeper'));
+  const canManageClientProfiles = canManageSettings || (!isSubuser && (userRole === 'owner' || userRole === 'business' || userRole === 'accountant' || userRole === 'bookkeeper' || userRole === 'accounting_firm'));
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [tbDrilldown, setTbDrilldown] = useState<DrilldownTarget | null>(null);

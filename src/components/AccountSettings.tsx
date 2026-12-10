@@ -5,6 +5,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { supabase } from '../lib/supabase';
 import { assertPaidExportAllowed } from '../lib/subscription';
+import { getLocalTodayIso } from '../lib/utils';
 
 type NotifPrefs = { complianceReminders: boolean; weeklyDigest: boolean; productUpdates: boolean };
 const DEFAULT_PREFS: NotifPrefs = { complianceReminders: true, weeklyDigest: true, productUpdates: false };
@@ -54,7 +55,7 @@ export function AccountSettings() {
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = `capot-export-${new Date().toISOString().split('T')[0]}.json`;
+    a.href = url; a.download = `capot-export-${getLocalTodayIso()}.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast('Data export downloaded');
@@ -138,7 +139,7 @@ export function AccountSettings() {
       {section(<UserCircle className="w-4 h-4" />, 'Profile', 'Your account identity.', (
         <div className="grid md:grid-cols-2 gap-4">
           <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Email</label><div className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-sm">{user?.email || '—'}</div></div>
-          <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Role</label><div className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-sm capitalize">{userRole === 'owner' ? 'Business Owner' : (userRole || '—')}</div></div>
+          <div><label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">Role</label><div className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-sm capitalize">{userRole === 'owner' || userRole === 'business' ? 'Business Owner' : userRole === 'accounting_firm' ? 'Accounting Firm' : (userRole || '—')}</div></div>
         </div>
       ))}
 

@@ -224,12 +224,6 @@ export function Dashboard() {
     label: string; value: number; prev: number; icon: typeof TrendingUp; page: string; historyTab?: 'income' | 'expenses';
     delta: number | null; spark?: number[]; accent: Accent; invertDelta?: boolean; negative?: boolean; hint: string;
   };
-  const performance = useMemo<KpiCard[]>(() => [
-    { label: 'Revenue', value: metrics.revenue, prev: metrics.prevRevenue, icon: TrendingUp, page: 'history', historyTab: 'income', delta: pctDelta(metrics.revenue, metrics.prevRevenue), spark: monthly.map(m => m.revenue), accent: 'success', hint: 'Open income history' },
-    { label: 'Expenses', value: metrics.expenses, prev: metrics.prevExpenses, icon: ShoppingBag, page: 'history', historyTab: 'expenses', delta: pctDelta(metrics.expenses, metrics.prevExpenses), spark: monthly.map(m => m.expenses), accent: 'danger', invertDelta: true, hint: 'Open expense history' },
-    { label: metrics.netIncome >= 0 ? 'Net income' : 'Net loss', value: Math.abs(metrics.netIncome), prev: Math.abs(metrics.prevNet), icon: DollarSign, page: 'pl', delta: pctDelta(metrics.netIncome, metrics.prevNet), spark: monthly.map(m => m.revenue - m.expenses), accent: 'brand', negative: metrics.netIncome < 0, hint: 'Open Profit & Loss' },
-  ], [metrics, monthly]);
-
   const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
   const activeMatrixClient = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
   const canOpenWorkspacePage = (page: string) =>
@@ -243,8 +237,15 @@ export function Dashboard() {
       isSwitchedClient,
     }).visible;
 
+  const canOpenPl = canOpenWorkspacePage('pl');
   const canOpenCashflow = canOpenWorkspacePage('cashflow');
   const canOpenBalanceSheet = canOpenWorkspacePage('balancesheet');
+
+  const performance = useMemo<KpiCard[]>(() => [
+    { label: 'Revenue', value: metrics.revenue, prev: metrics.prevRevenue, icon: TrendingUp, page: 'history', historyTab: 'income', delta: pctDelta(metrics.revenue, metrics.prevRevenue), spark: monthly.map(m => m.revenue), accent: 'success', hint: 'Open income history' },
+    { label: 'Expenses', value: metrics.expenses, prev: metrics.prevExpenses, icon: ShoppingBag, page: 'history', historyTab: 'expenses', delta: pctDelta(metrics.expenses, metrics.prevExpenses), spark: monthly.map(m => m.expenses), accent: 'danger', invertDelta: true, hint: 'Open expense history' },
+    { label: metrics.netIncome >= 0 ? 'Net income' : 'Net loss', value: Math.abs(metrics.netIncome), prev: metrics.prevNet, icon: DollarSign, page: canOpenPl ? 'pl' : 'history', delta: pctDelta(metrics.netIncome, metrics.prevNet), spark: monthly.map(m => m.revenue - m.expenses), accent: 'brand', negative: metrics.netIncome < 0, hint: canOpenPl ? 'Open Profit & Loss' : 'Open transaction history' },
+  ], [metrics, monthly, canOpenPl]);
   const position = useMemo<KpiCard[]>(() => [
     { label: 'Cash balance', value: metrics.cash, prev: metrics.prevCash, icon: Wallet, page: canOpenCashflow ? 'cashflow' : 'cash-receipt', delta: pctDelta(metrics.cash, metrics.prevCash), accent: 'info', hint: canOpenCashflow ? 'Open Cash Flow' : 'Open Cash Receipt Journal' },
     { label: 'Accounts receivable', value: metrics.ar, prev: metrics.prevAr, icon: ArrowDownLeft, page: canOpenBalanceSheet ? 'balancesheet' : 'billing', delta: pctDelta(metrics.ar, metrics.prevAr), accent: 'warning', hint: canOpenBalanceSheet ? 'Open Balance Sheet' : 'Open Billing' },
@@ -286,7 +287,7 @@ export function Dashboard() {
         </div>
         <div className="mt-2 flex items-center gap-2 text-xs text-text-muted">
           <DeltaChip delta={card.delta} invert={card.invertDelta} />
-          <span className="truncate">vs prior · {money(card.prev)}</span>
+          <span className="truncate">vs prior · {card.prev < 0 ? '−' : ''}{money(Math.abs(card.prev))}</span>
         </div>
         {card.spark && <div className="mt-4 pt-1"><Sparkline data={card.spark} stroke={a.stroke} /></div>}
       </motion.button>

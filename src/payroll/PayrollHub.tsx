@@ -4,6 +4,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { downloadBir2316Pdf, printBir2316Html } from '../lib/birCertificatePdf';
 import { parseIsoDateParts } from '../lib/accountingBalances';
+import { getLocalTodayIso } from '../lib/utils';
 import { assertPaidExportAllowed } from '../lib/subscription';
 import './PayrollHub.css';
 import {
@@ -692,7 +693,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
     logAction('Migrate legacy local payroll data to Supabase', currentClientId);
   };
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = getLocalTodayIso();
   // A blank, unsaved period keeps the UI stable until the user creates a run.
   const currentPayroll: ProcessedPayrollPeriod = payrolls.find((p) => p.id === selectedPayrollId) || payrolls[0] || {
     id: '', from: todayIso, to: todayIso, payDate: todayIso, frequency: 'Semi-Monthly',
@@ -975,7 +976,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `PH_Payroll_Enterprise_Backup_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `PH_Payroll_Enterprise_Backup_${getLocalTodayIso()}.json`;
     a.click();
     URL.revokeObjectURL(url);
     logAction('Export System Backup JSON', 'SYSTEM');
@@ -2500,7 +2501,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                           employerName: currentCompany.name,
                           employerAddress: currentCompany.address,
                           grossCompensation: gross,
-                          nonTaxable13thMonth: Boolean((emp as any).isMwe) ? 0 : Math.min(nonTax13, 0),
+                          nonTaxable13thMonth: 0,
                           nonTaxableDeMinimis: 0,
                           nonTaxableMandatoryContrib: mandEe,
                           nonTaxableOther: Boolean((emp as any).isMwe) ? Math.max(0, gross - mandEe) : 0,
@@ -2521,7 +2522,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                             <td className="eh-right">
                               <div className="inline-flex items-center gap-1.5">
                                 <button type="button" className="eh-btn" onClick={() => downloadBir2316Pdf(certData)}>2316 PDF</button>
-                                <button type="button" className="eh-btn" onClick={() => printBir2316Html(certData)}>Print</button>
+                                <button type="button" className="eh-btn" onClick={() => { try { printBir2316Html(certData); } catch (err: any) { showToast(err?.message || 'Pop-up blocked — allow pop-ups to print BIR Form 2316.'); } }}>Print</button>
                               </div>
                             </td>
                           </tr>
@@ -3324,7 +3325,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
 
                 <div className="eh-field">
                   <label>Date *</label>
-                  <YearDropdownDateInput value={editingAttendance?.date || new Date().toISOString().slice(0, 10)} onChange={value =>
+                  <YearDropdownDateInput value={editingAttendance?.date || getLocalTodayIso()} onChange={value =>
                       setEditingAttendance({ ...editingAttendance, date: value })} className="input-base" />
                 </div>
 
@@ -3392,7 +3393,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                   const newAtt: AttendanceRow = {
                     id: `ATT-${Date.now()}`,
                     employeeId: editingAttendance?.employeeId || employees[0].employeeId,
-                    date: editingAttendance?.date || new Date().toISOString().slice(0, 10),
+                    date: editingAttendance?.date || getLocalTodayIso(),
                     in: editingAttendance?.in || '08:00',
                     out: editingAttendance?.out || '17:00',
                     breakMin: 60,

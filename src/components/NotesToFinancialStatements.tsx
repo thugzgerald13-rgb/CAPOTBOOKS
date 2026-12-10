@@ -3,7 +3,7 @@
 // PFRF for Cooperatives / Income Tax Basis standard for EACH note based on the active
 // client's 4-axis compliance matrix.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookText,
@@ -36,6 +36,11 @@ export function NotesToFinancialStatements() {
   const [noteOverrides, setNoteOverrides] = useState<Record<string, string>>({});
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setNoteOverrides({});
+    setEditingNoteId(null);
+  }, [currentClient?.id, reportingYear]);
 
   const generated = useMemo(
     () =>

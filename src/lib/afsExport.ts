@@ -60,7 +60,7 @@ export function exportAfBundle(opts: {
 export function toComparativeRows(accounts: Array<{ account_id: string; account_name: string; balance: number; period_balance: number }>, sign: 1 | -1 = 1): AfsSheetRow[] {
   return accounts.map(a => ({
     account: `${a.account_id} — ${a.account_name}`,
-    current: Math.max(0, sign * a.balance),
-    prior: Math.max(0, sign * (a.balance - a.period_balance)),
+    current: sign * a.balance,
+    prior: sign * (a.balance - a.period_balance),
   }));
 }

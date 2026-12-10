@@ -198,6 +198,10 @@ export function GeneralLedger() {
     return { dr, cr, balanced: Math.abs(dr - cr) < 0.01 };
   }, [visibleAccounts]);
 
+  const runDateLabel = useMemo(() => new Date().toLocaleString('en-PH', {
+    year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true,
+  }), [month, year, accountFilter, visibleAccounts.length]);
+
   if (!currentClient || !currentClientId) return null;
 
   const availableTypes = Array.from(new Set(coaAccounts.map(a => a.type).filter(Boolean))).sort((a, b) =>
@@ -206,10 +210,6 @@ export function GeneralLedger() {
 
   const toggleAccount = (id: string) =>
     setExpandedAccounts(p => ({ ...p, [id]: !(p[id] ?? true) }));
-
-  const runDateLabel = useMemo(() => new Date().toLocaleString('en-PH', {
-    year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true,
-  }), [month, year, accountFilter, visibleAccounts.length]);
 
   const buildExportSheetRows = () => {
     const exportStamp = new Date().toLocaleString('en-PH', {

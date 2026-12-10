@@ -457,8 +457,8 @@ export function SubsidiaryGeneralLedger() {
                             <td className="px-4 py-2 whitespace-nowrap font-mono">{entryDate(entry)}</td>
                             <td className="px-4 py-2">{entry.particularsDr || entry.particularsCr || ''}</td>
                             <td className="px-4 py-2 font-mono">{entry.refDr || entry.refCr || ''}</td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums">{entry.debit || ''}</td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums">{entry.credit || ''}</td>
+                            <td className="px-4 py-2 text-right font-mono tabular-nums">{amountOf(entry.debit) > 0 ? formatAmount(amountOf(entry.debit)) : ''}</td>
+                            <td className="px-4 py-2 text-right font-mono tabular-nums">{amountOf(entry.credit) > 0 ? formatAmount(amountOf(entry.credit)) : ''}</td>
                             <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold whitespace-nowrap">{formatPartyBalance(runningBalance)}</td>
                           </tr>
                         );

@@ -121,7 +121,7 @@ export function FileManager() {
     setSelectedFolderId('');
     setStagedFiles([]);
     setEditingFolderId(null);
-  }, [activeCategory]);
+  }, [activeCategory, currentClient?.id]);
 
   // ---- T019: bank statement import + auto-match reconciliation ----
   const [bankTxns, setBankTxns] = useState<BankTxn[]>([]);
@@ -153,6 +153,7 @@ export function FileManager() {
   // bypassing the staging queue (used by both the in-app camera and the
   // native capture="environment" fallback).
   const autoUploadPhoto = useCallback(async (file: File) => {
+    if (!currentClient) return;
     if (!canAddFiles) { showToast('You do not have permission to upload files.'); return; }
     if (storageFull) { showToast('Storage quota reached. Add a +10 GB Storage Pack in Plan & Billing.'); return; }
     let compressed = file;
@@ -209,7 +210,7 @@ export function FileManager() {
       folderId: targetFolderId, storagePath, description: 'Captured with camera',
     });
     showToast('Photo captured & uploaded automatically');
-  }, [canAddFiles, currentClient, saveFile, showToast]);
+  }, [canAddFiles, currentClient, saveFile, showToast, storageFull, storageLimitBytes, usedStorageBytes]);
 
   // Open the camera. On touch devices (phones/tablets) the native
   // capture="environment" input opens the system camera app instantly — that
@@ -260,7 +261,7 @@ export function FileManager() {
     } finally {
       setCameraBusy(false);
     }
-  }, [cameraBusy]);
+  }, [cameraBusy, canAddFiles, showToast]);
 
   const closeCamera = useCallback(() => {
     stopCameraStream();

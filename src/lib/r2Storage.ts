@@ -52,7 +52,9 @@ async function r2Upload(
     if (opts?.cacheControl) headers['X-Cache-Control'] = opts.cacheControl;
     if (opts?.upsert) headers['X-Upsert'] = 'true';
     const body: BodyInit =
-      file instanceof Uint8Array ? (file.buffer as ArrayBuffer) : (file as Blob);
+      file instanceof Uint8Array
+        ? file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength)
+        : (file as Blob);
     const res = await fetch(r2Endpoint(bucket, key), { method: 'PUT', headers, body });
     if (!res.ok) {
       const text = await res.text().catch(() => '');

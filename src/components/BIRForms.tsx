@@ -558,7 +558,7 @@ export function BIRForms() {
       .reduce((sum, p) => sum + p.amount, 0);
     const purchasesInputTax = purchasesList
       .filter(p => p.vatType === 'vat')
-      .reduce((sum, p) => sum + (p.inputTax || p.amount * 0.12), 0);
+      .reduce((sum, p) => sum + (p.inputTax || (p.amount / 1.12) * 0.12), 0);
     const expensesTotal = expensesList.reduce((sum, e) => sum + e.amount, 0);
 
     // Monthly / quarterly Expanded Withholding Tax (EWT) is sourced from normalized purchases.
@@ -672,7 +672,8 @@ export function BIRForms() {
 
   // Form 2551Q Percentage Tax calculations
   const grossIncome2551Q = manualPercentageSales !== '' ? parseFloat(manualPercentageSales) || 0 : compiledData.salesTotal;
-  const percentageTaxRate = 0.03; // Standard 3% Percentage tax
+  const rawPctRate = Number((currentClient as any)?.percentageTaxRate);
+  const percentageTaxRate = Number.isFinite(rawPctRate) && rawPctRate > 0 ? (rawPctRate > 1 ? rawPctRate / 100 : rawPctRate) : 0.03;
   const percentageTaxDue = grossIncome2551Q * percentageTaxRate;
 
   // Form 1601-C Compensation Calculation

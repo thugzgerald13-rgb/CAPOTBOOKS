@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { getLocalTodayIso } from '../lib/utils';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Client, BusinessProfile, DatSelection } from '../types';
 import { supabase } from '../lib/supabase';
@@ -1879,7 +1880,7 @@ export function AccountingProvider({
         clientId: currentClientId,
         sourceType: 'sale',
         sourceId: String(id),
-        postingDate: String(row.date || new Date().toISOString().slice(0, 10)),
+        postingDate: String(row.date || getLocalTodayIso()),
         reference: String(sale.ref || id),
         memo: String(sale.desc || sale.buyerName || 'Sale'),
         lines: saleGlLines,
@@ -2197,7 +2198,7 @@ export function AccountingProvider({
         clientId,
         sourceType: 'journal_voucher',
         sourceId: String(voucher.id),
-        postingDate: String(voucher.date || new Date().toISOString().slice(0, 10)),
+        postingDate: String(voucher.date || getLocalTodayIso()),
         reference: String(voucher.reference || voucher.id),
         memo: String(voucher.memo || 'Journal Voucher'),
         lines: jvGlLines,
@@ -2370,7 +2371,7 @@ export function AccountingProvider({
       invoice_id: memo.invoiceId || '',
       invoice_number: memo.invoiceNumber || '',
       supplier_name: memo.supplierName || memo.customerName || '',
-      date: memo.date || new Date().toISOString().slice(0, 10),
+      date: memo.date || getLocalTodayIso(),
       amount: Number(memo.amount || 0),
       reason: memo.reason || '',
     };
@@ -2678,7 +2679,7 @@ export function AccountingProvider({
         clientId: currentClientId,
         sourceType: 'purchase',
         sourceId: String(id),
-        postingDate: String(row.date || new Date().toISOString().slice(0, 10)),
+        postingDate: String(row.date || getLocalTodayIso()),
         reference: String(purchase.invoiceNo || id),
         memo: String(purchase.transactionDetails || purchase.supplierName || 'Purchase'),
         lines: purchaseGlLines,

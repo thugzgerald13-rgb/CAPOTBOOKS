@@ -110,6 +110,7 @@ async function authenticateEis(env: Env, appKey: string, birJwk: JsonWebKey): Pr
   if (!res.ok) throw new Error(`EIS auth failed: ${res.status} ${await res.text()}`);
   const data: any = await res.json();
   const token = data.token || data.accessToken || data.authToken;
+  if (!token) throw new Error('EIS auth response missing access token');
   cachedTokens[env] = { token, expiresAt: Date.now() + 5.5 * 3600 * 1000 };
   return token;
 }
@@ -172,9 +173,9 @@ async function authorizeCallerForEis(
     .maybeSingle();
 
   const ownerRole = String(ownerProfile?.user_role || '').toLowerCase();
-  if (!isAdmin && !['accountant', 'bookkeeper'].includes(ownerRole)) {
+  if (!isAdmin && !['accountant', 'bookkeeper', 'accounting_firm'].includes(ownerRole)) {
     throw Object.assign(
-      new Error('BIR EIS transmission is restricted to Accountant and Bookkeeper accounts.'),
+      new Error('BIR EIS transmission is restricted to Accounting Firm, Accountant, and Bookkeeper accounts.'),
       { status: 403 },
     );
   }
@@ -211,17 +212,19 @@ async function authorizeCallerForEis(
     );
   }
 
-  // Load allowed 9-digit TINs across the owner's client workspaces (and any clients explicitly granted to caller)
+  // Load allowed 9-digit TINs: owners/admins can transmit for all owned client workspaces;
+  // team subusers can transmit ONLY for clients where they explicitly hold edit_transactions permission.
   const allowedTins = new Set<string>();
-  const { data: ownedClients } = await admin
-    .from('clients')
-    .select('id, tin')
-    .eq('user_id', ownerId);
-  for (const c of ownedClients || []) {
-    const t = normalizeTin9(c.tin);
-    if (t.length === 9) allowedTins.add(t);
-  }
-  if (callerId !== ownerId) {
+  if (callerId === ownerId || isAdmin) {
+    const { data: ownedClients } = await admin
+      .from('clients')
+      .select('id, tin')
+      .eq('user_id', ownerId);
+    for (const c of ownedClients || []) {
+      const t = normalizeTin9(c.tin);
+      if (t.length === 9) allowedTins.add(t);
+    }
+  } else {
     const { data: permClients } = await admin
       .from('account_team_client_permissions')
       .select('client_id, permissions')
@@ -233,6 +236,7 @@ async function authorizeCallerForEis(
       const { data: sharedRows } = await admin
         .from('clients')
         .select('tin')
+        .eq('user_id', ownerId)
         .in('id', editableIds);
       for (const c of sharedRows || []) {
         const t = normalizeTin9(c.tin);

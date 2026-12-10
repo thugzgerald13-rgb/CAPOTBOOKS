@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
-import { formatTIN, MONTHS, getMonthName } from '../lib/utils';
+import { formatTIN, MONTHS, getMonthName, getLocalTodayIso } from '../lib/utils';
 import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
@@ -182,7 +182,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   useEffect(() => { setSalesPage(0); }, [currentClientId]);
 
   // Form State
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(getLocalTodayIso());
   const [paymentType, setPaymentType] = useState('Cash');
   const [ref, setRef] = useState('');
   const [buyerTin, setBuyerTin] = useState('');
@@ -231,7 +231,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   useEffect(() => {
     if (embedded && editSale) {
       const s = editSale;
-      setDate(s.date ? String(s.date).slice(0, 10) : new Date().toISOString().split('T')[0]);
+      setDate(s.date ? String(s.date).slice(0, 10) : getLocalTodayIso());
       setPaymentType(s.paymentType || 'Cash');
       setRef(s.ref || '');
       setBuyerTin(s.buyerTin || '');
@@ -306,7 +306,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     if (withholdingOption === 'w/o' && atcCode) {
       setAtcCode('');
     }
-  }, [withholdingOption, atcCode]);
+  }, [withholdingOption, atcCode, currentClient?.taxpayerClassification, currentClient?.category, currentClient?.taxpayerSubClassification]);
 
   // Re-compute creditable withholding tax amount (per the BIR ATC schedule)
   // whenever the income base, withholding option, or selected ATC changes.

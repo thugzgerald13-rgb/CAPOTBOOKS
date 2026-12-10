@@ -109,7 +109,7 @@ export const CORE_MODULE = {
 
 export function isAccountantRole(userRole: string | null | undefined): boolean {
   const r = String(userRole || '').toLowerCase();
-  return r === 'accountant' || r === 'bookkeeper';
+  return r === 'accountant' || r === 'bookkeeper' || r === 'accounting_firm';
 }
 
 export function isModuleAvailableForRole(id: ModuleId, userRole: string | null | undefined, isAdmin = false): boolean {

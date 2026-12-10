@@ -365,13 +365,26 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     return json({ error: 'R2 bucket binding "FILES" is not configured.' }, 503);
   }
 
-  const rawPath = Array.isArray(params.path) ? params.path.join('/') : String(params.path || '');
+  const rawPathJoined = Array.isArray(params.path) ? params.path.join('/') : String(params.path || '');
+  let rawPath: string;
+  try {
+    rawPath = decodeURIComponent(rawPathJoined);
+  } catch {
+    return json({ error: 'Malformed object path encoding.' }, 400);
+  }
   const slashIdx = rawPath.indexOf('/');
   if (slashIdx < 0) return json({ error: 'Path must be /api/r2/<bucket>/<key>.' }, 400);
 
   const bucket = rawPath.slice(0, slashIdx);
   const key = rawPath.slice(slashIdx + 1);
-  if (!ALLOWED_BUCKETS.has(bucket) || !key || key.includes('..') || key.includes('\\')) {
+  if (
+    !ALLOWED_BUCKETS.has(bucket) ||
+    !key ||
+    key.startsWith('/') ||
+    key.includes('..') ||
+    key.includes('\\') ||
+    /[\x00-\x1f\x7f]/.test(key)
+  ) {
     return json({ error: 'Invalid bucket or object key.' }, 400);
   }
   const r2Key = `${bucket}/${key}`;
@@ -426,10 +439,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       if (declaredLen > MAX_UPLOAD_BYTES) {
         return json({ error: 'File exceeds 25 MB upload limit.' }, 413);
       }
-      // Prevent silently overwriting payment receipts unless admin
-      if (bucket === 'receipts' && request.headers.get('X-Upsert') !== 'true') {
+      // Prevent silently overwriting payment receipts unless the caller is a verified server admin
+      if (bucket === 'receipts') {
         const existing = await env.FILES.head(r2Key);
-        if (existing) return json({ error: 'Object already exists.' }, 409);
+        if (existing) {
+          const isAdmin = await isCallerServerAdmin(caller, env);
+          if (!isAdmin || request.headers.get('X-Upsert') !== 'true') {
+            return json({ error: 'Receipt already exists and cannot be overwritten.' }, 409);
+          }
+        }
       }
       const bytes = await readBoundedBody(request, MAX_UPLOAD_BYTES);
       if (bytes === null) {

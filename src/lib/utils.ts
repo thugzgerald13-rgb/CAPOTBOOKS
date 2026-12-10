@@ -2,6 +2,14 @@ export function cn(...classes: (string | undefined | null | false)[]) {
   return classes.filter(Boolean).join(' ');
 }
 
+/** Timezone-safe local calendar date in YYYY-MM-DD (avoids UTC off-by-one-day drift in PH time). */
+export function getLocalTodayIso(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export function formatTIN(input: string) {
   let digits = input.replace(/\D/g, '');
   if (digits.length > 9) digits = digits.slice(0, 9);
