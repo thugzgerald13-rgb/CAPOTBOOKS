@@ -3,6 +3,7 @@
 // XML field compatibility is reverse-engineered and must be validated in the
 // exact installed BIR package before the generated return is used for filing.
 import type { Client } from '../types';
+import type { RecreatedFormDraftState, ComputedRecreatedTotals } from './offlineEBirFormCatalog';
 import { EBIR_1702RT_FIELD_DEFAULTS } from './official1702RTSchema';
 import {
   resolveBusinessWorkflow,
@@ -541,7 +542,7 @@ export function computeEBirFormValues(
     lineItems.push({ itemNo: '18B', label: 'Input Tax on Purchases of Services', value: isVat || isZeroRated ? ledger.servicesInputTax : 0 });
     lineItems.push({ itemNo: '18C', label: 'Input Tax on Capital Goods', value: isVat || isZeroRated ? ledger.capitalGoodsInputTax : 0 });
     lineItems.push({ itemNo: '20', label: 'Total Allowable Input Tax', value: inputTax });
-    totalTaxPayable = Math.max(0, outputTax - inputTax);
+    totalTaxPayable = Math.round(((outputTax - inputTax) + Number.EPSILON) * 100) / 100;
     lineItems.push({ itemNo: '21', label: 'VAT Payable / (Overpayment)', value: totalTaxPayable });
   } else if (formType === '2551Q') {
     const busTax = computeBusinessTax({
@@ -854,14 +855,38 @@ function build1702RTSaveFields(values: EBirFormValues, ledger: EBirLedgerData, c
 }
 
 /** Build the official field list (cellId -> value) for a form, in savefile order. */
-export function buildOfficialSaveFields(values: EBirFormValues, ledger: EBirLedgerData, currentClient?: any): Array<{ cellId: string; value: string }> {
+export function buildOfficialSaveFields(
+  values: EBirFormValues,
+  ledger: EBirLedgerData,
+  currentClient?: any,
+  draft?: RecreatedFormDraftState,
+  computed?: ComputedRecreatedTotals,
+): Array<{ cellId: string; value: string }> {
   if (values.formType.toUpperCase().replace(/[^A-Z0-9]/g, '') === '1702RT') {
-    return build1702RTSaveFields(values, ledger, currentClient);
+    const effectiveLedger: EBirLedgerData = draft
+      ? {
+          ...ledger,
+          salesTotal: draft.itrSalesReceipts - Math.abs(draft.itrSalesReturnsDiscounts),
+          purchasesTotal: draft.itrCostOfSalesServices,
+          expensesTotal: draft.itrOrdinaryItemizedDeductions,
+        }
+      : ledger;
+    const effectiveValues: EBirFormValues = computed
+      ? { ...values, totalTaxPayable: computed.totalAmountPayable }
+      : values;
+    return build1702RTSaveFields(effectiveValues, effectiveLedger, currentClient);
   }
   const p = ebirCellPrefix(values.formType);
-  const tin = values.tin || '000000000';
+  const tin = (draft ? `${draft.tin1}${draft.tin2}${draft.tin3}` : values.tin) || '000000000';
   const tin1 = tin.slice(0, 3), tin2 = tin.slice(3, 6), tin3 = tin.slice(6, 9);
-  const branch = '00000'.slice(0, 5) || '00000';
+  const branch = draft?.branchCode || ('00000'.slice(0, 5) || '00000');
+  const rdo = draft?.rdoCode ?? values.rdoCode;
+  const regName = draft?.taxpayerName ?? values.registeredName;
+  const addr = draft?.registeredAddress ?? values.address;
+  const zip = draft?.zipCode ?? String(currentClient?.zipCode || '');
+  const tel = draft?.contactNumber ?? String(currentClient?.phone || '');
+  const email = draft?.emailAddress ?? String((currentClient && currentClient.email) || '');
+  const amended = Boolean(draft?.amendedReturn);
   const f: Array<{ cellId: string; value: string }> = [];
   const add = (id: string, v: any) => f.push({ cellId: `${p}:${id}`, value: String(v ?? '') });
 
@@ -876,33 +901,35 @@ export function buildOfficialSaveFields(values: EBirFormValues, ledger: EBirLedg
     add('txtMonth', String(values.month));
   }
   add('txtYear', String(values.year));
-  add('txtSheets', '1');
-  add('AmendedRtn_1', 'false');
-  add('AmendedRtn_2', 'true');
+  add('txtSheets', String(draft?.sheetsAttached ?? 0));
+  add('AmendedRtn_1', amended ? 'true' : 'false');
+  add('AmendedRtn_2', amended ? 'false' : 'true');
 
   // --- Taxpayer block (field names vary slightly by form; emit both variants) ---
   add('txtTIN1', tin1); add('txtTIN2', tin2); add('txtTIN3', tin3);
   add('txtTin1', tin1); add('txtTin2', tin2); add('txtTin3', tin3);
   add('txtBranchCode', branch);
-  add('txtRDOCode', values.rdoCode);
-  add('txtRdoCode', values.rdoCode);
-  add('txtTaxpayerName', urlEnc(values.registeredName));
-  add('txtTaxPayerName', urlEnc(values.registeredName));
-  add('txtTaxpayerName1', urlEnc(values.registeredName));
-  add('txtAddress', urlEnc(values.address));
-  add('txtTaxPayerAdd', urlEnc(values.address));
+  add('txtRDOCode', rdo);
+  add('txtRdoCode', rdo);
+  add('txtTaxpayerName', urlEnc(regName));
+  add('txtTaxPayerName', urlEnc(regName));
+  add('txtTaxpayerName1', urlEnc(regName));
+  add('txtAddress', urlEnc(addr));
+  add('txtTaxPayerAdd', urlEnc(addr));
   const wf = resolveBusinessWorkflow(currentClient);
-  const industryLabel =
+  const industryLabel = draft?.lineOfBusiness || (
     wf.industry === 'retail'
       ? 'RETAIL AND MERCHANDISING'
       : wf.industry === 'manufacturing'
         ? 'MANUFACTURING'
         : wf.industry === 'construction'
           ? 'CONSTRUCTION'
-          : 'GENERAL SERVICES';
-  add('txtZipCode', String(currentClient?.zipCode || ''));
-  add('txtTaxPayerZip', String(currentClient?.zipCode || ''));
-  add('txtTelNum', String(currentClient?.phone || ''));
+          : 'GENERAL SERVICES'
+  );
+  add('txtZipCode', zip);
+  add('txtTaxPayerZip', zip);
+  add('txtTelNum', tel);
+  add('txtEmail', urlEnc(email));
   add('txtLineBus', urlEnc(industryLabel));
   add('txtDescription', urlEnc(industryLabel));
 
@@ -910,11 +937,24 @@ export function buildOfficialSaveFields(values: EBirFormValues, ledger: EBirLedg
   if (values.formType.startsWith('2550')) {
     const isVat = wf.vatRegistrationType === 'vat';
     const isZeroRated = wf.vatRegistrationType === 'zero-rated';
-    const outputTax = isVat ? ledger.outputTax : 0;
-    const inputTax = isVat || isZeroRated ? ledger.inputTax : 0;
-    const netVat = Math.max(0, outputTax - inputTax);
-    add('calendarNo1', currentClient?.accountingType === 'Fiscal' ? 'false' : 'true');
-    add('fiscalNo1', currentClient?.accountingType === 'Fiscal' ? 'true' : 'false');
+    const vatable = draft ? (draft.vatSalesPrivate + draft.vatSalesGov) : (isVat ? (ledger.vatableSales || ledger.salesTotal) : 0);
+    const zeroRated = draft ? draft.vatZeroRatedSales : (isZeroRated ? (ledger.zeroRatedSales || ledger.salesTotal) : ledger.zeroRatedSales);
+    const exempt = draft ? draft.vatExemptSales : (wf.vatRegistrationType === 'exempt' ? (ledger.exemptSales || ledger.salesTotal) : ledger.exemptSales);
+    const totalSales = computed ? computed.vat35TotalSales : (vatable + zeroRated + exempt || ledger.salesTotal);
+    const outputTax = computed ? computed.vat35TotalOutput : (isVat ? ledger.outputTax : 0);
+    const inputTax = computed ? computed.vat55AllowableInput : (isVat || isZeroRated ? ledger.inputTax : 0);
+    // Preserve true signed Net VAT Payable / (Excess Input Tax) without clipping
+    const netVat = computed ? computed.vat56NetVatPayable : (outputTax - inputTax);
+    const credits = computed ? computed.totalTaxCredits : 0;
+    const taxStillPayable = computed ? computed.taxStillPayable : (netVat - credits);
+    const surcharge = draft?.surcharge || 0;
+    const interest = draft?.interest || 0;
+    const compromise = draft?.compromise || 0;
+    const penalties = computed ? computed.totalPenalties : (surcharge + interest + compromise);
+    const totalPayable = computed ? computed.totalAmountPayable : (taxStillPayable + penalties);
+    const isFiscal = draft ? draft.accountingPeriod === 'fiscal' : currentClient?.accountingType === 'Fiscal';
+    add('calendarNo1', isFiscal ? 'false' : 'true');
+    add('fiscalNo1', isFiscal ? 'true' : 'false');
     if (values.month) add('selectedMonthNo2', String(values.month));
     add('txtYearNo2', String(values.year));
     if (values.quarter) {
@@ -927,71 +967,143 @@ export function buildOfficialSaveFields(values: EBirFormValues, ledger: EBirLedg
       add('RtnPeriodFromNo4', `${fromM}/01/${values.year}`);
       add('RtnPeriodToNo4', `${qm}/${lastDay}/${values.year}`);
     }
-    add('amendedReturnYesNo5', 'false'); add('amendedReturnNo5', 'true');
-    add('OptShortPrd1', 'false'); add('OptShortPrd2', 'true');
+    add('amendedReturnYesNo5', amended ? 'true' : 'false'); add('amendedReturnNo5', amended ? 'false' : 'true');
+    add('OptShortPrd1', draft?.shortPeriodReturn ? 'true' : 'false'); add('OptShortPrd2', draft?.shortPeriodReturn ? 'false' : 'true');
     add('taxPayerClassification1', wf.sizeTier === 'micro' ? 'true' : 'false');
     add('taxPayerClassification2', wf.sizeTier === 'small' ? 'true' : 'false');
     add('taxPayerClassification3', wf.sizeTier === 'medium' ? 'true' : 'false');
     add('taxPayerClassification4', wf.sizeTier === 'large' ? 'true' : 'false');
-    add('internationalTreatyYn', 'false'); add('specialRateYn', 'false');
-    add('taxpayerName', urlEnc(values.registeredName));
-    add('taxpayerAddress', urlEnc(values.address));
-    add('taxpayerZip', String(currentClient?.zipCode || ''));
-    add('taxpayerContactNumber', String(currentClient?.phone || ''));
-    add('taxpayerEmailAddress', urlEnc((currentClient && (currentClient as any).email) || ''));
-    add('vatableSales', numFmt(isVat ? (ledger.vatableSales || ledger.salesTotal) : 0));
+    add('internationalTreatyYn', draft?.taxRelief ? 'true' : 'false'); add('specialRateYn', draft?.taxRelief ? 'false' : 'true');
+    add('taxpayerName', urlEnc(regName));
+    add('taxpayerAddress', urlEnc(addr));
+    add('taxpayerZip', zip);
+    add('taxpayerContactNumber', tel);
+    add('taxpayerEmailAddress', urlEnc(email));
+    add('vatableSales', numFmt(vatable));
     add('outputVatSales', numFmt(outputTax));
-    add('zeroRatedSales', numFmt(isZeroRated ? (ledger.zeroRatedSales || ledger.salesTotal) : ledger.zeroRatedSales));
-    add('exemptSales', numFmt(wf.vatRegistrationType === 'exempt' ? (ledger.exemptSales || ledger.salesTotal) : ledger.exemptSales));
-    add('totalSales', numFmt(ledger.salesTotal));
+    add('zeroRatedSales', numFmt(zeroRated));
+    add('exemptSales', numFmt(exempt));
+    add('totalSales', numFmt(totalSales));
     add('outputTaxDue', numFmt(outputTax));
     add('lessOutputVat', '0.00'); add('addOutputVat', '0.00');
     add('totalAdjOutput', numFmt(outputTax));
-    add('domesticPurchase', numFmt(ledger.goodsInputTax > 0 ? ledger.goodsInputTax / 0.12 : (ledger.vatablePurchases || ledger.purchasesTotal)));
-    add('domesticInputTax', numFmt(ledger.goodsInputTax || inputTax));
-    add('servicesPurchase', numFmt(ledger.servicesInputTax > 0 ? ledger.servicesInputTax / 0.12 : 0));
-    add('serviceInputTax', numFmt(ledger.servicesInputTax));
-    add('importPurchase', '0.00'); add('importInputTax', '0.00');
-    add('totalCurPurchase', numFmt(ledger.purchasesTotal));
-    add('totalCurInputTax', numFmt(inputTax));
-    add('totalAvailInputTax', numFmt(inputTax));
-    add('totalDeductions', '0.00'); add('addInputVat', '0.00'); add('adjDeductions', '0.00');
+    add('domesticPurchase', numFmt(draft ? draft.vatDomesticPurchases : (ledger.goodsInputTax > 0 ? ledger.goodsInputTax / 0.12 : (ledger.vatablePurchases || ledger.purchasesTotal))));
+    add('domesticInputTax', numFmt(draft ? draft.vatDomesticInputTax : (ledger.goodsInputTax || inputTax)));
+    add('servicesPurchase', numFmt(draft ? draft.vatNonResidentServices : (ledger.servicesInputTax > 0 ? ledger.servicesInputTax / 0.12 : 0)));
+    add('serviceInputTax', numFmt(draft ? draft.vatNonResidentInputTax : ledger.servicesInputTax));
+    add('importPurchase', numFmt(draft?.vatImportations || 0)); add('importInputTax', numFmt(draft?.vatImportationsInputTax || 0));
+    add('totalCurPurchase', numFmt(computed ? computed.vat48CurrentPurchases : ledger.purchasesTotal));
+    add('totalCurInputTax', numFmt(computed ? computed.vat48CurrentInput : inputTax));
+    add('totalAvailInputTax', numFmt(computed ? computed.vat49AvailableInput : inputTax));
+    add('totalDeductions', numFmt(computed ? computed.vat54DeductionsInput : 0)); add('addInputVat', '0.00'); add('adjDeductions', '0.00');
     add('totalAllowInputTax', numFmt(inputTax));
     add('netVatPayable', numFmt(netVat));
-    add('excessInputTax', '0.00'); add('creditableVat', '0.00'); add('advVatPayment', '0.00'); add('vatPaidReturn', '0.00');
-    add('otherCreditsNo19', '0.00'); add('totalTaxCredits', '0.00'); add('excessCredits', '0.00');
-    add('surcharge', '0.00'); add('interest', '0.00'); add('compromise', '0.00'); add('penalties', '0.00');
-    add('totalPayable', numFmt(netVat));
+    add('excessInputTax', numFmt(netVat));
+    add('creditableVat', numFmt(draft?.creditableTaxWithheld2307 || 0));
+    add('advVatPayment', numFmt(draft?.vatAdvancePayments || 0));
+    add('vatPaidReturn', numFmt(draft?.taxPaidInPrevReturn || 0));
+    add('otherCreditsNo19', numFmt(draft?.otherTaxCredits || 0));
+    add('totalTaxCredits', numFmt(credits));
+    add('excessCredits', numFmt(taxStillPayable));
+    add('surcharge', numFmt(surcharge)); add('interest', numFmt(interest)); add('compromise', numFmt(compromise)); add('penalties', numFmt(penalties));
+    add('totalPayable', numFmt(totalPayable));
     add('txtCurrentPage', '1'); add('txtMaxPage', '2');
     f.push({ cellId: 'txtFinalFlag', value: '1' });
     f.push({ cellId: 'txtEnroll', value: 'Y' });
   } else if (values.formType === '2551Q') {
-    add('txt15', numFmt(ledger.salesTotal));
-    add('txt16', String(+(wf.percentageTaxRate * 100).toFixed(2)));
-    add('txt17', numFmt(values.totalTaxPayable));
+    const isFiscal = draft ? draft.accountingPeriod === 'fiscal' : currentClient?.accountingType === 'Fiscal';
+    add('OptYearType1', isFiscal ? 'false' : 'true');
+    add('OptYearType2', isFiscal ? 'true' : 'false');
+    add('ddlYearEndMonth', String(draft?.yearEndMonth ?? 12).padStart(2, '0'));
+    add('OptTaxRelief1', draft?.taxRelief ? 'true' : 'false');
+    add('OptTaxRelief2', draft?.taxRelief ? 'false' : 'true');
+    add('txtTaxReliefSpecify', urlEnc(draft?.taxReliefSpecify || ''));
+    add('OptRate1', draft?.individualRateOption === '8_percent' ? 'false' : 'true');
+    add('OptRate2', draft?.individualRateOption === '8_percent' ? 'true' : 'false');
+    const rows = draft?.atcRows || [
+      { atcCode: 'PT010', taxableBase: ledger.salesTotal, rate: +(wf.percentageTaxRate * 100).toFixed(2) },
+    ];
+    rows.slice(0, 6).forEach((r, idx) => {
+      const i = idx + 1;
+      const rowDue = computed?.scheduleRowTaxDues[idx] ?? (r.atcCode ? r.taxableBase * (r.rate / 100) : 0);
+      add(`ddlSched1Atc${i}`, r.atcCode || '');
+      add(`txtSched1TaxableAmt${i}`, numFmt(r.taxableBase || 0));
+      add(`txtSched1TaxRate${i}`, numFmt(r.rate || 0));
+      add(`txtSched1TaxDue${i}`, numFmt(rowDue));
+    });
+    const item14 = computed ? computed.taxDueFromSchedule : values.totalTaxPayable;
+    const item15 = draft?.creditableTaxWithheld2307 || 0;
+    const item16 = draft?.taxPaidInPrevReturn || 0;
+    const item17 = draft?.otherTaxCredits || 0;
+    const item18 = computed ? computed.totalTaxCredits : (item15 + item16 + item17);
+    const item19 = computed ? computed.taxStillPayable : (item14 - item18);
+    const item20 = draft?.surcharge || 0;
+    const item21 = draft?.interest || 0;
+    const item22 = draft?.compromise || 0;
+    const item23 = computed ? computed.totalPenalties : (item20 + item21 + item22);
+    const item24 = computed ? computed.totalAmountPayable : (item19 + item23);
+    add('txtSched1TotalTaxDue', numFmt(item14));
+    add('txt14', numFmt(item14));
+    add('txt15', numFmt(draft ? (rows[0]?.taxableBase || 0) : ledger.salesTotal));
+    add('txt15Credits2307', numFmt(item15));
+    add('txt16', draft ? String(rows[0]?.rate || +(wf.percentageTaxRate * 100).toFixed(2)) : String(+(wf.percentageTaxRate * 100).toFixed(2)));
+    add('txt16PrevPaid', numFmt(item16));
+    add('txt17Specify', urlEnc(draft?.otherTaxCreditsSpecify || ''));
+    add('txt17OtherCredits', numFmt(item17));
+    add('txt17', numFmt(item14));
+    add('txt18', numFmt(item18));
+    add('txt19', numFmt(item19));
+    add('txt20', numFmt(item20));
+    add('txt21', numFmt(item21));
+    add('txt22', numFmt(item22));
+    add('txt23', numFmt(item23));
+    add('txt24', numFmt(item24));
+    add('OptOverpayment1', draft?.overpaymentOption === 'refund' ? 'true' : 'false');
+    add('OptOverpayment2', draft?.overpaymentOption === 'tcc' ? 'true' : 'false');
   } else if (values.formType === '0619-E' || values.formType === '1601-EQ') {
-    add('txtAtc', ledger.ewtByAtc.map(e => e.atcCode).join(' '));
+    const activeRows = draft
+      ? draft.atcRows
+          .map((r, idx) => ({
+            atcCode: r.atcCode,
+            baseAmount: r.taxableBase,
+            rate: r.rate,
+            taxWithheld: computed?.scheduleRowTaxDues[idx] ?? (r.taxableBase * (r.rate / 100)),
+          }))
+          .filter(r => r.atcCode)
+      : ledger.ewtByAtc;
+    add('txtAtc', values.formType === '0619-E' ? 'WME10' : activeRows.map(e => e.atcCode).join(' '));
     add('txtTaxTypeCode', 'WE');
-    for (let idx = 0; idx < Math.min(ledger.ewtByAtc.length, 10); idx++) {
-      const e = ledger.ewtByAtc[idx];
+    for (let idx = 0; idx < Math.min(activeRows.length, 10); idx++) {
+      const e = activeRows[idx];
       add(`txtAtc${idx + 1}`, e.atcCode);
       add(`txtBase${idx + 1}`, numFmt(e.baseAmount));
       add(`txtRate${idx + 1}`, String(e.rate));
       add(`txtWht${idx + 1}`, numFmt(e.taxWithheld));
     }
-    add('txtTotalTaxWithheld', numFmt(values.totalTaxPayable));
+    const totalPay = computed ? computed.totalAmountPayable : values.totalTaxPayable;
+    add('txtTotalTaxWithheld', numFmt(computed ? computed.taxDueFromSchedule : values.totalTaxPayable));
+    add('txtTotalAmountPayable', numFmt(totalPay));
   } else if (values.formType === '1601-C') {
-    add('txt16', numFmt(ledger.compensationWithholding));
+    add('txt14', numFmt(draft?.comp14Total ?? 0));
+    add('txt16', numFmt(computed ? computed.totalAmountPayable : ledger.compensationWithholding));
+    add('txt25', numFmt(draft?.comp25TaxWithheld ?? ledger.compensationWithholding));
+    add('txt36', numFmt(computed ? computed.totalAmountPayable : ledger.compensationWithholding));
   } else if (values.formType === '0605') {
-    add('txtATC', 'MC350');
-    add('txtTaxTypeCode', 'MA');
-    add('txt18A', numFmt(values.totalTaxPayable));
+    add('txtATC', draft?.payment0605Atc || 'MC200');
+    add('txtTaxTypeCode', draft?.payment0605TaxType || 'MC');
+    add('txt18A', numFmt(computed ? computed.totalAmountPayable : values.totalTaxPayable));
+    add('txt19', numFmt(draft?.payment0605BasicTax ?? values.totalTaxPayable));
+    add('txt21', numFmt(computed ? computed.totalAmountPayable : values.totalTaxPayable));
   } else {
-    // 1701Q / 1702Q — income tax
-    add('txt16C', numFmt(ledger.salesTotal));
-    add('txt20C', numFmt(ledger.purchasesTotal + ledger.expensesTotal));
-    add('txt26B', numFmt(Math.max(0, ledger.salesTotal - ledger.purchasesTotal - ledger.expensesTotal)));
-    add('txt30', numFmt(values.totalTaxPayable));
+    // 1701Q / 1701 / 1701A / 1701MS / 1702Q — income tax
+    const salesVal = computed ? computed.itrNetSales : ledger.salesTotal;
+    const dedVal = computed ? (draft?.itrCostOfSalesServices || 0) + computed.itrTotalDeductions : (ledger.purchasesTotal + ledger.expensesTotal);
+    const netTaxableVal = computed ? computed.itrNetTaxableIncome : (ledger.salesTotal - ledger.purchasesTotal - ledger.expensesTotal);
+    const payableVal = computed ? computed.totalAmountPayable : values.totalTaxPayable;
+    add('txt16C', numFmt(salesVal));
+    add('txt20C', numFmt(dedVal));
+    add('txt26B', numFmt(netTaxableVal));
+    add('txt30', numFmt(payableVal));
   }
   return f;
 }
@@ -1037,9 +1149,15 @@ export function buildEBirFormXmlFilename(values: EBirFormValues, currentClient?:
  * `frm1702RT:` cell IDs (not the generic `frm1702RTv2018C:` prefix). Direct
  * import still needs validation in the installed Windows application.
  */
-export function downloadEBirFormXml(values: EBirFormValues, ledger?: EBirLedgerData, currentClient?: any) {
+export function downloadEBirFormXml(
+  values: EBirFormValues,
+  ledger?: EBirLedgerData,
+  currentClient?: any,
+  draft?: RecreatedFormDraftState,
+  computed?: ComputedRecreatedTotals,
+) {
   const led: EBirLedgerData = ledger || { salesTotal:0, vatableSales:0, zeroRatedSales:0, exemptSales:0, outputTax:0, purchasesTotal:0, vatablePurchases:0, inputTax:0, capitalGoodsInputTax:0, servicesInputTax:0, goodsInputTax:0, ewtTotal:0, ewtByAtc:[], compensationWithholding:0, expensesTotal:0 };
-  const fields = buildOfficialSaveFields(values, led, currentClient);
+  const fields = buildOfficialSaveFields(values, led, currentClient, draft, computed);
   const lines: string[] = ["<?xml version='1.0'?>"];
   for (const { cellId, value } of fields) {
     lines.push(`            <div>${cellId}=${xmlText(value)}${cellId}=</div>`);
