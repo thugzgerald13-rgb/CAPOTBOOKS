@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS, getMonthName, getLocalTodayIso } from '../lib/utils';
-import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon, Lock, FileSpreadsheet } from 'lucide-react';
+import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon, Lock, FileSpreadsheet, Sparkles } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
@@ -95,7 +95,7 @@ const SALES_JOURNAL_PAYMENT_TYPES = ['Credit Card', 'On Account'];
 
 interface SalesEmbeddedProps { embedded?: boolean; editSale?: any | null; onSaved?: () => void; onClose?: () => void; }
 export function Sales({ embedded = false, editSale = null, onSaved, onClose }: SalesEmbeddedProps = {}) {
-  const { currentClient, currentClientId, saveSale, saveTinEntry, showToast, setHistoryTab, navigateToPage } = useAccounting();
+  const { currentClient, currentClientId, saveSale, autoCorrectSalesIncomeCategories, saveTinEntry, showToast, setHistoryTab, navigateToPage } = useAccounting();
   const navigate = useNavigate();
   const { isAdmin } = useAuth();
   const entitlements = useEntitlements();
@@ -250,6 +250,22 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   const [attachment, setAttachment] = useState<SaleAttachment | null>(null);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [excelImportOpen, setExcelImportOpen] = useState(false);
+  const [autoCorrectingCoa, setAutoCorrectingCoa] = useState(false);
+
+  const handleAutoCorrectCoa = async () => {
+    if (autoCorrectingCoa || !currentClientId) return;
+    setAutoCorrectingCoa(true);
+    try {
+      const res = await autoCorrectSalesIncomeCategories({ clientId: currentClientId, silent: false });
+      if (res.updated > 0) {
+        setSalesReloadKey((k) => k + 1);
+      }
+    } catch {
+      // Error toast already shown inside autoCorrectSalesIncomeCategories
+    } finally {
+      setAutoCorrectingCoa(false);
+    }
+  };
   // Embedded edit mode: pre-fill the form from the income row being edited.
   useEffect(() => {
     if (embedded && editSale) {
@@ -504,20 +520,32 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
           title="Income"
           icon={<Receipt className="w-5 h-5 text-emerald-500" />}
           actions={
-            isAdmin ? (
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setExcelImportOpen(true)}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white shadow-sm transition-colors cursor-pointer"
-                title="Developer-only bulk Excel upload (posts per Invoice No. per sheet)"
+                disabled={autoCorrectingCoa || !currentClientId}
+                onClick={() => void handleAutoCorrectCoa()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                title="Auto-correct already posted income categories to match the active client's Chart of Accounts"
               >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-400 dark:text-white" />
-                <span>Upload Excel Book</span>
-                <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-amber-400 text-slate-950">
-                  Dev
-                </span>
+                <Sparkles className={`w-3.5 h-3.5 text-emerald-500 ${autoCorrectingCoa ? 'animate-spin' : ''}`} />
+                <span>{autoCorrectingCoa ? 'Auto-Correcting...' : 'Auto-Correct to COA'}</span>
               </button>
-            ) : undefined
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setExcelImportOpen(true)}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white shadow-sm transition-colors cursor-pointer"
+                  title="Developer-only bulk Excel upload (posts per Invoice No. per sheet)"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-emerald-400 dark:text-white" />
+                  <span>Upload Excel Book</span>
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-amber-400 text-slate-950">
+                    Dev
+                  </span>
+                </button>
+              )}
+            </div>
           }
         />
       )}

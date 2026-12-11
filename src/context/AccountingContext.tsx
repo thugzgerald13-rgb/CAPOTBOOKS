@@ -28,6 +28,8 @@ import {
   buildDbGlLinesForJournalVoucher,
   buildDbGlLinesForDebitCreditMemo,
   postBalancedGlBatchToDb,
+  getRevenueCoaAccounts,
+  resolveCoaIncomeCategory,
 } from '../lib/glPosting';
 import { getCoaAccounts } from '../lib/accountingBalances';
 import { DEFAULT_INDUSTRY, getDefaultAccountsForIndustry, sortAccountsChronologically } from '../lib/journalDefaults';
@@ -86,6 +88,10 @@ interface AccountingContextType {
       onProgress?: (done: number, total: number) => void;
     }
   ) => Promise<{ inserted: number; glPosted: number; glSkipped: number }>;
+  autoCorrectSalesIncomeCategories: (options?: {
+    clientId?: string;
+    silent?: boolean;
+  }) => Promise<{ scanned: number; updated: number; glUpdated: number }>;
   deleteSale: (id: string, reason?: string) => Promise<void>;
   saveCoaColumns: (columns: any[]) => Promise<void>;
   saveCoaAccounts: (accounts: any[], format?: 'numeric' | 'alphanumeric') => Promise<void>;
@@ -2120,6 +2126,160 @@ export function AccountingProvider({
   const isMissingVoidRpc = (err: any) =>
     err?.code === '42883' || String(err?.message || '').includes('Could not find the function');
 
+  const autoCorrectedSalesClientsRef = useRef<Set<string>>(new Set());
+
+  const autoCorrectSalesIncomeCategories = async (options?: {
+    clientId?: string;
+    silent?: boolean;
+  }): Promise<{ scanned: number; updated: number; glUpdated: number }> => {
+    const cid = options?.clientId || currentClientId;
+    if (!user || !cid) return { scanned: 0, updated: 0, glUpdated: 0 };
+    const clientObj = clients[cid];
+    if (!clientObj) return { scanned: 0, updated: 0, glUpdated: 0 };
+
+    const revenueAccounts = getRevenueCoaAccounts(clientObj);
+    if (revenueAccounts.length === 0) {
+      if (!options?.silent) {
+        toast.warning('No active Revenue / Income accounts found in Chart of Accounts.');
+      }
+      return { scanned: 0, updated: 0, glUpdated: 0 };
+    }
+
+    // Fetch all sales rows for this client in pages of 1000 so large books are fully covered
+    const allDbRows: Array<{ id: string; income_type: string | null; description: string | null; vat_type: string | null }> = [];
+    let from = 0;
+    const pageSize = 1000;
+    while (true) {
+      const { data, error } = await supabase
+        .from('sales')
+        .select('id, income_type, description, vat_type')
+        .eq('client_id', cid)
+        .range(from, from + pageSize - 1);
+      if (error) {
+        if (!options?.silent) toast.error(`Could not scan posted sales: ${error.message}`);
+        return { scanned: allDbRows.length, updated: 0, glUpdated: 0 };
+      }
+      if (!data || data.length === 0) break;
+      for (const r of data as any[]) {
+        allDbRows.push({
+          id: String(r.id),
+          income_type: r.income_type ?? null,
+          description: r.description ?? null,
+          vat_type: r.vat_type ?? null,
+        });
+      }
+      if (data.length < pageSize) break;
+      from += pageSize;
+    }
+
+    // Group rows whose income_type does not match an active COA revenue account title
+    const groupsMap = new Map<string, { income_type: string; account_id: string | null; ids: string[] }>();
+    const idToNewTitle = new Map<string, string>();
+
+    for (const row of allDbRows) {
+      const resolved = resolveCoaIncomeCategory(row, revenueAccounts);
+      if (!resolved.changed || !resolved.accountTitle) continue;
+      const key = `${resolved.accountId || ''}::${resolved.accountTitle}`;
+      let grp = groupsMap.get(key);
+      if (!grp) {
+        grp = { income_type: resolved.accountTitle, account_id: resolved.accountId, ids: [] };
+        groupsMap.set(key, grp);
+      }
+      grp.ids.push(row.id);
+      idToNewTitle.set(row.id, resolved.accountTitle);
+    }
+
+    if (idToNewTitle.size === 0) {
+      if (!options?.silent) {
+        showToast(`All ${allDbRows.length.toLocaleString()} posted income record(s) already match your Chart of Accounts.`);
+      }
+      return { scanned: allDbRows.length, updated: 0, glUpdated: 0 };
+    }
+
+    let updatedSales = 0;
+    let updatedGl = 0;
+    let useDirectFallback = false;
+
+    // 1. Try BIR-safe SECURITY DEFINER RPC in chunks of 500 IDs
+    for (const grp of groupsMap.values()) {
+      for (let i = 0; i < grp.ids.length; i += 500) {
+        const idChunk = grp.ids.slice(i, i + 500);
+        if (!useDirectFallback) {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc('auto_correct_sales_coa_categories', {
+            p_client_id: cid,
+            p_groups: [{ income_type: grp.income_type, account_id: grp.account_id, ids: idChunk }],
+          });
+          if (!rpcErr) {
+            updatedSales += Number((rpcRes as any)?.updated_sales ?? idChunk.length);
+            updatedGl += Number((rpcRes as any)?.updated_gl_lines ?? 0);
+            continue;
+          }
+          const errCode = String((rpcErr as any)?.code || '');
+          const errMsg = String((rpcErr as any)?.message || '');
+          if (errCode === '42883' || errCode === 'PGRST202' || /could not find the function/i.test(errMsg)) {
+            useDirectFallback = true;
+          } else {
+            if (!options?.silent) toast.error(`Auto-correct failed: ${errMsg || 'RPC error'}`);
+            throw rpcErr;
+          }
+        }
+
+        // 2. Direct chunked fallback if RPC migration hasn't been run yet
+        const { error: updErr } = await supabase
+          .from('sales')
+          .update({ income_type: grp.income_type })
+          .eq('client_id', cid)
+          .in('id', idChunk);
+        if (updErr) {
+          const msg = String((updErr as any)?.message || '');
+          if (!options?.silent) {
+            if (/immutable|cannot be modified/i.test(msg)) {
+              toast.error('Run scripts/sales_coa_category_autocorrect.sql in Supabase SQL Editor to auto-correct posted sales categories.');
+            } else {
+              toast.error(`Auto-correct failed: ${msg}`);
+            }
+          }
+          throw updErr;
+        }
+        updatedSales += idChunk.length;
+      }
+    }
+
+    // Update in-memory client sales & invalidate cached queries
+    if (updatedSales > 0) {
+      invalidateQueries('sales', cid).catch(() => {});
+      const nextSales = (clients[cid]?.sales || []).map((sale: any) => {
+        const mapped = idToNewTitle.get(String(sale.id));
+        return mapped ? { ...sale, incomeType: mapped } : sale;
+      });
+      updateClientState(cid, { sales: nextSales });
+      if (!options?.silent) {
+        showToast(
+          `Auto-corrected ${updatedSales.toLocaleString()} posted income record(s) to match Chart of Accounts` +
+            (updatedGl > 0 ? ` (${updatedGl.toLocaleString()} GL line(s) synced)` : '') + '.'
+        );
+      }
+    }
+
+    return { scanned: allDbRows.length, updated: updatedSales, glUpdated: updatedGl };
+  };
+
+  // Automatically normalize any legacy/non-COA posted income categories once per client session
+  useEffect(() => {
+    if (!user || !isReady || !currentClientId) return;
+    if (autoCorrectedSalesClientsRef.current.has(currentClientId)) return;
+    const clientObj = clients[currentClientId];
+    if (!clientObj) return;
+    const revAccounts = getRevenueCoaAccounts(clientObj);
+    if (revAccounts.length === 0) return;
+
+    autoCorrectedSalesClientsRef.current.add(currentClientId);
+    autoCorrectSalesIncomeCategories({ clientId: currentClientId, silent: true }).catch((err) => {
+      console.warn('[COA Auto-Correct] Skipped background income category sync:', err);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, isReady, currentClientId]);
+
   const deleteSale = async (id: string, reason?: string) => {
     if (!user || !currentClientId) return;
     const existing = (clients[currentClientId]?.sales || []).find((s: any) => String(s.id) === String(id));
@@ -3663,6 +3823,7 @@ export function AccountingProvider({
         deletePurchase,
         saveSale,
         saveSalesBatch,
+        autoCorrectSalesIncomeCategories,
         deleteSale,
         saveCoaColumns,
         saveCoaAccounts,

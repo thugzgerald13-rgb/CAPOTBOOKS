@@ -164,6 +164,48 @@ export function matchRevenueCoaAccount(
   return nonContra || revenueAccounts[0];
 }
 
+/**
+ * Checks whether a posted sale's `incomeType` already matches an active Revenue/Income
+ * account title in the client's Chart of Accounts; if not, resolves the best matching
+ * COA revenue account title so legacy/generic categories are auto-corrected.
+ */
+export function resolveCoaIncomeCategory(
+  sale: { incomeType?: string | null; income_type?: string | null; desc?: string | null; description?: string | null; vatType?: string | null; vat_type?: string | null },
+  revenueAccounts: CoaAccount[],
+): { changed: boolean; accountTitle: string; accountId: string | null } {
+  const current = String(sale?.incomeType ?? sale?.income_type ?? '').trim();
+  if (!revenueAccounts || revenueAccounts.length === 0) {
+    return { changed: false, accountTitle: current, accountId: null };
+  }
+
+  if (current) {
+    const normCurrent = normalize(current);
+    const exact = revenueAccounts.find(a => normalize(a.name) === normCurrent);
+    if (exact) {
+      return {
+        changed: exact.name !== current,
+        accountTitle: exact.name,
+        accountId: exact.id,
+      };
+    }
+  }
+
+  const hintParts = [
+    current,
+    String(sale?.desc ?? sale?.description ?? '').trim(),
+    String(sale?.vatType ?? sale?.vat_type ?? '').trim(),
+  ].filter(Boolean);
+  const matched = matchRevenueCoaAccount(hintParts.join(' '), revenueAccounts);
+  if (!matched) {
+    return { changed: false, accountTitle: current, accountId: null };
+  }
+  return {
+    changed: matched.name !== current,
+    accountTitle: matched.name,
+    accountId: matched.id,
+  };
+}
+
 function findWithholdingTaxAccount(accounts: CoaAccount[]): CoaAccount | undefined {
   const exactLabels = [
     'Expanded Withholding Tax Payable',
@@ -525,6 +567,7 @@ function normalizeCdjValuesForPosting(values: Record<string, any>, columns: Jour
 // ---------------------------------------------------------------------------
 
 function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
+  const revAccounts = getRevenueCoaAccounts(client);
   return (client.sales || [])
     .filter((sale: any) => {
       const payment = String(sale.paymentType ?? sale.payment_type ?? '').trim().toLowerCase();
@@ -552,7 +595,7 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
           reference: sale.ref || '',
           payor: sale.buyerName || sale.buyer_name || '',
           post_ref: sale.buyerTin || sale.buyer_tin || '',
-          description: sale.incomeType || sale.income_type || sale.desc || sale.description || 'Sales',
+          description: resolveCoaIncomeCategory(sale, revAccounts).accountTitle || sale.desc || sale.description || 'Sales',
           cash: netCash ? two(netCash) : '',
           cwt: wht > 0 ? two(wht) : '',
           sales_disc: '',
@@ -568,6 +611,7 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
 }
 
 function incomeSalesToSjEntries(client: Client): JournalEntry[] {
+  const revAccounts = getRevenueCoaAccounts(client);
   const columns = useColumns(client.sjColumns, DEFAULT_SJ_COLUMNS);
   // Ensure new BIR VAT & CWT system columns are always populated even if a client
   // previously saved an older column list
@@ -600,7 +644,7 @@ function incomeSalesToSjEntries(client: Client): JournalEntry[] {
           case 'customer_tin': values.customer_tin = sale.buyerTin || sale.buyer_tin || ''; break;
           case 'customer_name': values.customer_name = sale.buyerName || sale.buyer_name || ''; break;
           case 'customer_address': values.customer_address = sale.buyerAddress || sale.buyer_address || ''; break;
-          case 'account_title': values.account_title = sale.incomeType || sale.income_type || 'Sales'; break;
+          case 'account_title': values.account_title = resolveCoaIncomeCategory(sale, revAccounts).accountTitle || 'Sales'; break;
           case 'accounts_receivable':
             values.accounts_receivable = payment === 'on account' && netReceivable > 0 ? two(netReceivable) : '';
             break;
