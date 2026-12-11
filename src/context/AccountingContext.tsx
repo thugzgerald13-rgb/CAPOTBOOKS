@@ -1955,51 +1955,100 @@ export function AccountingProvider({
     let glSkipped = 0;
     let glRpcUnavailable = false;
     const insertedHydrated: any[] = [];
+    // Columns auto-stripped if a target Supabase instance hasn't applied optional sales migrations yet
+    const droppedOptionalCols = new Set<string>();
+    const optionalSalesCols = new Set<string>([
+      'exempt_amount',
+      'zero_rated_amount',
+      'withholding_option',
+      'atc_code',
+      'wht_rate',
+      'wht_amount',
+    ]);
+
+    const extractMissingColumn = (err: any): string | null => {
+      const msg = String(err?.message || err?.details || err?.hint || '');
+      // PostgREST PGRST204: "Could not find the 'exempt_amount' column of 'sales' in the schema cache"
+      const m1 = msg.match(/Could not find the ['"]([^'"]+)['"] column/i);
+      if (m1?.[1]) return m1[1];
+      // PostgreSQL 42703: column "exempt_amount" of relation "sales" does not exist
+      const m2 = msg.match(/column ["']?([a-zA-Z0-9_]+)["']?(?: of relation ["']?sales["']?)? does not exist/i);
+      if (m2?.[1]) return m2[1];
+      return null;
+    };
 
     for (let i = 0; i < sales.length; i += chunkSize) {
       if (options?.shouldStop?.()) break;
       const chunk = sales.slice(i, i + chunkSize);
 
-      const dbRows = chunk.map((sale: any) => ({
-        id: String(sale.id),
-        client_id: currentClientId,
-        dat_month_year: sale.datMonthYear || null,
-        date: sale.date || null,
-        ref: sale.ref || null,
-        payment_type: sale.paymentType || null,
-        buyer_tin: sale.buyerTin || null,
-        buyer_name: sale.buyerName || null,
-        buyer_address: sale.buyerAddress || null,
-        vat_type: sale.vatType || null,
-        amount: Number(sale.amount || 0),
-        net_of_vat: Number(sale.netOfVat || 0),
-        output_tax: Number(sale.outputTax || 0),
-        income_type: sale.incomeType || null,
-        description: sale.desc || null,
-        exempt_amount: Number(sale.exemptAmount || 0),
-        zero_rated_amount: Number(sale.zeroRatedAmount || 0),
-        withholding_option: sale.withholdingOption || null,
-        atc_code: sale.atcCode || null,
-        wht_rate: sale.whtRate ?? null,
-        wht_amount: Number(sale.whtAmount || 0),
-        attachment_name: null,
-        attachment_type: null,
-        attachment_original_type: null,
-        attachment_size: null,
-        attachment_original_size: null,
-        attachment_compression: null,
-        attachment_storage_path: null,
-      }));
+      // Deduplicate by id within the chunk to prevent Postgres 21000 ON CONFLICT errors
+      const seenChunkIds = new Set<string>();
+      const uniqueChunk = chunk.filter((sale: any) => {
+        const sid = String(sale.id);
+        if (seenChunkIds.has(sid)) return false;
+        seenChunkIds.add(sid);
+        return true;
+      });
 
-      const { error } = await supabase.from('sales').upsert(dbRows, { onConflict: 'id' });
-      if (error) throw error;
+      const buildDbRows = () =>
+        uniqueChunk.map((sale: any) => {
+          const row: Record<string, any> = {
+            id: String(sale.id),
+            client_id: currentClientId,
+            dat_month_year: sale.datMonthYear || null,
+            date: sale.date || null,
+            ref: sale.ref || null,
+            payment_type: sale.paymentType || null,
+            buyer_tin: sale.buyerTin || null,
+            buyer_name: sale.buyerName || null,
+            buyer_address: sale.buyerAddress || null,
+            vat_type: sale.vatType || null,
+            amount: Number(sale.amount || 0),
+            net_of_vat: Number(sale.netOfVat || 0),
+            output_tax: Number(sale.outputTax || 0),
+            income_type: sale.incomeType || null,
+            description: sale.desc || null,
+            exempt_amount: Number(sale.exemptAmount || 0),
+            zero_rated_amount: Number(sale.zeroRatedAmount || 0),
+            withholding_option: sale.withholdingOption || null,
+            atc_code: sale.atcCode || null,
+            wht_rate: sale.whtRate ?? null,
+            wht_amount: Number(sale.whtAmount || 0),
+          };
+          for (const col of droppedOptionalCols) {
+            delete row[col];
+          }
+          return row;
+        });
+
+      let upsertError: any = null;
+      for (let attempt = 0; attempt <= optionalSalesCols.size + 1; attempt++) {
+        const dbRows = buildDbRows();
+        const { error } = await supabase
+          .from('sales')
+          .upsert(dbRows, { onConflict: 'id', ignoreDuplicates: true });
+        if (!error) {
+          upsertError = null;
+          break;
+        }
+        const missingCol = extractMissingColumn(error);
+        if (missingCol && optionalSalesCols.has(missingCol) && !droppedOptionalCols.has(missingCol)) {
+          console.warn(`[saveSalesBatch] Column "${missingCol}" not found in public.sales — omitting and retrying chunk.`);
+          droppedOptionalCols.add(missingCol);
+          upsertError = error;
+          continue;
+        }
+        upsertError = error;
+        break;
+      }
+      if (upsertError) throw upsertError;
 
       // Phase 2 BIR Annex B: post balanced GL entries in controlled parallel batches
       if (postToGl && !glRpcUnavailable) {
         const glConcurrency = 15;
-        for (let g = 0; g < chunk.length; g += glConcurrency) {
+        for (let g = 0; g < uniqueChunk.length; g += glConcurrency) {
           if (glRpcUnavailable) break;
-          const sub = chunk.slice(g, g + glConcurrency);
+          const sub = uniqueChunk.slice(g, g + glConcurrency);
           const results = await Promise.allSettled(
             sub.map(async (sale: any) => {
               const saleGlLines = buildDbGlLinesForSale(sale, saleCoaAccounts);
@@ -2030,13 +2079,13 @@ export function AccountingProvider({
         }
       }
 
-      for (const sale of chunk) {
+      for (const sale of uniqueChunk) {
         insertedHydrated.push({
           ...sale,
           createdAt: sale?.createdAt || createdAtIso,
         });
       }
-      inserted += chunk.length;
+      inserted += uniqueChunk.length;
       options?.onProgress?.(inserted, sales.length);
     }
 
