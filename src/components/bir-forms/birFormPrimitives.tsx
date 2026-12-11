@@ -6,6 +6,7 @@ import {
   type RecreatedFormDraftState,
   type ComputedRecreatedTotals,
 } from '../../lib/offlineEBirFormCatalog';
+import { OFFICIAL_BIR_PDF417_BARCODES } from './officialBirBarcodes';
 
 export const SILVER_ROW_BG = 'linear-gradient(180deg, #f5f5f5 0%, #dcdcdc 100%)';
 export const SILVER_HEADER_BG = 'linear-gradient(180deg, #eeeeee 0%, #cfcfcf 100%)';
@@ -39,7 +40,24 @@ export function BirSealImg() {
   );
 }
 
-export function ScannableCode128Barcode({ code }: { code: string }) {
+export function resolveOfficialPdf417Uri(formId?: string, pageNumber?: number, code?: string): string | undefined {
+  if (formId && pageNumber) {
+    const direct = OFFICIAL_BIR_PDF417_BARCODES[`${formId}:P${pageNumber}`];
+    if (direct) return direct;
+  }
+  if (code) {
+    const m = code.trim().match(/^([A-Z0-9-]+)\s+.*?\bP(\d+)$/i);
+    if (m) {
+      const rawForm = m[1].toUpperCase();
+      const pg = m[2];
+      const normalized = rawForm.replace(/^1702-(RT|EX|MX)$/, '1702$1').replace(/^1701-MS$/, '1701MS');
+      return OFFICIAL_BIR_PDF417_BARCODES[`${normalized}:P${pg}`] || OFFICIAL_BIR_PDF417_BARCODES[`${rawForm}:P${pg}`];
+    }
+  }
+  return undefined;
+}
+
+export function ScannableCode128Barcode({ code, formId, pageNumber }: { code: string; formId?: string; pageNumber?: number }) {
   const { bars, totalModules } = useMemo(() => {
     const clean = Array.from(String(code || '')).map(ch => {
       const cp = ch.charCodeAt(0);
@@ -66,6 +84,29 @@ export function ScannableCode128Barcode({ code }: { code: string }) {
     }
     return { bars: out, totalModules: x + 10 };
   }, [code]);
+
+  const officialPdf417 = resolveOfficialPdf417Uri(formId, pageNumber, code);
+  if (officialPdf417) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <img
+          src={officialPdf417}
+          alt={code}
+          style={{
+            width: '214px',
+            height: '52px',
+            objectFit: 'contain',
+            imageRendering: 'pixelated',
+            display: 'block',
+            background: '#ffffff',
+          }}
+        />
+        <div style={{ fontSize: '10px', fontFamily: 'Arial, Helvetica, sans-serif', color: '#000', letterSpacing: '0.2px', marginTop: '2px' }}>
+          {code}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
@@ -279,7 +320,7 @@ export function OfficialPageHeader({ meta, pageNumber }: { meta: OfficialBirForm
           )}
         </div>
         <div style={{ borderLeft: CELL_BORDER, padding: '4px 6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <ScannableCode128Barcode code={`${meta.barcodeBase} P${pageNumber}`} />
+          <ScannableCode128Barcode code={`${meta.barcodeBase} P${pageNumber}`} formId={meta.formId} pageNumber={pageNumber} />
         </div>
       </div>
     </div>

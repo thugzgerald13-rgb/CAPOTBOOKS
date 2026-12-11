@@ -254,9 +254,9 @@ export function render1700Pages(ctx: FormRendererContext): React.ReactNode[] {
   const empTaxS = empRows.filter(r => r.owner === 'S').reduce((s, r) => s + r.tax, 0);
 
   // Part V.A Graduated
-  const grossCompT = getExtraNum('1700_42a', empCompT || draft.totalCompensation);
+  const grossCompT = getExtraNum('1700_42a', empCompT || (draft.comp14Total || 0));
   const grossCompS = getExtraNum('1700_42b', empCompS);
-  const nonTaxT = getExtraNum('1700_43a', draft.nonTaxableComp13th + draft.nonTaxableDeMinimis + draft.nonTaxableSssPhilhealth);
+  const nonTaxT = getExtraNum('1700_43a', round2((draft.comp17ThirteenthMonth || 0) + (draft.comp18DeMinimis || 0) + (draft.comp19MandatoryContrib || 0)));
   const nonTaxS = getExtraNum('1700_43b', 0);
   const taxableCompT = Math.max(0, round2(grossCompT - nonTaxT));
   const taxableCompS = Math.max(0, round2(grossCompS - nonTaxS));
@@ -273,7 +273,7 @@ export function render1700Pages(ctx: FormRendererContext): React.ReactNode[] {
   const totalTaxDueS = round2(taxDueGradS + nraTaxS);
 
   // Part V.C Tax Credits
-  const c54a = getExtraNum('1700_54a', empTaxT || draft.taxWithheldCompensation);
+  const c54a = getExtraNum('1700_54a', empTaxT || (draft.comp25TaxWithheld || 0));
   const c54b = getExtraNum('1700_54b', empTaxS);
   const c55a = draft.amendedReturn ? draft.taxPaidInPrevReturn : 0;
   const c55b = draft.amendedReturn ? getExtraNum('1700_55b') : 0;
@@ -692,7 +692,7 @@ export function render1701MSPages(ctx: FormRendererContext): React.ReactNode[] {
   const v2 = draft.itrPriorQuartersTaxPaid;
   const v3 = getExtraNum('1701ms_v3');
   const v4 = draft.creditableTaxWithheld2307;
-  const v5 = getExtraNum('1701ms_v5', draft.taxWithheldCompensation);
+  const v5 = getExtraNum('1701ms_v5', (draft.comp25TaxWithheld || 0));
   const v6 = draft.amendedReturn ? draft.taxPaidInPrevReturn : 0;
   const v7 = draft.otherTaxCredits;
   const totCred = round2(v1 + v2 + v3 + v4 + v5 + v6 + v7);

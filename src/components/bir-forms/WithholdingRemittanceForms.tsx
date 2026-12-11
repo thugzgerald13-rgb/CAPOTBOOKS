@@ -85,8 +85,8 @@ function WithholdingAgentPartI({
         <div style={{ padding: '4px 8px', borderRight: CELL_BORDER }}>
           <div style={{ marginBottom: '2px' }}><strong>{nums.cat}</strong> Category of Withholding Agent</div>
           <div style={{ display: 'flex', gap: '14px', marginTop: '3px' }}>
-            <label><input type="radio" checked={draft.withholdingCategory === 'private'} disabled={fieldsLocked} onChange={() => updateDraft('withholdingCategory', 'private')} /> Private</label>
-            <label><input type="radio" checked={draft.withholdingCategory === 'government'} disabled={fieldsLocked} onChange={() => updateDraft('withholdingCategory', 'government')} /> Government</label>
+            <label><input type="radio" checked={draft.withholdingAgentCategory === 'private'} disabled={fieldsLocked} onChange={() => updateDraft('withholdingAgentCategory', 'private')} /> Private</label>
+            <label><input type="radio" checked={draft.withholdingAgentCategory === 'government'} disabled={fieldsLocked} onChange={() => updateDraft('withholdingAgentCategory', 'government')} /> Government</label>
           </div>
         </div>
         <div style={{ padding: '4px 8px' }}>
@@ -106,7 +106,7 @@ function WithholdingAgentPartI({
 export function renderOfficial0619FPages(ctx: FormRendererContext): React.ReactNode[] {
   const { meta, year, month, draft, fieldsLocked, updateDraft, getExtraNum, getExtraStr, setExtra, renderBottomControls, renderJuratAndPayment } = ctx;
   const f13 = getExtraNum('f0619f_13', 0);
-  const f14 = getExtraNum('f0619f_14', draft.ewt0619AmountRemittance);
+  const f14 = getExtraNum('f0619f_14', (draft.ewt0619Amount || 0));
   const f15 = round2(f13 + f14);
   const f16 = draft.amendedReturn ? draft.taxPaidInPrevReturn : 0;
   const f17 = round2(f15 - f16);
@@ -123,7 +123,7 @@ export function renderOfficial0619FPages(ctx: FormRendererContext): React.ReactN
         </div>
         <div style={{ padding: '4px 6px', borderRight: CELL_BORDER }}>
           <div><strong>2</strong> Due Date (MM/DD/YYYY)</div>
-          <FormTextInput value={getExtraStr('f0619f_due', draft.ewt0619DueDate)} onChange={v => setExtra('f0619f_due', v)} disabled={fieldsLocked} width={105} align="center" />
+          <FormTextInput value={getExtraStr('f0619f_due', getExtraStr('f0619f_due'))} onChange={v => setExtra('f0619f_due', v)} disabled={fieldsLocked} width={105} align="center" />
         </div>
         <div style={{ padding: '4px 6px', borderRight: CELL_BORDER }}>
           <div><strong>3</strong> Amended Form?</div>
@@ -211,8 +211,8 @@ export function renderOfficial1601FQPages(ctx: FormRendererContext): React.React
   const f20 = round2(regularTotal);
   const f21 = round2(treatyTotal);
   const f22 = round2(f20 + f21);
-  const f23 = getExtraNum('fq_m1', draft.ewtRemittanceMonth1);
-  const f24 = getExtraNum('fq_m2', draft.ewtRemittanceMonth2);
+  const f23 = getExtraNum('fq_m1', (draft.ewt1601EqMonth1Remitted || 0));
+  const f24 = getExtraNum('fq_m2', (draft.ewt1601EqMonth2Remitted || 0));
   const f25 = draft.amendedReturn ? draft.taxPaidInPrevReturn : 0;
   const f26 = round2(f23 + f24 + f25);
   const f27 = round2(f22 - f26);
@@ -255,12 +255,12 @@ export function renderOfficial1601FQPages(ctx: FormRendererContext): React.React
             <div style={{ padding: '4px 8px', borderRight: CELL_BORDER, display: 'flex', justifyContent: 'space-between' }}>
               <span><strong>13</strong> Are there payees availing of tax relief under Special Law or International Tax Treaty?</span>
               <span style={{ display: 'inline-flex', gap: '10px' }}>
-                <label><input type="radio" checked={draft.availingTaxRelief} disabled={fieldsLocked} onChange={() => updateDraft('availingTaxRelief', true)} /> Yes</label>
-                <label><input type="radio" checked={!draft.availingTaxRelief} disabled={fieldsLocked} onChange={() => updateDraft('availingTaxRelief', false)} /> No</label>
+                <label><input type="radio" checked={draft.taxRelief} disabled={fieldsLocked} onChange={() => updateDraft('taxRelief', true)} /> Yes</label>
+                <label><input type="radio" checked={!draft.taxRelief} disabled={fieldsLocked} onChange={() => updateDraft('taxRelief', false)} /> No</label>
               </span>
             </div>
             <div style={{ padding: '4px 8px', display: 'flex', gap: '6px', alignItems: 'center' }}>
-              <strong>13A</strong> Specify: <FormTextInput value={draft.taxReliefSpecify} onChange={v => updateDraft('taxReliefSpecify', v)} disabled={!draft.availingTaxRelief || fieldsLocked} />
+              <strong>13A</strong> Specify: <FormTextInput value={draft.taxReliefSpecify} onChange={v => updateDraft('taxReliefSpecify', v)} disabled={!draft.taxRelief || fieldsLocked} />
             </div>
           </div>
         }
@@ -385,7 +385,7 @@ export function renderOfficial1604CPages(ctx: FormRendererContext): React.ReactN
   let totTax = 0, totAdj = 0, totPen = 0, totRem = 0;
   const rows = MONTHS_12.map((m, idx) => {
     const k = `r1604c_${idx + 1}`;
-    const tax = getExtraNum(`${k}_tax`, idx === 0 ? draft.compTaxWithheld : 0);
+    const tax = getExtraNum(`${k}_tax`, idx === 0 ? (draft.comp25TaxWithheld || 0) : 0);
     const adj = getExtraNum(`${k}_adj`, 0);
     const pen = getExtraNum(`${k}_pen`, 0);
     const rem = round2(tax + adj + pen);
@@ -677,12 +677,12 @@ export function renderOfficial1604FPages(ctx: FormRendererContext): React.ReactN
             <div style={{ padding: '4px 8px', borderRight: CELL_BORDER, display: 'flex', justifyContent: 'space-between' }}>
               <span><strong>11</strong> Are there payees availing of tax relief under Special Law or International Tax Treaty?</span>
               <span style={{ display: 'inline-flex', gap: '10px' }}>
-                <label><input type="radio" checked={draft.availingTaxRelief} disabled={fieldsLocked} onChange={() => updateDraft('availingTaxRelief', true)} /> Yes</label>
-                <label><input type="radio" checked={!draft.availingTaxRelief} disabled={fieldsLocked} onChange={() => updateDraft('availingTaxRelief', false)} /> No</label>
+                <label><input type="radio" checked={draft.taxRelief} disabled={fieldsLocked} onChange={() => updateDraft('taxRelief', true)} /> Yes</label>
+                <label><input type="radio" checked={!draft.taxRelief} disabled={fieldsLocked} onChange={() => updateDraft('taxRelief', false)} /> No</label>
               </span>
             </div>
             <div style={{ padding: '4px 8px', display: 'flex', gap: '6px', alignItems: 'center' }}>
-              <strong>11A</strong> Specify: <FormTextInput value={draft.taxReliefSpecify} onChange={v => updateDraft('taxReliefSpecify', v)} disabled={!draft.availingTaxRelief || fieldsLocked} />
+              <strong>11A</strong> Specify: <FormTextInput value={draft.taxReliefSpecify} onChange={v => updateDraft('taxReliefSpecify', v)} disabled={!draft.taxRelief || fieldsLocked} />
             </div>
           </div>
         }

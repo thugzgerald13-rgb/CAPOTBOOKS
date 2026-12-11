@@ -21,7 +21,7 @@ import {
   type RecreatedFormDraftState,
   type ComputedRecreatedTotals,
 } from '../lib/offlineEBirFormCatalog';
-import type { FormRendererContext } from './bir-forms/birFormPrimitives';
+import { resolveOfficialPdf417Uri, type FormRendererContext } from './bir-forms/birFormPrimitives';
 import { renderOfficial2550QPages } from './bir-forms/Vat2550QApril2024';
 import {
   renderOfficial0619FPages,
@@ -132,6 +132,29 @@ function Pdf417BarcodeSvg({ code }: { code: string }) {
     }
     return { bars: out, totalModules: x + 10 }; // 10-module right quiet zone
   }, [code]);
+
+  const officialPdf417 = resolveOfficialPdf417Uri(undefined, undefined, code);
+  if (officialPdf417) {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <img
+          src={officialPdf417}
+          alt={code}
+          style={{
+            width: '214px',
+            height: '52px',
+            objectFit: 'contain',
+            imageRendering: 'pixelated',
+            display: 'block',
+            background: '#ffffff',
+          }}
+        />
+        <div style={{ fontSize: '10px', fontFamily: 'Arial, Helvetica, sans-serif', color: '#000', letterSpacing: '0.2px', marginTop: '2px' }}>
+          {code}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>

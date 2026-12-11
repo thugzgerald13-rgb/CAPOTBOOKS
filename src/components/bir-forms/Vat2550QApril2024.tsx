@@ -28,10 +28,10 @@ export function renderOfficial2550QPages(ctx: FormRendererContext): React.ReactN
   const { meta, year, quarter, draft, fieldsLocked, updateDraft, getExtraNum, getExtraStr, setExtra, setCurrentPage, renderBottomControls, renderJuratAndPayment } = ctx;
 
   // Part IV — Sales & Output Tax (Items 31–37)
-  const v31A = getExtraNum('v2550_31A', draft.vat15AVatableSales);
+  const v31A = getExtraNum('v2550_31A', round2((draft.vatSalesPrivate || 0) + (draft.vatSalesGov || 0)));
   const v31B = round2(v31A * 0.12);
-  const v32A = getExtraNum('v2550_32A', draft.vat17ZeroRatedSales);
-  const v33A = getExtraNum('v2550_33A', draft.vat18ExemptSales);
+  const v32A = getExtraNum('v2550_32A', (draft.vatZeroRatedSales || 0));
+  const v33A = getExtraNum('v2550_33A', (draft.vatExemptSales || 0));
   const v34A = round2(v31A + v32A + v33A);
   const v34B = v31B;
   const v35B = getExtraNum('v2550_35B', 0); // Output VAT on Uncollected Receivables (EOPT)
@@ -74,32 +74,32 @@ export function renderOfficial2550QPages(ctx: FormRendererContext): React.ReactN
   });
 
   // Part IV — Allowable Input Tax (Items 38–61)
-  const v38B = getExtraNum('v2550_38B', draft.vat20AInputCarriedOver);
-  const v39B = round2(s1ColE || getExtraNum('v2550_39B', draft.vat20BDeferredCapGoods));
-  const v40B = getExtraNum('v2550_40B', draft.vat20CTransitional);
-  const v41B = getExtraNum('v2550_41B', draft.vat20DPresumptive);
-  const v42B = getExtraNum('v2550_42B', draft.vat20EOthers);
+  const v38B = getExtraNum('v2550_38B', (draft.vatCarriedOverPrevQtr || 0));
+  const v39B = round2(s1ColE || getExtraNum('v2550_39B', (draft.vatDeferredCapitalPrevQtr || 0)));
+  const v40B = getExtraNum('v2550_40B', (draft.vatTransitionalInput || 0));
+  const v41B = getExtraNum('v2550_41B', (draft.vatPresumptiveInput || 0));
+  const v42B = getExtraNum('v2550_42B', (draft.vatOtherCarryOverInput || 0));
   const v43B = round2(v38B + v39B + v40B + v41B + v42B);
 
-  const v44A = getExtraNum('v2550_44A', round2(draft.vat21EDomesticGoods + draft.vat21IDomesticServices + draft.vat21ACapGoodsUnder1M));
-  const v44B = getExtraNum('v2550_44B', round2(v44A * 0.12));
-  const v45A = getExtraNum('v2550_45A', draft.vat21KServicesNonResidents);
-  const v45B = getExtraNum('v2550_45B', round2(v45A * 0.12));
-  const v46A = getExtraNum('v2550_46A', draft.vat21GImportationGoods);
-  const v46B = getExtraNum('v2550_46B', round2(v46A * 0.12));
-  const v47A = getExtraNum('v2550_47A', draft.vat21MOthers);
-  const v47B = getExtraNum('v2550_47B', round2(v47A * 0.12));
-  const v48A = getExtraNum('v2550_48A', draft.vat21LPurchasesNoInput);
-  const v49A = getExtraNum('v2550_49A', 0);
+  const v44A = getExtraNum('v2550_44A', (draft.vatDomesticPurchases || 0));
+  const v44B = getExtraNum('v2550_44B', draft.vatDomesticInputTax || round2(v44A * 0.12));
+  const v45A = getExtraNum('v2550_45A', (draft.vatNonResidentServices || 0));
+  const v45B = getExtraNum('v2550_45B', draft.vatNonResidentInputTax || round2(v45A * 0.12));
+  const v46A = getExtraNum('v2550_46A', (draft.vatImportations || 0));
+  const v46B = getExtraNum('v2550_46B', draft.vatImportationsInputTax || round2(v46A * 0.12));
+  const v47A = getExtraNum('v2550_47A', (draft.vatOtherPurchases || 0));
+  const v47B = getExtraNum('v2550_47B', draft.vatOtherPurchasesInputTax || round2(v47A * 0.12));
+  const v48A = getExtraNum('v2550_48A', (draft.vatPurchasesNoInputTax || 0));
+  const v49A = getExtraNum('v2550_49A', draft.vatExemptImportations || 0);
   const v50A = round2(v44A + v45A + v46A + v47A + v48A + v49A);
   const v50B = round2(v44B + v45B + v46B + v47B);
   const v51B = round2(v43B + v50B);
 
-  const v52B = round2(s1ColI || getExtraNum('v2550_52B', draft.vat23ADeferredCapGoodsSucceeding));
-  const v53B = round2(s2Total || getExtraNum('v2550_53B', draft.vat23BExemptInputTax));
-  const v54B = getExtraNum('v2550_54B', draft.vat23CVatRefundTcc);
+  const v52B = round2(s1ColI || getExtraNum('v2550_52B', (draft.vatDeferredCapitalNextPeriod || 0)));
+  const v53B = round2(s2Total || getExtraNum('v2550_53B', (draft.vatInputAttrToExempt || 0)));
+  const v54B = getExtraNum('v2550_54B', (draft.vatRefundTccClaimed || 0));
   const v55B = getExtraNum('v2550_55B', 0); // Input VAT on Unpaid Payables (EOPT)
-  const v56B = getExtraNum('v2550_56B', draft.vat23DOthers);
+  const v56B = getExtraNum('v2550_56B', (draft.vatOtherDeductionsInput || 0));
   const v57B = round2(v52B + v53B + v54B + v55B + v56B);
   const v58B = getExtraNum('v2550_58B', 0); // Input VAT on Settled Unpaid Payables Previously Deducted (EOPT)
   const v59B = round2(v57B - v58B);
@@ -130,14 +130,14 @@ export function renderOfficial2550QPages(ctx: FormRendererContext): React.ReactN
         <div style={{ padding: '4px 6px', borderRight: CELL_BORDER }}>
           <div><strong>1</strong> For the</div>
           <div style={{ display: 'flex', gap: '8px', marginTop: '2px' }}>
-            <label><input type="radio" checked={draft.yearBasis === 'calendar'} disabled={fieldsLocked} onChange={() => updateDraft('yearBasis', 'calendar')} /> Calendar</label>
-            <label><input type="radio" checked={draft.yearBasis === 'fiscal'} disabled={fieldsLocked} onChange={() => updateDraft('yearBasis', 'fiscal')} /> Fiscal</label>
+            <label><input type="radio" checked={draft.accountingPeriod === 'calendar'} disabled={fieldsLocked} onChange={() => updateDraft('accountingPeriod', 'calendar')} /> Calendar</label>
+            <label><input type="radio" checked={draft.accountingPeriod === 'fiscal'} disabled={fieldsLocked} onChange={() => updateDraft('accountingPeriod', 'fiscal')} /> Fiscal</label>
           </div>
         </div>
         <div style={{ padding: '4px 6px', borderRight: CELL_BORDER }}>
           <div><strong>2</strong> Year Ended (MM/YYYY)</div>
           <div style={{ display: 'flex', gap: '3px', marginTop: '2px' }}>
-            <FormTextInput value={draft.yearEndedMonth} onChange={v => updateDraft('yearEndedMonth', v)} disabled={fieldsLocked} width={34} align="center" maxLength={2} />
+            <FormTextInput value={String(draft.yearEndMonth || 12).padStart(2, '0')} onChange={v => updateDraft('yearEndMonth', Math.max(1, Math.min(12, Number(v) || 12)))} disabled={fieldsLocked} width={34} align="center" maxLength={2} />
             <span>/</span>
             <FormTextInput value={String(year)} disabled width={52} align="center" />
           </div>
@@ -237,13 +237,13 @@ export function renderOfficial2550QPages(ctx: FormRendererContext): React.ReactN
         <div style={{ padding: '4px 8px', borderRight: CELL_BORDER, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <span><strong>14</strong> Are you availing of tax relief under Special Law or International Tax Treaty?</span>
           <span style={{ display: 'inline-flex', gap: '12px' }}>
-            <label><input type="radio" checked={draft.availingTaxRelief} disabled={fieldsLocked} onChange={() => updateDraft('availingTaxRelief', true)} /> Yes</label>
-            <label><input type="radio" checked={!draft.availingTaxRelief} disabled={fieldsLocked} onChange={() => updateDraft('availingTaxRelief', false)} /> No</label>
+            <label><input type="radio" checked={draft.taxRelief} disabled={fieldsLocked} onChange={() => updateDraft('taxRelief', true)} /> Yes</label>
+            <label><input type="radio" checked={!draft.taxRelief} disabled={fieldsLocked} onChange={() => updateDraft('taxRelief', false)} /> No</label>
           </span>
         </div>
         <div style={{ padding: '4px 8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
           <strong>14A</strong> If yes, specify:
-          <FormTextInput value={draft.taxReliefSpecify} onChange={v => updateDraft('taxReliefSpecify', v)} disabled={!draft.availingTaxRelief || fieldsLocked} />
+          <FormTextInput value={draft.taxReliefSpecify} onChange={v => updateDraft('taxReliefSpecify', v)} disabled={!draft.taxRelief || fieldsLocked} />
         </div>
       </div>
 
