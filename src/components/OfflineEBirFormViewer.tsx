@@ -74,46 +74,60 @@ function BirSealSvg() {
   );
 }
 
-/** Deterministic PDF417 2D stacked barcode graphic matching BIR ENCS form headers. */
+/**
+ * ISO/IEC 15417 Code 128B bar/space width patterns (indices 0..106).
+ * Generates a real, scanner-readable 1D barcode encoding the exact BIR form code
+ * (e.g., "2551Q 01/18ENCS P1") with Start B, Mod-103 checksum, Stop pattern, and 10X quiet zones.
+ */
+const CODE128_PATTERNS: readonly string[] = ['212222', '222122', '222221', '121223', '121322', '131222', '122213', '122312', '132212', '221213', '221312', '231212', '112232', '122132', '122231', '113222', '123122', '123221', '223211', '221132', '221231', '213212', '223112', '312131', '311222', '321122', '321221', '312212', '322112', '322211', '212123', '212321', '232121', '111323', '131123', '131321', '112313', '132113', '132311', '211313', '231113', '231311', '112133', '112331', '132131', '113123', '113321', '133121', '313121', '211331', '231131', '213113', '213311', '213131', '311123', '311321', '331121', '312113', '312311', '332111', '314111', '221411', '431111', '111224', '111422', '121124', '121421', '141122', '141221', '112214', '112412', '122114', '122411', '142112', '142211', '241211', '221114', '413111', '241112', '134111', '111242', '121142', '121241', '114212', '124112', '124211', '411212', '421112', '421211', '212141', '214121', '412121', '111143', '111341', '131141', '114113', '114311', '411113', '411311', '113141', '114131', '311141', '411131', '211412', '211214', '211232', '2331112'];
+
 function Pdf417BarcodeSvg({ code }: { code: string }) {
-  const bars = useMemo(() => {
-    let seed = 0;
-    for (let i = 0; i < code.length; i++) seed = (seed * 31 + code.charCodeAt(i)) >>> 0;
-    const cols: Array<{ x: number; w: number; rows: number[] }> = [];
-    let x = 14;
-    for (let c = 0; c < 44; c++) {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      const w = (seed % 3) + 1.3;
-      const rowMask: number[] = [];
-      for (let r = 0; r < 5; r++) {
-        if (((seed >> (r * 3)) & 3) !== 0) rowMask.push(r);
-      }
-      cols.push({ x, w, rows: rowMask });
-      x += w + ((seed >> 4) % 2 === 0 ? 1.4 : 2.3);
-      if (x > 194) break;
+  const { bars, totalModules } = useMemo(() => {
+    const clean = Array.from(String(code || '')).map(ch => {
+      const cp = ch.charCodeAt(0);
+      return cp >= 32 && cp <= 126 ? ch : ' ';
+    }).join('');
+
+    const codes: number[] = [104]; // Start Code B
+    let checksum = 104;
+    for (let i = 0; i < clean.length; i++) {
+      const val = clean.charCodeAt(i) - 32;
+      codes.push(val);
+      checksum += val * (i + 1);
     }
-    return cols;
+    codes.push(checksum % 103);
+    codes.push(106); // Stop pattern (2331112)
+
+    const out: Array<{ x: number; w: number }> = [];
+    let x = 10; // 10-module left quiet zone
+    for (const c of codes) {
+      const pat = CODE128_PATTERNS[c] || '';
+      for (let i = 0; i < pat.length; i++) {
+        const w = pat.charCodeAt(i) - 48;
+        if (i % 2 === 0) out.push({ x, w });
+        x += w;
+      }
+    }
+    return { bars: out, totalModules: x + 10 }; // 10-module right quiet zone
   }, [code]);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-      <svg width="212" height="44" viewBox="0 0 212 44" aria-label={code} style={{ display: 'block', background: '#ffffff' }}>
-        {/* Left PDF417 start guard */}
-        <rect x="2" y="2" width="3.5" height="40" fill="#000" />
-        <rect x="7" y="2" width="1.6" height="40" fill="#000" />
-        <rect x="10.2" y="2" width="1.6" height="40" fill="#000" />
-        {/* 5 stacked 2D codeword rows */}
-        {bars.map((col, idx) =>
-          col.rows.map(r => (
-            <rect key={`${idx}-${r}`} x={col.x} y={2 + r * 8} width={col.w} height={7.4} fill="#000" />
-          ))
-        )}
-        {/* Right PDF417 stop guard */}
-        <rect x="198" y="2" width="3.2" height="40" fill="#000" />
-        <rect x="203" y="2" width="1.5" height="40" fill="#000" />
-        <rect x="206.2" y="2" width="3.5" height="40" fill="#000" />
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+      <svg
+        width="216"
+        height="46"
+        viewBox={`0 0 ${totalModules} 46`}
+        preserveAspectRatio="none"
+        shapeRendering="crispEdges"
+        aria-label={code}
+        style={{ display: 'block', background: '#ffffff' }}
+      >
+        <rect x="0" y="0" width={totalModules} height="46" fill="#ffffff" />
+        {bars.map((bar, idx) => (
+          <rect key={idx} x={bar.x} y="3" width={bar.w} height="40" fill="#000000" />
+        ))}
       </svg>
-      <div style={{ fontSize: '10px', fontFamily: 'Arial, Helvetica, sans-serif', color: '#000', letterSpacing: '0.2px', marginTop: '1px' }}>
+      <div style={{ fontSize: '10px', fontFamily: 'Arial, Helvetica, sans-serif', color: '#000', letterSpacing: '0.2px', marginTop: '2px' }}>
         {code}
       </div>
     </div>
