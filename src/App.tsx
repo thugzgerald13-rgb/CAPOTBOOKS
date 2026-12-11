@@ -79,6 +79,7 @@ const EisCenter = lazy(() => import('./components/EisCenter').then(m => ({ defau
 const UniversalPayroll = lazy(() => import('./components/UniversalPayroll').then(m => ({ default: m.UniversalPayroll })));
 const PharmacyPos = lazy(() => import('./components/pos/PharmacyPos').then(m => ({ default: m.default })));
 const BirInventoryCompliance = lazy(() => import('./components/BirInventoryCompliance').then(m => ({ default: m.BirInventoryCompliance })));
+const FinancialForecasting = lazy(() => import('./components/FinancialForecasting').then(m => ({ default: m.FinancialForecasting })));
 
 /**
  * Route-level permission + module guard (Goal A). Wraps the whole <Routes> block so a
@@ -386,6 +387,8 @@ function AppLayout() {
             <Route path="/balancesheet" element={<Swappable slot="page.balancesheet" Universal={BalanceSheet} />} />
             <Route path="/cashflow" element={<Swappable slot="page.cashflow" Universal={CashFlow} />} />
             <Route path="/assetlapsing" element={<Swappable slot="page.assetlapsing" Universal={AssetLapsing} />} />
+            {/* Financial Statements Forecasting (up to 3-Year) — developer-only (ADMIN_ONLY_ROUTES) */}
+            <Route path="/financial-forecasting" element={<FinancialForecasting />} />
             <Route path="/sales-journal" element={<Swappable slot="page.sales-journal" Universal={SalesJournal} />} />
             <Route path="/files" element={<Swappable slot="page.files" Universal={FileManager} />} />
             <Route path="/files/income" element={<Swappable slot="page.files" Universal={FileManager} />} />

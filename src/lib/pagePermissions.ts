@@ -104,6 +104,8 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   // BIR Inventory Compliance (RMC 8-2023 / RMC 57-2015): developer account only first
   // for both Business and Accounting Firm / Bookkeeper editions.
   '/bir-inventory-compliance',
+  // Financial Statements Forecasting (up to 3-Year 3-Statement Model): developer account only first
+  '/financial-forecasting',
 ]);
 
 /**

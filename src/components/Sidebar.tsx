@@ -35,7 +35,7 @@ interface SidebarProps {
 }
 
 /** Pages hidden from everyone except the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_PAGES = new Set<string>(['reports', 'bir-inventory-compliance']);
+const ADMIN_ONLY_PAGES = new Set<string>(['reports', 'bir-inventory-compliance', 'financial-forecasting']);
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   useFeatureVisibility();
@@ -206,6 +206,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     { id: 'balancesheet', label: 'Balance Sheet', icon: Landmark },
     { id: 'pl', label: 'Profit & Loss', icon: TrendingUp },
     { id: 'assetlapsing', label: 'Asset Lapsing', icon: Wrench },
+    { id: 'financial-forecasting', label: 'FS Forecasting (3-Yr)', icon: LineChart },
   ];
 
   const bookItems = [
@@ -262,6 +263,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     { label: 'Balance Sheet', pageId: 'balancesheet', icon: Landmark, keywords: 'balance sheet bs financial position' },
     { label: 'Profit & Loss', pageId: 'pl', icon: TrendingUp, keywords: 'profit loss pnl income statement' },
     { label: 'Asset Lapsing', pageId: 'assetlapsing', icon: Wrench, keywords: 'asset lapsing fixed depreciation' },
+    { label: 'FS Forecasting (3-Yr)', pageId: 'financial-forecasting', icon: LineChart, keywords: 'forecast forecasting projection 3 year financial statements budget scenario cash flow' },
     { label: 'Upload Files', pageId: 'files', icon: FolderUp, keywords: 'upload files receipts documents' },
     { label: 'Inventory', pageId: 'inventory', icon: Boxes, keywords: 'inventory stock items' },
     { label: 'Pharmacy POS', pageId: 'pos', icon: ScanBarcode, keywords: 'pos cashier pharmacy sale scan barcode senior pwd discount cart checkout receipt' },
@@ -298,6 +300,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
       case 'balancesheet':
       case 'pl':
       case 'assetlapsing':
+      case 'financial-forecasting':
       case 'cashflow':
       case 'bir-forms':
       case 'relief':
@@ -950,7 +953,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               title={isCollapsed ? "Reports" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
-                (isReportsOpen || ['reports','trialbalance','balancesheet','pl','assetlapsing'].includes(displayPage)) ? "bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                (isReportsOpen || ['reports','trialbalance','balancesheet','pl','assetlapsing','financial-forecasting'].includes(displayPage)) ? "bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >
