@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS, getMonthName, getLocalTodayIso } from '../lib/utils';
-import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon, Lock } from 'lucide-react';
+import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon, Lock, FileSpreadsheet } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
@@ -12,6 +12,7 @@ import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
+import { SalesExcelImportModal } from './SalesExcelImportModal';
 
 type SaleAttachment = {
   name: string;
@@ -227,6 +228,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   const [whtAmount, setWhtAmount] = useState(0);
   const [attachment, setAttachment] = useState<SaleAttachment | null>(null);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const [excelImportOpen, setExcelImportOpen] = useState(false);
   // Embedded edit mode: pre-fill the form from the income row being edited.
   useEffect(() => {
     if (embedded && editSale) {
@@ -472,7 +474,28 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
 
   return (
     <div className="w-full flex flex-col">
-      {!embedded && <PageHeader title="Income" icon={<Receipt className="w-5 h-5 text-emerald-500" />} />}
+      {!embedded && (
+        <PageHeader
+          title="Income"
+          icon={<Receipt className="w-5 h-5 text-emerald-500" />}
+          actions={
+            isAdmin ? (
+              <button
+                type="button"
+                onClick={() => setExcelImportOpen(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white shadow-sm transition-colors cursor-pointer"
+                title="Developer-only bulk Excel upload (posts per Invoice No. per sheet)"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-400 dark:text-white" />
+                <span>Upload Excel Book</span>
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase tracking-wider bg-amber-400 text-slate-950">
+                  Dev
+                </span>
+              </button>
+            ) : undefined
+          }
+        />
+      )}
       <div className={embedded ? '' : "p-4 md:p-6 flex-1"}>
 
       {canSalesAction('add') && <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6 bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-700">
@@ -691,6 +714,14 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       )}
 
       </div>
+
+      {!embedded && isAdmin && (
+        <SalesExcelImportModal
+          open={excelImportOpen}
+          onClose={() => setExcelImportOpen(false)}
+          onImported={() => setSalesRefresh(v => v + 1)}
+        />
+      )}
     </div>
   );
 }

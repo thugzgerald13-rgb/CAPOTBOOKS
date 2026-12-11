@@ -76,6 +76,16 @@ interface AccountingContextType {
   savePurchase: (id: string, purchase: any) => Promise<void>;
   deletePurchase: (id: string, reason?: string) => Promise<void>;
   saveSale: (id: string, sale: any) => Promise<void>;
+  saveSalesBatch: (
+    sales: any[],
+    options?: {
+      chunkSize?: number;
+      postToGl?: boolean;
+      sheetLabel?: string;
+      shouldStop?: () => boolean;
+      onProgress?: (done: number, total: number) => void;
+    }
+  ) => Promise<{ inserted: number; glPosted: number; glSkipped: number }>;
   deleteSale: (id: string, reason?: string) => Promise<void>;
   saveCoaColumns: (columns: any[]) => Promise<void>;
   saveCoaAccounts: (accounts: any[], format?: 'numeric' | 'alphanumeric') => Promise<void>;
@@ -1920,6 +1930,144 @@ export function AccountingProvider({
     updateClientState(currentClientId, { sales: next });
   };
 
+  const saveSalesBatch = async (
+    sales: any[],
+    options?: {
+      chunkSize?: number;
+      postToGl?: boolean;
+      sheetLabel?: string;
+      shouldStop?: () => boolean;
+      onProgress?: (done: number, total: number) => void;
+    }
+  ): Promise<{ inserted: number; glPosted: number; glSkipped: number }> => {
+    if (!user || !currentClientId || !Array.isArray(sales) || sales.length === 0) {
+      return { inserted: 0, glPosted: 0, glSkipped: 0 };
+    }
+    assertWorkspaceTransactionWriteAllowed(currentClientId, true);
+
+    const chunkSize = Math.max(25, Math.min(500, options?.chunkSize ?? 200));
+    const postToGl = options?.postToGl !== false;
+    const saleCoaAccounts = postToGl ? getCoaAccounts(clients[currentClientId]) : [];
+    const createdAtIso = new Date().toISOString();
+
+    let inserted = 0;
+    let glPosted = 0;
+    let glSkipped = 0;
+    let glRpcUnavailable = false;
+    const insertedHydrated: any[] = [];
+
+    for (let i = 0; i < sales.length; i += chunkSize) {
+      if (options?.shouldStop?.()) break;
+      const chunk = sales.slice(i, i + chunkSize);
+
+      const dbRows = chunk.map((sale: any) => ({
+        id: String(sale.id),
+        client_id: currentClientId,
+        dat_month_year: sale.datMonthYear || null,
+        date: sale.date || null,
+        ref: sale.ref || null,
+        payment_type: sale.paymentType || null,
+        buyer_tin: sale.buyerTin || null,
+        buyer_name: sale.buyerName || null,
+        buyer_address: sale.buyerAddress || null,
+        vat_type: sale.vatType || null,
+        amount: Number(sale.amount || 0),
+        net_of_vat: Number(sale.netOfVat || 0),
+        output_tax: Number(sale.outputTax || 0),
+        income_type: sale.incomeType || null,
+        description: sale.desc || null,
+        exempt_amount: Number(sale.exemptAmount || 0),
+        zero_rated_amount: Number(sale.zeroRatedAmount || 0),
+        withholding_option: sale.withholdingOption || null,
+        atc_code: sale.atcCode || null,
+        wht_rate: sale.whtRate ?? null,
+        wht_amount: Number(sale.whtAmount || 0),
+        attachment_name: null,
+        attachment_type: null,
+        attachment_original_type: null,
+        attachment_size: null,
+        attachment_original_size: null,
+        attachment_compression: null,
+        attachment_storage_path: null,
+      }));
+
+      const { error } = await supabase.from('sales').upsert(dbRows, { onConflict: 'id' });
+      if (error) throw error;
+
+      // Phase 2 BIR Annex B: post balanced GL entries in controlled parallel batches
+      if (postToGl && !glRpcUnavailable) {
+        const glConcurrency = 15;
+        for (let g = 0; g < chunk.length; g += glConcurrency) {
+          if (glRpcUnavailable) break;
+          const sub = chunk.slice(g, g + glConcurrency);
+          const results = await Promise.allSettled(
+            sub.map(async (sale: any) => {
+              const saleGlLines = buildDbGlLinesForSale(sale, saleCoaAccounts);
+              if (saleGlLines.length < 2) return { skipped: true };
+              return postBalancedGlBatchToDb(supabase, {
+                clientId: currentClientId,
+                sourceType: 'sale',
+                sourceId: String(sale.id),
+                postingDate: String(sale.date || getLocalTodayIso()),
+                reference: String(sale.ref || sale.id),
+                memo: String(sale.desc || sale.buyerName || 'Sale'),
+                lines: saleGlLines,
+              });
+            })
+          );
+          for (const res of results) {
+            if (res.status === 'fulfilled') {
+              if (res.value?.skipped) {
+                glSkipped++;
+                if (res.value.batchId === null) glRpcUnavailable = true;
+              } else {
+                glPosted++;
+              }
+            } else {
+              glSkipped++;
+            }
+          }
+        }
+      }
+
+      for (const sale of chunk) {
+        insertedHydrated.push({
+          ...sale,
+          createdAt: sale?.createdAt || createdAtIso,
+        });
+      }
+      inserted += chunk.length;
+      options?.onProgress?.(inserted, sales.length);
+    }
+
+    if (insertedHydrated.length > 0) {
+      invalidateQueries('sales', currentClientId).catch(() => {});
+      const insertedIds = new Set(insertedHydrated.map((x: any) => String(x.id)));
+      const existingSales = (clients[currentClientId]?.sales || []).filter(
+        (x: any) => !insertedIds.has(String(x.id))
+      );
+      updateClientState(currentClientId, { sales: [...existingSales, ...insertedHydrated] });
+
+      const batchTotal = insertedHydrated.reduce((s: number, x: any) => s + Number(x.amount || 0), 0);
+      logAudit({
+        clientId: currentClientId,
+        userEmail: user.email || 'user',
+        action: 'CREATE_SALE',
+        entity: 'sales',
+        entityId: `batch_${Date.now()}`,
+        beforeData: null,
+        afterData: {
+          count: insertedHydrated.length,
+          totalAmount: Math.round(batchTotal * 100) / 100,
+          source: options?.sheetLabel || 'Excel Bulk Import',
+        },
+        details: `Bulk imported ${insertedHydrated.length} sales (${options?.sheetLabel || 'Excel'}) totaling ₱${batchTotal.toFixed(2)}`,
+      });
+    }
+
+    return { inserted, glPosted, glSkipped };
+  };
+
   const isMissingVoidRpc = (err: any) =>
     err?.code === '42883' || String(err?.message || '').includes('Could not find the function');
 
@@ -3465,6 +3613,7 @@ export function AccountingProvider({
         savePurchase,
         deletePurchase,
         saveSale,
+        saveSalesBatch,
         deleteSale,
         saveCoaColumns,
         saveCoaAccounts,
