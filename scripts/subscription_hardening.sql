@@ -103,6 +103,44 @@ begin
 end;
 $$;
 
+-- 2b. Centralized Developer/Admin check (matches AuthContext DEVELOPER_EMAIL + profiles.role)
+create or replace function public.is_developer_or_admin(p_uid uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select p_uid is not null and (
+    exists (
+      select 1 from public.profiles p
+      where p.id = p_uid and lower(coalesce(p.role, '')) in ('admin', 'developer', 'dev')
+    )
+    or exists (
+      select 1 from auth.users u
+      where u.id = p_uid and lower(trim(coalesce(u.email, ''))) = 'thugz.gerald13@gmail.com'
+    )
+  );
+$$;
+revoke all on function public.is_developer_or_admin(uuid) from public;
+grant execute on function public.is_developer_or_admin(uuid) to authenticated;
+
+-- Ensure the developer profile is marked admin and excluded from trial tracking
+do $$
+begin
+  perform set_config('capot.allow_billing_update', '1', true);
+  update public.profiles p
+     set role = 'admin',
+         trial_started_at = null,
+         trial_ends_at = null
+    from auth.users u
+   where u.id = p.id
+     and lower(trim(coalesce(u.email, ''))) = 'thugz.gerald13@gmail.com';
+
+  delete from public.used_trial_emails
+   where normalized_email = public.normalize_trial_email('thugz.gerald13@gmail.com');
+end $$;
+
 -- 3. C-03: Lock sensitive billing & role columns on BEFORE INSERT OR UPDATE --
 create or replace function public.lock_profile_billing_columns()
 returns trigger
@@ -119,7 +157,7 @@ begin
     return new;
   end if;
 
-  select (role = 'admin') into v_is_admin from public.profiles where id = v_uid;
+  v_is_admin := public.is_developer_or_admin(v_uid);
   if coalesce(v_is_admin, false) then
     return new;
   end if;
@@ -214,8 +252,9 @@ begin
     return false;
   end if;
 
-  select (role = 'admin'), trial_ends_at, subscription_plan, subscription_status, subscription_expires_at
-    into v_is_admin, v_trial_end, v_plan, v_status, v_plan_exp
+  v_is_admin := public.is_developer_or_admin(p_owner);
+  select trial_ends_at, subscription_plan, subscription_status, subscription_expires_at
+    into v_trial_end, v_plan, v_status, v_plan_exp
   from public.profiles
   where id = p_owner;
 
@@ -267,9 +306,10 @@ declare
   v_has_paid boolean;
   v_has_all_practice_mods boolean;
 begin
-  select (role = 'admin'), lower(coalesce(user_role, '')), trial_ends_at,
+  v_is_admin := public.is_developer_or_admin(p_owner);
+  select lower(coalesce(user_role, '')), trial_ends_at,
          lower(coalesce(active_bundle, '')), subscription_plan, subscription_status, subscription_expires_at
-    into v_is_admin, v_role, v_trial_end, v_bundle, v_plan, v_status, v_plan_exp
+    into v_role, v_trial_end, v_bundle, v_plan, v_status, v_plan_exp
   from public.profiles where id = p_owner;
 
   if coalesce(v_is_admin, false) then
@@ -482,7 +522,7 @@ begin
          v_bundle, v_extra_gb, v_extra_exp
   from public.profiles where id = v_owner;
 
-  v_is_admin := exists (select 1 from public.profiles where id = v_uid and role = 'admin');
+  v_is_admin := public.is_developer_or_admin(v_uid);
 
   -- Start the 14-day trial once, server-side, for non-admin account owners with a chosen role.
   if not v_is_admin and not v_member and v_trial_start is null and v_role <> '' then
@@ -596,7 +636,7 @@ declare
   v_add_sec numeric;
   v_new_gb int;
 begin
-  if not exists (select 1 from public.profiles where id = auth.uid() and role = 'admin') then
+  if not public.is_developer_or_admin(auth.uid()) then
     raise exception 'Admin access required';
   end if;
 
@@ -848,7 +888,7 @@ begin
     return new;
   end if;
 
-  if exists (select 1 from public.profiles where id = v_uid and role = 'admin') then
+  if public.is_developer_or_admin(v_uid) then
     return new;
   end if;
 
@@ -974,7 +1014,7 @@ begin
     return new;
   end if;
 
-  select (role = 'admin') into v_is_admin from public.profiles where id = v_owner;
+  v_is_admin := public.is_developer_or_admin(v_owner);
   if coalesce(v_is_admin, false) then
     return new;
   end if;
