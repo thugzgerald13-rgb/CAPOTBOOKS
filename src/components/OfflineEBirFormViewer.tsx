@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { CheckCircle2, AlertTriangle, HelpCircle, ExternalLink, RotateCcw, Lock, FileCode2, Printer, UserCheck } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, RotateCcw } from 'lucide-react';
 import type { Client, BusinessProfile } from '../types';
 import {
   PT_ATC_TABLE_2551Q,
@@ -58,15 +58,6 @@ const INSET_BASE: React.CSSProperties = {
   outline: 'none',
 };
 
-const BEVEL_BTN: React.CSSProperties = {
-  background: 'linear-gradient(180deg, #f7f7f7 0%, #dcdcdc 100%)',
-  borderTop: '1px solid #ffffff',
-  borderLeft: '1px solid #ffffff',
-  borderRight: '2px solid #555555',
-  borderBottom: '2px solid #555555',
-  fontFamily: 'Arial, Helvetica, sans-serif',
-  fontSize: '12px',
-};
 
 /** Official monochrome Bureau of Internal Revenue (BIR) Seal emblem SVG. */
 function BirSealSvg() {
@@ -238,10 +229,7 @@ export function OfflineEBirFormViewer({
   ledger,
   canEdit = true,
   canPrint = true,
-  canExport = true,
-  canPaidExport = true,
   onSaveXml,
-  onDownloadProfileXml,
   onNotify,
   actionsRef,
 }: OfflineEBirFormViewerProps) {
@@ -250,9 +238,6 @@ export function OfflineEBirFormViewer({
   const [isValidated, setIsValidated] = useState<boolean>(false);
   const [validationErrors, setValidationErrors] = useState<string[]>([]);
   const [validationNotice, setValidationNotice] = useState<string>('');
-  const [fileMenuOpen, setFileMenuOpen] = useState<boolean>(false);
-  const [helpOpen, setHelpOpen] = useState<boolean>(false);
-  const [finalCopyModalOpen, setFinalCopyModalOpen] = useState<boolean>(false);
 
   const pageRefs = useRef<Array<HTMLDivElement | null>>([]);
 
@@ -347,7 +332,6 @@ export function OfflineEBirFormViewer({
     setIsValidated(false);
     setValidationErrors([]);
     setValidationNotice('Form values reset to compiled CAPOTBOOKS ledger figures.');
-    setFileMenuOpen(false);
   };
 
   const periodLabel = useMemo(() => {
@@ -394,7 +378,6 @@ export function OfflineEBirFormViewer({
     if (serializedPages.length > 0) {
       printRecreatedBirFormPages(meta, serializedPages, periodLabel);
     }
-    setFileMenuOpen(false);
   };
 
   if (actionsRef) {
@@ -983,143 +966,61 @@ export function OfflineEBirFormViewer({
   );
 
   const renderBottomEBirControls = () => (
-    <div
-      className="ebir-screen-controls no-print"
-      style={{
-        backgroundColor: '#e8e8e8',
-        borderTop: '1px solid #999999',
-        padding: '12px 14px 14px 14px',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        gap: '10px',
-      }}
-    >
-      {/* Pagination Row: [ Prev ]  [ 1 ] / [ 2 ]  [ Next ] */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-        <button
-          type="button"
-          disabled={currentPage <= 1}
-          onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-          style={{
-            ...BEVEL_BTN,
-            width: '86px',
-            height: '27px',
-            color: currentPage <= 1 ? '#888888' : '#000000',
-            cursor: currentPage <= 1 ? 'default' : 'pointer',
-          }}
-        >
-          Prev
-        </button>
-        <input
-          type="text"
-          readOnly
-          value={String(currentPage)}
-          style={{ ...INSET_BASE, width: '34px', height: '24px', textAlign: 'center', backgroundColor: '#ffffff', color: '#000000' }}
-        />
-        <span style={{ fontSize: '12px', fontWeight: 700, color: '#000' }}>/</span>
-        <input
-          type="text"
-          readOnly
-          value={String(meta.pages)}
-          style={{ ...INSET_BASE, width: '34px', height: '24px', textAlign: 'center', backgroundColor: '#ffffff', color: '#000000' }}
-        />
-        <button
-          type="button"
-          disabled={currentPage >= meta.pages}
-          onClick={() => setCurrentPage(p => Math.min(meta.pages, p + 1))}
-          style={{
-            ...BEVEL_BTN,
-            width: '86px',
-            height: '27px',
-            color: currentPage >= meta.pages ? '#888888' : '#000000',
-            cursor: currentPage >= meta.pages ? 'default' : 'pointer',
-          }}
-        >
-          Next
-        </button>
+    <div className="ebir-screen-controls no-print flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-slate-50 border-t border-slate-300 text-xs">
+      <div className="flex items-center gap-2">
+        {meta.pages > 1 ? (
+          <>
+            <button
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
+              className="px-3 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40"
+            >
+              Prev Page
+            </button>
+            <span className="font-bold text-slate-700 px-1">
+              Page {currentPage} of {meta.pages}
+            </span>
+            <button
+              type="button"
+              disabled={currentPage >= meta.pages}
+              onClick={() => setCurrentPage(p => Math.min(meta.pages, p + 1))}
+              className="px-3 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40"
+            >
+              Next Page
+            </button>
+          </>
+        ) : (
+          <span className="font-semibold text-slate-500">Page 1 of 1</span>
+        )}
       </div>
 
-      {/* Offline eBIRForms Action Row: Validate | Edit | Save | Print | Submit / Final Copy */}
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'center', gap: '6px' }}>
+      <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={isValidated}
-          onClick={handleValidate}
-          style={{
-            ...BEVEL_BTN,
-            minWidth: '92px',
-            height: '28px',
-            padding: '0 14px',
-            color: isValidated ? '#888888' : '#000000',
-            cursor: isValidated ? 'default' : 'pointer',
-          }}
+          onClick={handleResetToLedger}
+          disabled={!canEdit}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700 disabled:opacity-40"
         >
-          Validate
+          <RotateCcw className="w-3.5 h-3.5" /> Reset to Ledger
         </button>
-        <button
-          type="button"
-          disabled={!isValidated || !canEdit}
-          onClick={handleEditUnlock}
-          style={{
-            ...BEVEL_BTN,
-            minWidth: '92px',
-            height: '28px',
-            padding: '0 14px',
-            color: !isValidated || !canEdit ? '#888888' : '#000000',
-            cursor: !isValidated || !canEdit ? 'default' : 'pointer',
-          }}
-        >
-          Edit
-        </button>
-        <button
-          type="button"
-          disabled={!canExport}
-          onClick={() => onSaveXml(draft, totals)}
-          style={{
-            ...BEVEL_BTN,
-            minWidth: '92px',
-            height: '28px',
-            padding: '0 14px',
-            color: !canExport ? '#888888' : '#000000',
-            cursor: !canExport ? 'default' : 'pointer',
-          }}
-        >
-          {!canPaidExport && <Lock className="w-3 h-3 inline mr-1 -mt-0.5" />}
-          Save
-        </button>
-        <button
-          type="button"
-          disabled={!isValidated || !canPrint}
-          title={!isValidated ? 'Click Validate first to enable Print (Offline eBIRForms workflow)' : 'Print official BIR form'}
-          onClick={handlePrintOfficialForm}
-          style={{
-            ...BEVEL_BTN,
-            minWidth: '92px',
-            height: '28px',
-            padding: '0 14px',
-            color: !isValidated || !canPrint ? '#888888' : '#000000',
-            cursor: !isValidated || !canPrint ? 'default' : 'pointer',
-          }}
-        >
-          Print
-        </button>
-        <button
-          type="button"
-          disabled={!isValidated || !canExport}
-          title={!isValidated ? 'Click Validate first to enable Submit / Final Copy' : 'Export Final Copy XML & launch eBIRForms'}
-          onClick={() => setFinalCopyModalOpen(true)}
-          style={{
-            ...BEVEL_BTN,
-            minWidth: '176px',
-            height: '28px',
-            padding: '0 16px',
-            color: !isValidated || !canExport ? '#888888' : '#000000',
-            cursor: !isValidated || !canExport ? 'default' : 'pointer',
-          }}
-        >
-          Submit / Final Copy
-        </button>
+        {isValidated && canEdit ? (
+          <button
+            type="button"
+            onClick={handleEditUnlock}
+            className="px-3 py-1 rounded-lg border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 font-bold text-indigo-700"
+          >
+            Edit Form
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={handleValidate}
+            className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 font-bold text-white"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5" /> Validate Form
+          </button>
+        )}
       </div>
     </div>
   );
@@ -2599,134 +2500,12 @@ export function OfflineEBirFormViewer({
                 : renderIncomeOr1603Pages();
 
   return (
-    <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 shadow-lg">
-      {/* Authentic Offline eBIRForms Top Menu Bar: File | Help ... Government Property Not For Sale */}
-      <div
-        className="no-print relative flex items-center justify-between px-4 py-1.5 select-none"
-        style={{
-          backgroundColor: '#ffffff',
-          borderBottom: '1px solid #9e9e9e',
-          fontFamily: 'Arial, Helvetica, sans-serif',
-          fontSize: '12px',
-          color: '#000000',
-        }}
-      >
-        <div className="flex items-center gap-5">
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setFileMenuOpen(v => !v);
-                setHelpOpen(false);
-              }}
-              className="px-2 py-0.5 rounded hover:bg-slate-200 font-normal text-black"
-            >
-              File
-            </button>
-            {fileMenuOpen && (
-              <div
-                className="absolute left-0 top-full mt-1 w-64 bg-white border border-slate-400 shadow-lg z-30 py-1 text-xs text-black"
-                onMouseLeave={() => setFileMenuOpen(false)}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleValidate();
-                    setFileMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-blue-600 hover:text-white flex items-center gap-2"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Validate Return
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSaveXml(draft, totals);
-                    setFileMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-blue-600 hover:text-white flex items-center gap-2"
-                >
-                  <FileCode2 className="w-3.5 h-3.5" /> Save Return XML (.xml)
-                </button>
-                {onDownloadProfileXml && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onDownloadProfileXml();
-                      setFileMenuOpen(false);
-                    }}
-                    className="w-full px-3 py-1.5 text-left hover:bg-blue-600 hover:text-white flex items-center gap-2"
-                  >
-                    <UserCheck className="w-3.5 h-3.5" /> Download Taxpayer Profile XML
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={handlePrintOfficialForm}
-                  className="w-full px-3 py-1.5 text-left hover:bg-blue-600 hover:text-white flex items-center gap-2"
-                >
-                  <Printer className="w-3.5 h-3.5" /> Print Official BIR Form (All Pages)
-                </button>
-                <hr className="my-1 border-slate-300" />
-                <button
-                  type="button"
-                  onClick={handleResetToLedger}
-                  className="w-full px-3 py-1.5 text-left hover:bg-blue-600 hover:text-white flex items-center gap-2"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" /> Reset Overrides to Ledger Totals
-                </button>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              setHelpOpen(v => !v);
-              setFileMenuOpen(false);
-            }}
-            className="px-2 py-0.5 rounded hover:bg-slate-200 font-normal text-black"
-          >
-            Help
-          </button>
-
-          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-slate-600 font-semibold">
-            <span>{meta.windowTitle}</span>
-            <span>·</span>
-            <span className={isValidated ? 'text-emerald-700 font-bold' : 'text-amber-700'}>
-              {isValidated ? 'Validated' : 'Draft / Editable'}
-            </span>
-          </span>
-        </div>
-
-        <div style={{ fontSize: '11.5px', color: '#111111' }}>Government Property Not For Sale</div>
-      </div>
-
-      {/* Inline Help Drawer */}
-      {helpOpen && (
-        <div className="no-print bg-slate-50 border-b border-slate-300 px-4 py-3 text-xs text-slate-800 flex items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="font-bold flex items-center gap-1.5">
-              <HelpCircle className="w-4 h-4 text-blue-700" /> Offline eBIRForms Interactive Recreation ({meta.windowTitle})
-            </div>
-            <div>
-              <strong>1. Review &amp; Edit:</strong> White inset boxes and radio buttons are editable (auto-populated from your CAPOTBOOKS ledger). Gray inset boxes are profile-locked or formula-computed, matching the BIR Offline eBIRForms Package.
-            </div>
-            <div>
-              <strong>2. Validate → Save / Print:</strong> Click <strong>Validate</strong> at the bottom of the form to verify TIN, RDO, ATC schedules, and cross-footing. Once validated, <strong>Edit</strong>, <strong>Print</strong>, and <strong>Submit / Final Copy</strong> unlock—or use <strong>File → Print Official BIR Form</strong> anytime.
-            </div>
-          </div>
-          <button type="button" onClick={() => setHelpOpen(false)} className="px-2.5 py-1 rounded bg-slate-200 hover:bg-slate-300 font-bold text-slate-800">
-            Close
-          </button>
-        </div>
-      )}
-
+    <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm">
       {/* Validation Status Banners */}
       {validationErrors.length > 0 && (
         <div className="no-print bg-rose-50 border-b border-rose-300 px-4 py-2.5 text-xs text-rose-900">
           <div className="font-bold flex items-center gap-1.5 mb-1">
-            <AlertTriangle className="w-4 h-4 text-rose-600" /> eBIRForms Validation Failed — Please check the following:
+            <AlertTriangle className="w-4 h-4 text-rose-600" /> Form Validation Failed — Please check the following:
           </div>
           <ul className="list-disc list-inside space-y-0.5">
             {validationErrors.map((err, i) => (
@@ -2748,24 +2527,15 @@ export function OfflineEBirFormViewer({
         </div>
       )}
 
-      {/* Authentic Offline eBIRForms Philippine Flag Vertical Gradient Backdrop */}
-      <div
-        style={{
-          background:
-            'linear-gradient(180deg, #004ea8 0%, #2b71bd 21%, #e8f0fa 46%, #ffffff 50%, #fbe8e8 54%, #dd5050 79%, #c50b0b 100%)',
-          padding: '0 12px 18px 12px',
-          overflowX: 'auto',
-        }}
-      >
+      {/* Clean BIR Form Sheet Container (no desktop window chrome or flag backdrop) */}
+      <div className="bg-slate-100/80 dark:bg-slate-900/60 p-3 sm:p-4 overflow-x-auto">
         <div
           style={{
             width: '850px',
             margin: '0 auto',
             backgroundColor: '#ffffff',
-            borderLeft: '1px solid #777777',
-            borderRight: '1px solid #777777',
-            borderBottom: '1px solid #777777',
-            boxShadow: '0 4px 16px rgba(0, 0, 0, 0.28)',
+            border: '1px solid #9ca3af',
+            boxShadow: '0 2px 10px rgba(0, 0, 0, 0.08)',
             fontFamily: 'Arial, Helvetica, sans-serif',
             color: '#000000',
           }}
@@ -2784,51 +2554,6 @@ export function OfflineEBirFormViewer({
           ))}
         </div>
       </div>
-
-      {/* Submit / Final Copy Modal (Styled dialog — never native alert/confirm) */}
-      {finalCopyModalOpen && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-5 text-slate-800 dark:text-slate-100">
-            <div className="flex items-center gap-2 font-black text-sm uppercase tracking-wide text-indigo-700 dark:text-indigo-300 mb-2">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600" /> Final Copy Validated ({meta.windowTitle})
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed mb-4">
-              Your return has passed form validation. Download the eBIRForms Return XML into your Offline eBIRForms <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">savefile</code> folder, open the official BIR Offline eBIRForms Package, and click <strong>Submit / Final Copy</strong> to transmit to the BIR eSubmission server.
-            </p>
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onSaveXml(draft, totals);
-                }}
-                className="w-full px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
-              >
-                1. Download Validated Return XML
-              </button>
-              <button
-                type="button"
-                onClick={handlePrintOfficialForm}
-                className="w-full px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold"
-              >
-                2. Print / Save Official BIR Form Copy
-              </button>
-              <a
-                href="capotbooks-ebirforms://open"
-                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
-              >
-                3. Launch Offline eBIRForms Desktop App <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-              <button
-                type="button"
-                onClick={() => setFinalCopyModalOpen(false)}
-                className="w-full mt-1 px-4 py-1.5 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-300"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
