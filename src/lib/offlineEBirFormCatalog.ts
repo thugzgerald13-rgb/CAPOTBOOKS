@@ -59,6 +59,17 @@ export const GMP_1600VT_ATCS: Array<{ code: string; description: string; rate: n
   { code: 'WB040', description: 'Franchise Tax on Gas and Water Utilities', rate: 2 },
 ];
 
+export const FWT_1601FQ_ATCS: Array<{ code: string; description: string; rate: number }> = [
+  { code: 'WI158', description: 'Cash/Property Dividends paid by Domestic Corp to Citizens/Resident Aliens (10%)', rate: 10 },
+  { code: 'WI240', description: 'Royalties (general) paid to Citizens/Resident Aliens (20%)', rate: 20 },
+  { code: 'WI250', description: 'Royalties on books, literary works & musical compositions (10%)', rate: 10 },
+  { code: 'WI260', description: 'Prizes exceeding P10,000 & Other Winnings (20%)', rate: 20 },
+  { code: 'WC180', description: 'Interest on foreign loans payable to NRFCs (20%)', rate: 20 },
+  { code: 'WC212', description: 'Cash/Property Dividends paid to NRFCs (Regular 25%)', rate: 25 },
+  { code: 'WC213', description: 'Cash/Property Dividends paid to NRFCs with tax sparing (15%)', rate: 15 },
+  { code: 'WC330', description: 'Interest/Yield on Deposit Substitutes & Trust Funds (20%)', rate: 20 },
+];
+
 export const PAYMENT_0605_ATCS: Array<{ code: string; description: string; taxType: string }> = [
   { code: 'MC200', description: 'Payment of Taxes / Voluntary Assessment / Other Miscellaneous Taxes', taxType: 'MC' },
   { code: 'MC180', description: 'Loose Documentary Stamp Tax / Registration Certificates', taxType: 'MC' },
@@ -140,8 +151,8 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
   '2550Q': {
     id: '2550Q',
     displayFormNo: '2550Q',
-    edition: 'January 2023 (ENCS)',
-    barcodeCode: '2550Q 01/23ENCS',
+    edition: 'April 2024 (ENCS)',
+    barcodeCode: '2550Q 04/24ENCS',
     windowTitle: 'BIR Form No. 2550Qv2024',
     title: 'Quarterly Value-Added Tax (VAT) Return',
     pages: 2,
@@ -175,9 +186,9 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
   '1601-EQ': {
     id: '1601-EQ',
     displayFormNo: '1601-EQ',
-    edition: 'January 2018',
-    barcodeCode: '1601-EQ 01/18',
-    windowTitle: 'BIR Form No. 1601EQv2018',
+    edition: 'January 2019 (ENCS)',
+    barcodeCode: '1601-EQ 01/19ENCS',
+    windowTitle: 'BIR Form No. 1601EQv2019',
     title: 'Quarterly Remittance Return',
     subtitle: 'of Creditable Income Taxes Withheld (Expanded)',
     pages: 2,
@@ -187,8 +198,8 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
   '0605': {
     id: '0605',
     displayFormNo: '0605',
-    edition: 'September 2003 (ENCS)',
-    barcodeCode: '0605 09/03ENCS',
+    edition: 'July 1999 (ENCS)',
+    barcodeCode: '0605 07/99ENCS',
     windowTitle: 'BIR Form No. 0605',
     title: 'Payment Form',
     pages: 1,
@@ -234,11 +245,11 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
   '1701MS': {
     id: '1701MS',
     displayFormNo: '1701-MS',
-    edition: 'January 2024 (ENCS)',
-    barcodeCode: '1701MS 01/24ENCS',
-    windowTitle: 'BIR Form No. 1701MSv2024',
+    edition: 'August 2024',
+    barcodeCode: '1701-MS 08/24',
+    windowTitle: 'BIR Form No. 1701-MSv2024',
     title: 'Annual Income Tax Return',
-    subtitle: 'For Micro-Taxpayers (Individual Business/Profession under EOPT Act R.A. No. 11976)',
+    subtitle: 'For Individuals Classified as MICRO or SMALL Taxpayers',
     pages: 2,
     periodKind: 'annual',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
@@ -270,8 +281,8 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
   '1702EX': {
     id: '1702EX',
     displayFormNo: '1702-EX',
-    edition: 'January 2018 (ENCS)',
-    barcodeCode: '1702EX 01/18ENCS',
+    edition: 'January 2018 (ENCS) v2',
+    barcodeCode: '1702-EX 01/18ENCS v2',
     windowTitle: 'BIR Form No. 1702EXv2018C',
     title: 'Annual Income Tax Return',
     subtitle: 'Corporation, Partnership and Other Non-Individual Taxpayer EXEMPT Under the Tax Code, as Amended, [Sec. 30 and those exempted in Sec. 27(C)] and Other Special Laws, with NO Other Taxable Income',
@@ -326,6 +337,42 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     pages: 2,
     periodKind: 'monthly',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Withholding Agent.',
+  },
+  '1601-FQ': {
+    id: '1601-FQ',
+    displayFormNo: '1601-FQ',
+    edition: 'September 2020 (ENCS)',
+    barcodeCode: '1601-FQ 09/20ENCS',
+    windowTitle: 'BIR Form No. 1601FQv2020',
+    title: 'Quarterly Remittance Return',
+    subtitle: 'of Final Income Taxes Withheld',
+    pages: 2,
+    periodKind: 'quarterly',
+    instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark all applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
+  },
+  '1604-F': {
+    id: '1604-F',
+    displayFormNo: '1604-F',
+    edition: 'January 2018',
+    barcodeCode: '1604-F 01/18',
+    windowTitle: 'BIR Form No. 1604Fv2018',
+    title: 'Annual Information Return',
+    subtitle: 'of Income Payments Subjected to Final Withholding Taxes',
+    pages: 2,
+    periodKind: 'annual',
+    instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark all applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
+  },
+  '1700': {
+    id: '1700',
+    displayFormNo: '1700',
+    edition: 'January 2018 (ENCS)',
+    barcodeCode: '1700 01/18ENCS',
+    windowTitle: 'BIR Form No. 1700v2018',
+    title: 'Annual Income Tax Return',
+    subtitle: 'Individuals Earning Purely Compensation Income (Including Non-Business/Non-Profession Income)',
+    pages: 2,
+    periodKind: 'annual',
+    instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Three (3) copies must be filed: two (2) copies for BIR and one copy for the taxpayer.',
   },
   '1603': {
     id: '1603',
@@ -413,6 +460,7 @@ export interface RecreatedFormDraftState {
   shortPeriodReturn: boolean;
   anyTaxesWithheld: boolean;
   sheetsAttached: number;
+  taxpayerTier: 'micro' | 'small' | 'medium' | 'large';
   taxRelief: boolean;
   taxReliefSpecify: string;
   individualRateOption: 'graduated' | '8_percent';
@@ -595,7 +643,7 @@ export function buildInitialRecreatedFormState(
         rate: pctRate > 0 ? pctRate : 3,
       };
     }
-  } else if (formId === '1601-EQ' || formId === '1604-E') {
+  } else if (formId === '1601-EQ' || formId === '1604-E' || formId === '1601-FQ' || formId === '1604-F') {
     ledger.ewtByAtc.slice(0, 6).forEach((item, idx) => {
       const ratePct = item.rate > 0 && item.rate < 1 ? round2(item.rate * 100) : round2(item.rate);
       atcRows[idx] = {
@@ -664,6 +712,7 @@ export function buildInitialRecreatedFormState(
             ? ledger.ewtByAtc.some(r => r.taxWithheld > 0)
             : true,
     sheetsAttached: 0,
+    taxpayerTier: (['micro', 'small', 'medium', 'large'].includes(String(profile?.taxpayerTier || '').toLowerCase()) ? String(profile?.taxpayerTier).toLowerCase() : 'micro') as 'micro' | 'small' | 'medium' | 'large',
     taxRelief: wf.incomeTaxRegime === 'corp_special_5' || wf.subClassification === 'cooperative',
     taxReliefSpecify:
       wf.incomeTaxRegime === 'corp_special_5'
@@ -961,7 +1010,7 @@ export function computeRecreatedFormTotals(
   } else if (formId === '0619-E') {
     taxDueFromSchedule = round2(state.ewt0619Amount);
     totalTaxCredits = round2(state.taxPaidInPrevReturn);
-  } else if (formId === '1601-EQ' || formId === '1604-E') {
+  } else if (formId === '1601-EQ' || formId === '1604-E' || formId === '1601-FQ' || formId === '1604-F') {
     taxDueFromSchedule = scheduleSum;
     totalTaxCredits = round2(
       state.ewt1601EqMonth1Remitted +
@@ -1054,7 +1103,7 @@ export function validateRecreatedBirForm(
   if (state.otherTaxCredits > 0 && !String(state.otherTaxCreditsSpecify || '').trim() && formId !== '0619-E' && formId !== '0605') {
     errors.push('Part II — Specify description is required when Other Tax Credit/Payment is greater than 0.00.');
   }
-  if (['2551Q', '1601-EQ', '1600-VT'].includes(formId)) {
+  if (['2551Q', '1601-EQ', '1601-FQ', '1600-VT'].includes(formId)) {
     state.atcRows.forEach((row, idx) => {
       if (row.taxableBase > 0 && !row.atcCode) {
         errors.push(`Schedule 1 Row ${idx + 1} — Select an Alphanumeric Tax Code (ATC) for the entered Taxable Amount.`);

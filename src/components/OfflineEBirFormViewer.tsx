@@ -4,6 +4,7 @@ import type { Client, BusinessProfile } from '../types';
 import {
   PT_ATC_TABLE_2551Q,
   GMP_1600VT_ATCS,
+  FWT_1601FQ_ATCS,
   PAYMENT_0605_ATCS,
   SPECIAL_LAW_TREATY_OPTIONS,
   MONTH_OPTIONS,
@@ -36,7 +37,7 @@ export interface OfflineEBirFormViewerProps {
   canExport?: boolean;
   canPaidExport?: boolean;
   onSaveXml: (draft: RecreatedFormDraftState, totals: ComputedRecreatedTotals) => void;
-  onDownloadProfileXml: () => void;
+  onDownloadProfileXml?: () => void;
   onNotify?: (message: string) => void;
   actionsRef?: React.MutableRefObject<{ printForm: () => void; saveXml: () => void } | null>;
 }
@@ -1808,15 +1809,36 @@ export function OfflineEBirFormViewer({
         {renderOfficialPageHeader(1)}
         {renderQuarterlyPeriodStrip({ includeReturnPeriodDates: true })}
         {renderBackgroundInfoBlock({
-          tinNo: '8',
-          rdoNo: '9',
-          nameNo: '10',
-          addrNo: '11',
-          zipNo: '11A',
-          contactNo: '12',
-          emailNo: '13',
+          tinNo: '7',
+          rdoNo: '8',
+          nameNo: '9',
+          addrNo: '10',
+          zipNo: '10A',
+          contactNo: '11',
+          emailNo: '12',
           reliefNo: '14',
           reliefSpecifyNo: '14A',
+          extraRow: (
+            <div style={{ background: SILVER_ROW_BG, borderBottom: CELL_BORDER, padding: '4px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', fontSize: '10.5px' }}>
+              <div>
+                <strong style={{ fontSize: '12px', marginRight: '6px' }}>13</strong>
+                <strong>Taxpayer Classification (EOPT Act — RA 11976):</strong>
+              </div>
+              <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                {(['micro', 'small', 'medium', 'large'] as const).map(tier => (
+                  <label key={tier} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', textTransform: 'capitalize' }}>
+                    <input
+                      type="radio"
+                      checked={draft.taxpayerTier === tier}
+                      disabled={fieldsLocked}
+                      onChange={() => updateDraft('taxpayerTier', tier)}
+                    />
+                    {tier}
+                  </label>
+                ))}
+              </div>
+            </div>
+          ),
         })}
         {renderPartBanner('Part II - Total Tax Payable')}
         {renderPartRow({
@@ -2105,11 +2127,12 @@ export function OfflineEBirFormViewer({
   ];
 
   // =========================================================================
-  // 5) BIR FORM 1601-EQ / 1604-E / 1600-VT — QUARTERLY EWT & GMP RECREATION
+  // 5) BIR FORM 1601-EQ / 1604-E / 1601-FQ / 1604-F / 1600-VT — EWT, FWT & GMP
   // =========================================================================
   const render1601EQOr1600VTPages = () => {
     const is1600 = formId === '1600-VT';
-    const atcCatalog = is1600 ? GMP_1600VT_ATCS : EW_ATC_CODES;
+    const isFwt = formId === '1601-FQ' || formId === '1604-F';
+    const atcCatalog = is1600 ? GMP_1600VT_ATCS : isFwt ? FWT_1601FQ_ATCS : EW_ATC_CODES;
 
     return [
       <div key={`${formId}-p1`}>
@@ -2340,7 +2363,9 @@ export function OfflineEBirFormViewer({
   // =========================================================================
   const renderIncomeOr1603Pages = () => {
     const is1603 = formId === '1603';
-    const isIndividualItr = formId.startsWith('1701');
+    const is1700 = formId === '1700';
+    const is1701MS = formId === '1701MS';
+    const isIndividualItr = formId.startsWith('1701') || is1700;
     const isQuarterly = meta.periodKind === 'quarterly';
 
     return [
@@ -2358,12 +2383,35 @@ export function OfflineEBirFormViewer({
           emailNo: '11',
           reliefNo: '12',
           reliefSpecifyNo: '12A',
-          extraRow: !is1603 ? (
+          extraRow: is1700 ? (
             <div style={{ background: SILVER_ROW_BG, borderBottom: CELL_BORDER, padding: '5px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', fontSize: '10.5px' }}>
               <div>
                 <strong style={{ fontSize: '12px', marginRight: '6px' }}>13</strong>
-                <strong>{isIndividualItr ? 'Tax Rate / Method of Deduction Availed:' : 'Method of Deduction:'}</strong>
+                <strong>Income Tax Regime:</strong>
+                <span style={{ marginLeft: '8px', color: '#333' }}>Purely Compensation Income — Graduated Income Tax Rates (Sec. 24(A), TRAIN / EOPT)</span>
+              </div>
+            </div>
+          ) : !is1603 ? (
+            <div style={{ background: SILVER_ROW_BG, borderBottom: CELL_BORDER, padding: '5px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', fontSize: '10.5px' }}>
+              <div>
+                <strong style={{ fontSize: '12px', marginRight: '6px' }}>13</strong>
+                <strong>{is1701MS ? 'EOPT Tier (Micro / Small) & Tax Rate:' : isIndividualItr ? 'Tax Rate / Method of Deduction Availed:' : 'Method of Deduction:'}</strong>
                 <span style={{ marginLeft: '8px', color: '#333' }}>({totals.itrEffectiveRateLabel})</span>
+                {is1701MS && (
+                  <span style={{ marginLeft: '12px', display: 'inline-flex', gap: '10px' }}>
+                    {(['micro', 'small'] as const).map(tier => (
+                      <label key={tier} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', textTransform: 'capitalize' }}>
+                        <input
+                          type="radio"
+                          checked={draft.taxpayerTier === tier}
+                          disabled={fieldsLocked}
+                          onChange={() => updateDraft('taxpayerTier', tier)}
+                        />
+                        {tier}
+                      </label>
+                    ))}
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: '18px', flexWrap: 'wrap' }}>
                 {isIndividualItr && ['1701Q', '1701A', '1701MS'].includes(formId) && (
@@ -2544,7 +2592,7 @@ export function OfflineEBirFormViewer({
           ? render1601CPages()
           : formId === '0619-E'
             ? render0619EPages()
-            : formId === '1601-EQ' || formId === '1604-E' || formId === '1600-VT'
+            : formId === '1601-EQ' || formId === '1604-E' || formId === '1601-FQ' || formId === '1604-F' || formId === '1600-VT'
               ? render1601EQOr1600VTPages()
               : formId === '0605'
                 ? render0605Pages()
@@ -2600,16 +2648,18 @@ export function OfflineEBirFormViewer({
                 >
                   <FileCode2 className="w-3.5 h-3.5" /> Save Return XML (.xml)
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onDownloadProfileXml();
-                    setFileMenuOpen(false);
-                  }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-blue-600 hover:text-white flex items-center gap-2"
-                >
-                  <UserCheck className="w-3.5 h-3.5" /> Download Taxpayer Profile XML
-                </button>
+                {onDownloadProfileXml && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onDownloadProfileXml();
+                      setFileMenuOpen(false);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-blue-600 hover:text-white flex items-center gap-2"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" /> Download Taxpayer Profile XML
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handlePrintOfficialForm}
