@@ -263,9 +263,9 @@ export const EBIR_FORMS: EBirFormOption[] = [
   { id: '1604-C', title: 'BIR Form 1604-C — Annual Information Return of Income Taxes Withheld on Compensation', period: 'annual', category: 'withholding', eligibility: { requiresEmployees: true }, hiddenReason: 'Requires employees' },
 
   // ---- Expanded Withholding (latest 0619-E / 1601-EQ / 1604-E v2018) ----
-  { id: '0619-E', title: 'BIR Form 0619-E — Monthly Remittance of Creditable/Expanded Withholding Tax', period: 'monthly', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Required for Top Withholding Agents / corporations' },
-  { id: '1601-EQ', title: 'BIR Form 1601-EQ — Quarterly Remittance of Creditable/Expanded Withholding Tax', period: 'quarterly', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Required for Top Withholding Agents / corporations' },
-  { id: '1604-E', title: 'BIR Form 1604-E — Annual Information Return of Creditable Income Taxes Withheld (Expanded)', period: 'annual', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Required for Top Withholding Agents / corporations' },
+  { id: '0619-E', title: 'BIR Form 0619-E — Monthly Remittance of Creditable/Expanded Withholding Tax', period: 'monthly', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Included when Top Withholding Agent is selected or added under Additional BIR / eBIR Forms' },
+  { id: '1601-EQ', title: 'BIR Form 1601-EQ — Quarterly Remittance of Creditable/Expanded Withholding Tax', period: 'quarterly', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Included when Top Withholding Agent is selected or added under Additional BIR / eBIR Forms' },
+  { id: '1604-E', title: 'BIR Form 1604-E — Annual Information Return of Creditable Income Taxes Withheld (Expanded)', period: 'annual', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Included when Top Withholding Agent is selected or added under Additional BIR / eBIR Forms' },
 
   // ---- Government Money Payments (GMP) Withholding ----
   { id: '1600-VT', title: 'BIR Form 1600-VT — Monthly Remittance of Value-Added Tax and Other Percentage Taxes Withheld (Government Money Payments)', period: 'monthly', category: 'withholding', eligibility: { requiresGovernmentCounterparty: true }, hiddenReason: 'Government counterparty money payments only' },
@@ -438,8 +438,10 @@ export function getApplicableEBirForms(
   const microTier = profile?.taxpayerTier === 'micro';
   const isGovernment = String(profile?.category || '').trim().toLowerCase() === 'government';
   const excise = isExciseIndustry(profile);
-  // Withholding forms: routinely required for Top WTAs, corporations, or any business with employees.
-  const requiresWithholding = topWTA || corporation || hasEmployees;
+  // Expanded Withholding Tax forms (0619-E / 1601-EQ / 1604-E):
+  // Included automatically only when Top Withholding Agent is selected on the Client/Business profile;
+  // otherwise included only if explicitly added via "Additional BIR / eBIR Forms (optional)".
+  const requiresWithholding = Boolean(topWTA);
   const subClass = String(profile?.taxpayerSubClassification || '').toLowerCase();
   // Infer a corporate regime from the selected classification/subtype when the
   // more specific income-tax regime has not been set in Client/Business Info.
@@ -467,7 +469,7 @@ export function getApplicableEBirForms(
     else if (e.taxpayerType === 'individual' && !individual) reason = form.hiddenReason || 'Individual taxpayers only';
     else if (e.taxpayerType === 'corporation' && !corporation) reason = form.hiddenReason || 'Corporations/partnerships only';
     else if (e.requiresEmployees && !hasEmployees) reason = form.hiddenReason || 'Requires employees';
-    else if (e.requiresWithholding && !requiresWithholding) reason = form.hiddenReason || 'Required for Top Withholding Agents / corporations';
+    else if (e.requiresWithholding && !requiresWithholding) reason = form.hiddenReason || 'Included when Top Withholding Agent is selected or added under Additional BIR / eBIR Forms';
     else if (e.requiresMicroTier && !microTier) reason = form.hiddenReason || 'EOPT Micro-tier only';
     else if (e.requiresGovernmentCounterparty && !isGovernment) reason = form.hiddenReason || 'Government counterparty money payments only';
     else if (e.requiresExciseIndustry && !excise) reason = form.hiddenReason || 'Excisable-industry only';

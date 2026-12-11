@@ -262,7 +262,11 @@ export function BIRForms() {
       hasEmployees: client.hasEmployees ?? business.hasEmployees,
       isTopWithholdingAgent: client.isTopWithholdingAgent ?? business.isTopWithholdingAgent,
       industry: client.industry || business.industry,
-      additionalBirForms: client.additionalBirForms || business.additionalBirForms || [],
+      additionalBirForms: useBusinessFallback && Array.isArray(business.additionalBirForms)
+        ? (Array.isArray(client.additionalBirForms) && client.additionalBirForms.length > 0
+            ? client.additionalBirForms
+            : business.additionalBirForms)
+        : (client.additionalBirForms || []),
     };
     return getApplicableEBirForms(profile, { includeAdhoc: false });
   }, [businessProfile, currentClient, currentClientId, ownerClientId]);
@@ -336,7 +340,7 @@ export function BIRForms() {
     )
     .filter(type => canOpenBirForm(type));
   useEffect(() => {
-    if (!canOpenBirForm(activeFormType) && allowedBirFormTypes.length > 0) {
+    if ((!canOpenBirForm(activeFormType) || !allowedBirFormTypes.includes(activeFormType)) && allowedBirFormTypes.length > 0) {
       setActiveFormType(allowedBirFormTypes[0] as typeof activeFormType);
     }
   }, [activeFormType, canBirDropdown, canBirAction, allowedBirFormTypes.join('|')]);

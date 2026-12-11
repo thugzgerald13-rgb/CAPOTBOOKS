@@ -1622,6 +1622,7 @@ export function AccountingProvider({
             ...existing,
             hasEmployees: biz.hasEmployees ?? existing.hasEmployees ?? true,
             isTopWithholdingAgent: biz.isTopWithholdingAgent !== undefined ? biz.isTopWithholdingAgent : existing.isTopWithholdingAgent,
+            additionalBirForms: Array.isArray(biz.additionalBirForms) ? biz.additionalBirForms : (existing.additionalBirForms || []),
           },
         };
       });
