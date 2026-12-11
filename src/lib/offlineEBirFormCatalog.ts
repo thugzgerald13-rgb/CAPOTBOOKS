@@ -171,6 +171,17 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     periodKind: 'monthly',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark all applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Tax Filer.',
   },
+  '0619-F': {
+    id: '0619-F',
+    displayFormNo: '0619-F',
+    edition: 'January 2018',
+    title: 'Monthly Remittance Form',
+    subtitle: 'of Final Income Taxes Withheld',
+    windowTitle: 'BIR Form 0619-F January 2018',
+    barcodeBase: '0619-F 01/18',
+    pages: 1,
+    periodKind: 'monthly',
+  },
   '0619-E': {
     id: '0619-E',
     displayFormNo: '0619-E',
@@ -226,7 +237,7 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     windowTitle: 'BIR Form No. 1701v2018',
     title: 'Annual Income Tax Return',
     subtitle: 'For Individuals (including MIXED Income Earner), Estates and Trusts',
-    pages: 2,
+    pages: 4,
     periodKind: 'annual',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
   },
@@ -262,7 +273,7 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     windowTitle: 'BIR Form No. 1702Qv2018C',
     title: 'Quarterly Income Tax Return',
     subtitle: 'For Corporations, Partnerships and Other Non-Individual Taxpayers',
-    pages: 2,
+    pages: 3,
     periodKind: 'quarterly',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
   },
@@ -274,7 +285,7 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     windowTitle: 'BIR Form No. 1702RTv2018C',
     title: 'Annual Income Tax Return',
     subtitle: 'Corporation, Partnership and Other Non-Individual Taxpayer Subject Only to REGULAR Income Tax Rate',
-    pages: 2,
+    pages: 4,
     periodKind: 'annual',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
   },
@@ -286,7 +297,7 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     windowTitle: 'BIR Form No. 1702EXv2018C',
     title: 'Annual Income Tax Return',
     subtitle: 'Corporation, Partnership and Other Non-Individual Taxpayer EXEMPT Under the Tax Code, as Amended, [Sec. 30 and those exempted in Sec. 27(C)] and Other Special Laws, with NO Other Taxable Income',
-    pages: 2,
+    pages: 3,
     periodKind: 'annual',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
   },
@@ -298,7 +309,7 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     windowTitle: 'BIR Form No. 1702MXv2018C',
     title: 'Annual Income Tax Return',
     subtitle: 'For Corporation, Partnership and Other Non-Individual with MIXED Income Subject to Multiple Income Tax Rates or with Income Subject to SPECIAL/PREFERENTIAL RATE',
-    pages: 2,
+    pages: 4,
     periodKind: 'annual',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Two copies MUST be filed with the BIR and one held by the Taxpayer.',
   },
@@ -310,7 +321,7 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     windowTitle: 'BIR Form No. 1604Cv2018',
     title: 'Annual Information Return',
     subtitle: 'of Income Taxes Withheld on Compensation',
-    pages: 2,
+    pages: 1,
     periodKind: 'annual',
     instruction: 'Enter all required information in CAPITAL LETTERS using BLACK ink. Mark applicable boxes with an "X". Attach Alphalist of Employees.',
   },
@@ -461,6 +472,7 @@ export interface RecreatedFormDraftState {
   anyTaxesWithheld: boolean;
   sheetsAttached: number;
   taxpayerTier: 'micro' | 'small' | 'medium' | 'large';
+  extra: Record<string, string | number>;
   taxRelief: boolean;
   taxReliefSpecify: string;
   individualRateOption: 'graduated' | '8_percent';
@@ -679,7 +691,7 @@ export function buildInitialRecreatedFormState(
         ? 27
         : formId === '1601-C'
           ? 37
-          : formId === '0619-E'
+          : (formId === '0619-E' || formId === '0619-F')
             ? 19
             : formId === '1601-EQ'
               ? 31
@@ -706,13 +718,14 @@ export function buildInitialRecreatedFormState(
     anyTaxesWithheld:
       formId === '1601-C'
         ? ledger.compensationWithholding > 0
-        : formId === '0619-E'
+        : (formId === '0619-E' || formId === '0619-F')
           ? ledger.ewtPeriodTotal > 0
           : formId === '1601-EQ'
             ? ledger.ewtByAtc.some(r => r.taxWithheld > 0)
             : true,
     sheetsAttached: 0,
     taxpayerTier: (['micro', 'small', 'medium', 'large'].includes(String(profile?.taxpayerTier || '').toLowerCase()) ? String(profile?.taxpayerTier).toLowerCase() : 'micro') as 'micro' | 'small' | 'medium' | 'large',
+    extra: {},
     taxRelief: wf.incomeTaxRegime === 'corp_special_5' || wf.subClassification === 'cooperative',
     taxReliefSpecify:
       wf.incomeTaxRegime === 'corp_special_5'
@@ -1007,7 +1020,7 @@ export function computeRecreatedFormTotals(
   } else if (formId === '1601-C' || formId === '1604-C') {
     taxDueFromSchedule = comp27TaxesForRemittance;
     totalTaxCredits = round2(state.taxPaidInPrevReturn + state.otherTaxCredits);
-  } else if (formId === '0619-E') {
+  } else if ((formId === '0619-E' || formId === '0619-F')) {
     taxDueFromSchedule = round2(state.ewt0619Amount);
     totalTaxCredits = round2(state.taxPaidInPrevReturn);
   } else if (formId === '1601-EQ' || formId === '1604-E' || formId === '1601-FQ' || formId === '1604-F') {

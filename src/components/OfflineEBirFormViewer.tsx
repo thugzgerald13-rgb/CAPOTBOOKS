@@ -21,6 +21,28 @@ import {
   type RecreatedFormDraftState,
   type ComputedRecreatedTotals,
 } from '../lib/offlineEBirFormCatalog';
+import type { FormRendererContext } from './bir-forms/birFormPrimitives';
+import { render2550QApril2024Pages } from './bir-forms/Vat2550QApril2024';
+import {
+  render0619FPages,
+  render1601FQPages,
+  render1604CPages,
+  render1604EPages,
+  render1604FPages,
+} from './bir-forms/WithholdingRemittanceForms';
+import {
+  render1700Pages,
+  render1701QPages,
+  render1701APages,
+  render1701MSPages,
+  render1701Pages,
+} from './bir-forms/IndividualItrForms';
+import {
+  render1702QPages,
+  render1702RTPages,
+  render1702EXPages,
+  render1702MXPages,
+} from './bir-forms/CorporateItrForms';
 
 export interface OfflineEBirFormViewerProps {
   formId: string;
@@ -298,6 +320,27 @@ export function OfflineEBirFormViewer({
   const updateDraft = <K extends keyof RecreatedFormDraftState>(key: K, value: RecreatedFormDraftState[K]) => {
     if (fieldsLocked) return;
     setDraft(prev => ({ ...prev, [key]: value }));
+  };
+
+  const getExtraNum = (key: string, fallback = 0): number => {
+    const raw = draft.extra?.[key];
+    if (raw === undefined || raw === null || raw === '') return fallback;
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : fallback;
+  };
+
+  const getExtraStr = (key: string, fallback = ''): string => {
+    const raw = draft.extra?.[key];
+    if (raw === undefined || raw === null) return fallback;
+    return String(raw);
+  };
+
+  const setExtra = (key: string, value: string | number) => {
+    if (fieldsLocked) return;
+    setDraft(prev => ({
+      ...prev,
+      extra: { ...(prev.extra || {}), [key]: value },
+    }));
   };
 
   const updateAtcRow = (index: number, patch: Partial<{ atcCode: string; taxableBase: number; rate: number }>) => {
@@ -2493,20 +2536,76 @@ export function OfflineEBirFormViewer({
     ];
   };
 
-  const pages =
-    formId === '2551Q'
-      ? render2551QPages()
-      : formId === '2550Q'
-        ? render2550QPages()
-        : formId === '1601-C' || formId === '1604-C'
-          ? render1601CPages()
-          : formId === '0619-E'
-            ? render0619EPages()
-            : formId === '1601-EQ' || formId === '1604-E' || formId === '1601-FQ' || formId === '1604-F' || formId === '1600-VT'
-              ? render1601EQOr1600VTPages()
-              : formId === '0605'
-                ? render0605Pages()
-                : renderIncomeOr1603Pages();
+  const rendererCtx: FormRendererContext = {
+    formId,
+    meta,
+    year,
+    month,
+    quarter,
+    draft,
+    totals,
+    fieldsLocked,
+    updateDraft,
+    getExtraNum,
+    getExtraStr,
+    setExtra,
+    setCurrentPage,
+    renderBottomControls: () => renderBottomEBirControls(),
+    renderJuratAndPayment: (_partTitle: string, _startItemNo: number, includePayment = true) =>
+      includePayment ? (
+        renderJuratSignatoryAndPaymentFooter({
+          showOverpaymentRow: formId.startsWith('170') && !formId.endsWith('Q'),
+          includeCarryOverOption: true,
+        })
+      ) : (
+        <div style={{ backgroundColor: '#ffffff', borderBottom: CELL_BORDER }}>
+          <div style={{ padding: '5px 8px', fontSize: '9.6px', lineHeight: 1.28, textAlign: 'justify', borderBottom: CELL_BORDER }}>
+            &nbsp;&nbsp;&nbsp;&nbsp;I/We declare under the penalties of perjury that this return, and all its attachments, have been made in good faith, verified by me/us, and to the best of my/our knowledge and belief, is true and correct pursuant to the provisions of the National Internal Revenue Code, as amended, and the regulations issued under authority thereof. Further, I give my consent to the processing of my information as contemplated under the *Data Privacy Act of 2012 (R.A. No. 10173) for legitimate and lawful purposes.
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
+            <div style={{ borderRight: CELL_BORDER }}>
+              <div style={{ height: '34px', padding: '3px 6px', fontSize: '10px' }}>For Individual:</div>
+              <div style={{ borderTop: CELL_BORDER, textAlign: 'center', padding: '3px 6px', fontSize: '9.5px' }}>
+                Signature over Printed Name of Taxpayer/Authorized Representative/Tax Agent
+              </div>
+            </div>
+            <div>
+              <div style={{ height: '34px', padding: '3px 6px', fontSize: '10px' }}>For Non-Individual:</div>
+              <div style={{ borderTop: CELL_BORDER, textAlign: 'center', padding: '3px 6px', fontSize: '9.5px' }}>
+                Signature over Printed Name of President/Vice President/Authorized Officer or Tax Agent
+              </div>
+            </div>
+          </div>
+        </div>
+      ),
+  };
+
+  const pages = (() => {
+    switch (formId) {
+      case '2551Q': return render2551QPages();
+      case '2550Q': return render2550QApril2024Pages(rendererCtx);
+      case '1601-C': return render1601CPages();
+      case '0619-E': return render0619EPages();
+      case '0619-F': return render0619FPages(rendererCtx);
+      case '1601-EQ':
+      case '1600-VT': return render1601EQOr1600VTPages();
+      case '1601-FQ': return render1601FQPages(rendererCtx);
+      case '1604-C': return render1604CPages(rendererCtx);
+      case '1604-E': return render1604EPages(rendererCtx);
+      case '1604-F': return render1604FPages(rendererCtx);
+      case '0605': return render0605Pages();
+      case '1700': return render1700Pages(rendererCtx);
+      case '1701Q': return render1701QPages(rendererCtx);
+      case '1701A': return render1701APages(rendererCtx);
+      case '1701MS': return render1701MSPages(rendererCtx);
+      case '1701': return render1701Pages(rendererCtx);
+      case '1702Q': return render1702QPages(rendererCtx);
+      case '1702RT': return render1702RTPages(rendererCtx);
+      case '1702EX': return render1702EXPages(rendererCtx);
+      case '1702MX': return render1702MXPages(rendererCtx);
+      default: return renderIncomeOr1603Pages();
+    }
+  })();
 
   return (
     <div className="rounded-xl overflow-hidden border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-sm">

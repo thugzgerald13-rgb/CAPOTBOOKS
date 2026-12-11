@@ -248,6 +248,7 @@ export const EBIR_FORMS: EBirFormOption[] = [
   { id: '2551Q', title: 'BIR Form 2551Q — Quarterly Percentage Tax Return', period: 'quarterly', category: 'percentage', eligibility: { requiresNonVat: true, exemptIf8Percent: true }, hiddenReason: 'Non-VAT taxpayers subject to percentage tax only' },
 
   // ---- Individual Income Tax (latest v2018 / EOPT MS; 8% flat individuals still file quarterly 1701Q Q1–Q3) ----
+  { id: '1700', title: 'BIR Form 1700 — Annual Income Tax Return (Individual Purely Compensation Income)', period: 'annual', category: 'income', eligibility: { taxpayerType: 'individual', adhoc: true }, hiddenReason: 'Purely compensation income earners' },
   { id: '1701Q', title: 'BIR Form 1701Q — Quarterly Income Tax Return (Individual)', period: 'quarterly', category: 'income', eligibility: { taxpayerType: 'individual' }, hiddenReason: 'Individual taxpayers only' },
   { id: '1701', title: 'BIR Form 1701 — Annual Income Tax Return (Individual / Mixed Income, Itemized)', period: 'annual', category: 'income', eligibility: { taxpayerType: 'individual' }, hiddenReason: 'Individual taxpayers only' },
   { id: '1701A', title: 'BIR Form 1701A — Annual Income Tax Return (Individual Purely Business/Profession, OSD or 8%)', period: 'annual', category: 'income', eligibility: { taxpayerType: 'individual' }, hiddenReason: 'Individual taxpayers only' },
@@ -267,6 +268,11 @@ export const EBIR_FORMS: EBirFormOption[] = [
   { id: '0619-E', title: 'BIR Form 0619-E — Monthly Remittance of Creditable/Expanded Withholding Tax', period: 'monthly', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Included when Top Withholding Agent is selected or added under Additional BIR / eBIR Forms' },
   { id: '1601-EQ', title: 'BIR Form 1601-EQ — Quarterly Remittance of Creditable/Expanded Withholding Tax', period: 'quarterly', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Included when Top Withholding Agent is selected or added under Additional BIR / eBIR Forms' },
   { id: '1604-E', title: 'BIR Form 1604-E — Annual Information Return of Creditable Income Taxes Withheld (Expanded)', period: 'annual', category: 'withholding', eligibility: { requiresWithholding: true }, hiddenReason: 'Included when Top Withholding Agent is selected or added under Additional BIR / eBIR Forms' },
+
+  // ---- Final Withholding (shown when added under Additional BIR / eBIR Forms) ----
+  { id: '0619-F', title: 'BIR Form 0619-F — Monthly Remittance Form of Final Income Taxes Withheld', period: 'monthly', category: 'withholding', eligibility: { adhoc: true }, hiddenReason: 'Included when added under Additional BIR / eBIR Forms' },
+  { id: '1601-FQ', title: 'BIR Form 1601-FQ — Quarterly Remittance Return of Final Income Taxes Withheld', period: 'quarterly', category: 'withholding', eligibility: { adhoc: true }, hiddenReason: 'Included when added under Additional BIR / eBIR Forms' },
+  { id: '1604-F', title: 'BIR Form 1604-F — Annual Information Return of Income Payments Subjected to Final Withholding Taxes', period: 'annual', category: 'withholding', eligibility: { adhoc: true }, hiddenReason: 'Included when added under Additional BIR / eBIR Forms' },
 
   // ---- Government Money Payments (GMP) Withholding ----
   { id: '1600-VT', title: 'BIR Form 1600-VT — Monthly Remittance of Value-Added Tax and Other Percentage Taxes Withheld (Government Money Payments)', period: 'monthly', category: 'withholding', eligibility: { requiresGovernmentCounterparty: true }, hiddenReason: 'Government counterparty money payments only' },
@@ -726,7 +732,7 @@ export function taxRateCellsForForm(formId: string) {
 
 /** Official form versions (from generated sample: 2550Qv2024). */
 export const EBIR_FORM_VERSIONS: Record<string, string> = {
-  '2550Q': 'v2024', '2550M': 'v2024', '2551Q': 'v2018', '0619-E': 'v2018', '1601-FQ': 'v2020', '1604-F': 'v2018', '1700': 'v2018',
+  '2550Q': 'v2024', '2550M': 'v2024', '2551Q': 'v2018', '0619-E': 'v2018', '0619-F': 'v2018', '1601-FQ': 'v2020', '1604-F': 'v2018', '1700': 'v2018',
   '1601-EQ': 'v2018', '1601-C': 'v2018', '1701Q': 'v2018', '1701': 'v2018', '1701A': 'v2018',
   '1702Q': 'v2018C', '1702RT': 'v2018C', '1702-RT': 'v2018C', '1702EX': 'v2018C', '1702-EX': 'v2018C', '1702MX': 'v2018C', '1702-MX': 'v2018C', '0605': '',
 };
