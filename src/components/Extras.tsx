@@ -4,7 +4,7 @@ import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { useAuth } from '../context/AuthContext';
-import { Users, TrendingUp, Key, Lightbulb, BookOpen, BookText, LineChart, Scale, Plus, Building2, Save, X, RotateCcw, Library, FileText, Receipt, ShoppingCart, Banknote, Wallet, CreditCard, Trash2, Pencil, Upload, Loader2, CheckCircle2, AlertTriangle, FileImage, Clock3, Search, ArrowRight, ChevronDown, ChevronUp } from 'lucide-react';
+import { Users, TrendingUp, Key, Lightbulb, BookOpen, BookText, LineChart, Scale, Plus, Building2, Save, X, RotateCcw, Library, FileText, Receipt, ShoppingCart, Banknote, Wallet, CreditCard, Trash2, Pencil, Upload, Download, Lock, Loader2, CheckCircle2, AlertTriangle, FileImage, Clock3, Search, ArrowRight, ChevronDown, ChevronUp } from 'lucide-react';
 import { Client, BusinessProfile, ClientIndustry, VatRegistrationType, TaxpayerSubClassification, TaxpayerSizeTier, IncomeTaxRegime, DeductionMethod } from '../types';
 import { RDO_CODES , generateCSV } from '../lib/utils';
 import { resolveBusinessWorkflow, computeBusinessTax, computeIncomeTaxByRegime } from '../lib/taxEngine';
@@ -21,7 +21,8 @@ import { parseBirCorDocument, BirCorExtractionResult } from '../lib/birCorParser
 import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { TaxpayerComplianceBlueprintCard } from './TaxpayerComplianceBlueprintCard';
 import { saveShowAllPages } from '../lib/workspaceVisibility';
-import { getOptionalAdditionalBirFormOptions, OPTIONAL_ADDITIONAL_BIR_FORMS } from '../lib/eBirForms';
+import { getOptionalAdditionalBirFormOptions, OPTIONAL_ADDITIONAL_BIR_FORMS, downloadEBirProfileXml, getApplicableEBirForms } from '../lib/eBirForms';
+import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
 
 export function Extras() {
   useFeatureVisibility();
@@ -45,6 +46,22 @@ export function Extras() {
     saveFolder,
   } = useAccounting();
   const { userRole, isSubuser, isAdmin } = useAuth();
+  const entitlements = useEntitlements();
+  const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
+  const handleDownloadProfileXml = (profile: Partial<Client & BusinessProfile> | null | undefined) => {
+    if (!canPaidExport) {
+      showToast('BIR Profile XML export requires an active paid plan (not available on Free Trial or Free Core). Upgrade in Plan & Billing.', 'info');
+      navigateToPage('plan-billing');
+      return;
+    }
+    if (!profile?.tin) {
+      showToast('Enter a TIN first before downloading the eBIRForms Profile XML.', 'error');
+      return;
+    }
+    const primaryForm = getApplicableEBirForms(profile as any, { includeAdhoc: false }).routine[0]?.id || '1701Q';
+    downloadEBirProfileXml(profile as any, primaryForm);
+    showToast('eBIRForms Profile XML downloaded.', 'success');
+  };
   // Standalone Accountant/Bookkeeper accounts own their workspace and must be
   // able to maintain the Business Owner client profile created by an accepted
   // professional invitation. Team subusers remain subject to their granted
@@ -1078,7 +1095,16 @@ export function Extras() {
             </div>
 
             {/* Form Footer */}
-            <div className="border-t border-slate-300 dark:border-slate-700 pt-4 flex justify-end gap-3 px-4">
+            <div className="border-t border-slate-300 dark:border-slate-700 pt-4 flex flex-wrap justify-end gap-3 px-4">
+              <button
+                type="button"
+                onClick={() => handleDownloadProfileXml(editingClient)}
+                disabled={!editingClient?.tin}
+                title={editingClient?.tin ? 'Download eBIRForms Taxpayer Profile XML' : 'Requires a TIN in this Client Profile'}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2 rounded shadow-sm flex items-center gap-2 transition disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {!canPaidExport ? <Lock className="w-4 h-4" /> : <Download className="w-4 h-4" />} Download Profile XML
+              </button>
               <button 
                 onClick={handleSaveProfile}
                 disabled={isClientLocked}
@@ -1844,8 +1870,17 @@ export function Extras() {
                 Complete all required fields to start: {missingBusinessRequired.join(', ')}.
               </p>
             )}
-            <div className="border-t border-slate-300 dark:border-slate-700 pt-4 flex justify-end items-center gap-3 px-4">
-              <div className="flex gap-3">
+            <div className="border-t border-slate-300 dark:border-slate-700 pt-4 flex flex-wrap justify-end items-center gap-3 px-4">
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadProfileXml(editingBusiness)}
+                  disabled={!editingBusiness?.tin}
+                  title={editingBusiness?.tin ? 'Download eBIRForms Taxpayer Profile XML' : 'Requires a TIN in your Business / Owner Profile'}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-5 py-2 rounded shadow-sm flex items-center gap-2 transition disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {!canPaidExport ? <Lock className="w-4 h-4" /> : <Download className="w-4 h-4" />} Download Profile XML
+                </button>
                 <button 
                   onClick={handleSaveBusinessProfile}
                   disabled={isBusinessLocked || missingBusinessRequired.length > 0}
