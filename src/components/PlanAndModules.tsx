@@ -56,7 +56,7 @@ export function PlanAndModules() {
   const canBuy = !isSubuser;
 
   const refresh = async () => {
-    if (!user) return;
+    if (!user || isAdmin) return;
     await loadEntitlements(user.id, { force: true });
     try {
       const { data } = await supabase
@@ -122,6 +122,17 @@ export function PlanAndModules() {
   const pendingLabel = pending?.modules?.length
     ? pending.modules.map((m) => (isModuleId(m) ? getModule(m).label : m)).join(', ')
     : pending?.plan;
+
+  if (isAdmin) {
+    return (
+      <div id="plan-modules" className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/20 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+        <span>
+          <strong className="font-bold">Developer Account:</strong> Excluded from Plan &amp; Billing — all modules, workspaces, transactions, and storage are unrestricted.
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div id="plan-modules" className="space-y-4">

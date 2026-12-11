@@ -484,8 +484,8 @@ begin
 
   v_is_admin := exists (select 1 from public.profiles where id = v_uid and role = 'admin');
 
-  -- Start the 14-day trial once, server-side, for account owners with a chosen role.
-  if not v_member and v_trial_start is null and v_role <> '' then
+  -- Start the 14-day trial once, server-side, for non-admin account owners with a chosen role.
+  if not v_is_admin and not v_member and v_trial_start is null and v_role <> '' then
     select public.normalize_trial_email(u.email) into v_norm_email
     from auth.users u where u.id = v_owner;
 
@@ -556,14 +556,14 @@ begin
   end + case when v_extra_exp is not null and v_extra_exp > now() then coalesce(v_extra_gb, 0) else 0 end;
 
   return jsonb_build_object(
-    'trial_started_at', v_trial_start,
-    'trial_ends_at',    v_trial_end,
+    'trial_started_at', case when v_is_admin then null else v_trial_start end,
+    'trial_ends_at',    case when v_is_admin then null else v_trial_end end,
     'modules',          v_mods,
     'is_team_member',   v_member,
     'is_admin',         v_is_admin,
     'max_workspaces',   v_max_ws,
     'storage_limit_gb', case when v_is_admin then null else v_storage_gb end,
-    'active_bundle',    v_bundle,
+    'active_bundle',    case when v_is_admin then null else v_bundle end,
     'server_now',       now()
   );
 end;

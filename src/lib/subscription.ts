@@ -96,15 +96,18 @@ export function getEntitlements(): EntitlementState { return state; }
 const DAY_MS = 86_400_000;
 const nowMs = (s: EntitlementState) => Date.now() + s.clockSkewMs;
 
-export function isTrialActive(s: EntitlementState): boolean {
+export function isTrialActive(s: EntitlementState, isAdmin = false): boolean {
+  if (isAdmin || clientAdminOverride || s.isServerAdmin) return false;
   return Boolean(s.trialEndsAt) && new Date(s.trialEndsAt!).getTime() > nowMs(s);
 }
-export function trialDaysLeft(s: EntitlementState): number {
+export function trialDaysLeft(s: EntitlementState, isAdmin = false): number {
+  if (isAdmin || clientAdminOverride || s.isServerAdmin) return 0;
   if (!s.trialEndsAt) return 0;
   return Math.max(0, Math.ceil((new Date(s.trialEndsAt).getTime() - nowMs(s)) / DAY_MS));
 }
-export function hasTrialEnded(s: EntitlementState): boolean {
-  return Boolean(s.trialEndsAt) && !isTrialActive(s);
+export function hasTrialEnded(s: EntitlementState, isAdmin = false): boolean {
+  if (isAdmin || clientAdminOverride || s.isServerAdmin) return false;
+  return Boolean(s.trialEndsAt) && !isTrialActive(s, isAdmin);
 }
 export function isPaidActive(s: EntitlementState, id: ModuleId): boolean {
   const p = s.paid[id];

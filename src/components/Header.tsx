@@ -317,12 +317,14 @@ export function Header({ onMenuClick }: HeaderProps) {
                   >
                     <UserCircle className="w-4 h-4 text-text-muted" /> Account Settings
                   </button>
-                  <button
-                    onClick={() => { navigate('/plan-billing'); setUserMenuOpen(false); }}
-                    className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-text-primary hover:bg-surface-subtle transition-colors text-left"
-                  >
-                    <CreditCard className="w-4 h-4 text-text-muted" /> Upgrade / Plan &amp; Billing
-                  </button>
+                  {!isAdmin && (
+                    <button
+                      onClick={() => { navigate('/plan-billing'); setUserMenuOpen(false); }}
+                      className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-text-primary hover:bg-surface-subtle transition-colors text-left"
+                    >
+                      <CreditCard className="w-4 h-4 text-text-muted" /> Upgrade / Plan &amp; Billing
+                    </button>
+                  )}
                   <button
                     onClick={() => { signOut(); setUserMenuOpen(false); }}
                     className="w-full flex items-center gap-2.5 px-4 py-2 text-sm text-danger-600 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors text-left"
