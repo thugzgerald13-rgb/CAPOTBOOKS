@@ -567,7 +567,7 @@ export function buildSalePayloadsForSheet(
   options: {
     clientId: string;
     paymentType: string;
-    incomeTypeOverride?: '' | 'Sale of Goods' | 'Service Income';
+    incomeTypeOverride?: string;
     existingRefsLower?: Set<string>;
     skipExistingRefs?: boolean;
   }

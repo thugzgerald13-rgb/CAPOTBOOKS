@@ -16,6 +16,7 @@ import { Modal } from './ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useAccounting } from '../context/AccountingContext';
 import { supabase } from '../lib/supabase';
+import { getRevenueCoaAccounts, matchRevenueCoaAccount } from '../lib/glPosting';
 import {
   parseSalesExcelWorkbook,
   buildSalePayloadsForSheet,
@@ -79,7 +80,8 @@ export function SalesExcelImportModal({
 
   // Posting options
   const [paymentType, setPaymentType] = useState<string>('Cash');
-  const [incomeTypeOverride, setIncomeTypeOverride] = useState<'' | 'Sale of Goods' | 'Service Income'>('');
+  const [incomeTypeOverride, setIncomeTypeOverride] = useState<string>('');
+  const [sheetAccountOverrides, setSheetAccountOverrides] = useState<Record<string, string>>({});
   const [skipExistingRefs, setSkipExistingRefs] = useState<boolean>(true);
   const [postToGl, setPostToGl] = useState<boolean>(true);
 
@@ -87,6 +89,16 @@ export function SalesExcelImportModal({
   const [activeProgressLabel, setActiveProgressLabel] = useState('');
   const [lastPostError, setLastPostError] = useState<string | null>(null);
   const stopRequestedRef = useRef(false);
+
+  const coaRevenueAccounts = useMemo(() => getRevenueCoaAccounts(currentClient), [currentClient]);
+
+  const resolveSheetAccountTitle = (sh: ParsedExcelSheet): string => {
+    const perSheet = sheetAccountOverrides[sh.sheetName];
+    if (perSheet) return perSheet;
+    if (incomeTypeOverride) return incomeTypeOverride;
+    const matched = matchRevenueCoaAccount(sh.detectedIncomeType, coaRevenueAccounts);
+    return matched?.name || sh.detectedIncomeType;
+  };
 
   // Defense-in-depth dev-only gate
   if (!isAdmin) return null;
@@ -117,6 +129,7 @@ export function SalesExcelImportModal({
     setLastPostError(null);
     setWorkbook(null);
     setSheetStates({});
+    setSheetAccountOverrides({});
     setExpandedSheet(null);
 
     try {
@@ -194,7 +207,7 @@ export function SalesExcelImportModal({
         const { payloads, skippedExisting } = buildSalePayloadsForSheet(sh, {
           clientId: currentClientId,
           paymentType,
-          incomeTypeOverride,
+          incomeTypeOverride: resolveSheetAccountTitle(sh),
           existingRefsLower,
           skipExistingRefs,
         });
@@ -439,17 +452,20 @@ export function SalesExcelImportModal({
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-                  Income Type
+                  Account Title (COA)
                 </label>
                 <select
                   value={incomeTypeOverride}
-                  onChange={e => setIncomeTypeOverride(e.target.value as '' | 'Sale of Goods' | 'Service Income')}
+                  onChange={e => setIncomeTypeOverride(e.target.value)}
                   disabled={isPosting}
                   className="form-input !py-1.5 text-xs"
                 >
-                  <option value="">Auto-detect per sheet</option>
-                  <option value="Sale of Goods">Sale of Goods</option>
-                  <option value="Service Income">Service Income</option>
+                  <option value="">Auto-match from COA</option>
+                  {coaRevenueAccounts.map(acct => (
+                    <option key={acct.id} value={acct.name}>
+                      {acct.id} — {acct.name}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div className="flex items-center">
@@ -593,7 +609,24 @@ export function SalesExcelImportModal({
                                 <span className="truncate">{sh.sheetName}</span>
                               </button>
                               <div className="text-[10px] text-slate-400 truncate">
-                                {sh.detectedIncomeType}
+                                {!isEmpty && coaRevenueAccounts.length > 0 ? (
+                                  <select
+                                    value={sheetAccountOverrides[sh.sheetName] || ''}
+                                    onChange={e => setSheetAccountOverrides(prev => ({ ...prev, [sh.sheetName]: e.target.value }))}
+                                    disabled={isPosting}
+                                    title="Chart of Accounts revenue account title for this sheet"
+                                    className="mt-0.5 max-w-[185px] rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-medium text-slate-700 dark:text-slate-200 px-1.5 py-0.5"
+                                  >
+                                    <option value="">{resolveSheetAccountTitle(sh)} (auto)</option>
+                                    {coaRevenueAccounts.map(acct => (
+                                      <option key={acct.id} value={acct.name}>
+                                        {acct.id} — {acct.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span>{resolveSheetAccountTitle(sh)}</span>
+                                )}
                                 {sh.skippedCancelledCount > 0 ? ` · ${sh.skippedCancelledCount} skipped` : ''}
                                 {sh.warnings.length > 0 && (
                                   <span className="text-amber-600 dark:text-amber-400 ml-1" title={sh.warnings.join(' ')}>

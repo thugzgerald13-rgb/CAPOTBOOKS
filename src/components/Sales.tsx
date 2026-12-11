@@ -13,6 +13,7 @@ import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
 import { SalesExcelImportModal } from './SalesExcelImportModal';
+import { getRevenueCoaAccounts } from '../lib/glPosting';
 
 type SaleAttachment = {
   name: string;
@@ -141,11 +142,25 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     .map((val) => allSaleVatOptions.find((o) => o.value === val))
     .filter((option): option is (typeof allSaleVatOptions)[number] => Boolean(option))
     .filter((option) => canSalesDropdown('vat_type', option.permission));
-  const incomeTypeOptions = [
-    { value: 'Service Income', label: 'Service Income', permission: 'services' },
-    { value: 'Sale of Goods', label: 'Sale of Goods', permission: 'goods' },
-  ].filter((option) => canSalesDropdown('income_type', option.permission));
-  const canChooseMultipleIncomeTypes = canSalesDropdown('income_type', 'goods') && canSalesDropdown('income_type', 'services');
+  const coaRevenueAccounts = useMemo(() => getRevenueCoaAccounts(currentClient), [currentClient]);
+  const coaRevenueNames = useMemo(
+    () => new Set(coaRevenueAccounts.map((a) => a.name)),
+    [coaRevenueAccounts],
+  );
+  const incomeTypeOptions = useMemo(() => {
+    if (coaRevenueAccounts.length > 0) {
+      return coaRevenueAccounts.map((acct) => ({
+        value: acct.name,
+        label: `${acct.id} — ${acct.name}`,
+      }));
+    }
+    return [
+      { value: 'Service Income', label: 'Service Income', permission: 'services' },
+      { value: 'Sale of Goods', label: 'Sale of Goods', permission: 'goods' },
+    ]
+      .filter((option) => canSalesDropdown('income_type', option.permission))
+      .map(({ value, label }) => ({ value, label }));
+  }, [coaRevenueAccounts, canSalesDropdown]);
   const PAGE_SIZE = 50;
   const [salesPage, setSalesPage] = useState(0);
   const [salesTotal, setSalesTotal] = useState(0);
@@ -215,6 +230,12 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   }, [vatType, vatTypeOptions, editSale]);
   const [amount, setAmount] = useState('');
   const [incomeType, setIncomeType] = useState('');
+  useEffect(() => {
+    if (editSale) return;
+    if (!incomeType && incomeTypeOptions.length > 0) {
+      setIncomeType(incomeTypeOptions[0].value);
+    }
+  }, [incomeTypeOptions, incomeType, editSale]);
   const [desc, setDesc] = useState('');
   const [autoLoadMsg, setAutoLoadMsg] = useState('');
   const [creditNote, setCreditNote] = useState(false);
@@ -337,10 +358,14 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     if (!paymentPermission || !canSalesDropdown('payment_type', paymentPermission) || !vatPermission || !canSalesDropdown('vat_type', vatPermission)) {
       showToast('The selected payment or VAT option is not permitted for your profile.'); return;
     }
-    if (incomeType && incomeType !== 'Multiple' && !canSalesDropdown('income_type', incomeType === 'Service Income' ? 'services' : 'goods')) {
-      showToast('The selected income type is not permitted for your profile.'); return;
+    if (
+      incomeType &&
+      !coaRevenueNames.has(incomeType) &&
+      (incomeType === 'Service Income' || incomeType === 'Sale of Goods') &&
+      !canSalesDropdown('income_type', incomeType === 'Service Income' ? 'services' : 'goods')
+    ) {
+      showToast('The selected account title is not permitted for your profile.'); return;
     }
-    if (incomeType === 'Multiple' && !canChooseMultipleIncomeTypes) { showToast('Your profile cannot use the Multiple income type.'); return; }
     if (!currentClient || !currentClientId) return;
     if (!date || !amount) {
       alert('Enter date and amount');
@@ -589,16 +614,16 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
             <input type="text" value={zeroRatedAmount} onChange={e => /^[0-9.,]*$/.test(e.target.value) && setZeroRatedAmount(e.target.value)} onBlur={e => { const raw = e.target.value.replace(/,/g, ''); if (raw && !isNaN(parseFloat(raw))) setZeroRatedAmount(parseFloat(raw).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })); }} placeholder="0.00" className="form-input font-bold text-amber-900 border-amber-300 dark:bg-amber-900/20 dark:text-amber-100" />
           </div>
         )}
-        {currentClient?.hasMultipleBusinessLines && (
-          <div className="lg:col-span-2">
-            <label className="form-label">Service Income / Sales</label>
-            <select value={incomeType} onChange={e => setIncomeType(e.target.value)} className="form-input" disabled={incomeTypeOptions.length === 0}>
-              <option value="">Select type...</option>
-              {incomeTypeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-              {canChooseMultipleIncomeTypes && <option value="Multiple">Multiple</option>}
-            </select>
-          </div>
-        )}
+        <div className="lg:col-span-3">
+          <label className="form-label">Account Title (Chart of Accounts)</label>
+          <select value={incomeType} onChange={e => setIncomeType(e.target.value)} className="form-input" disabled={incomeTypeOptions.length === 0}>
+            <option value="">Select revenue account...</option>
+            {incomeType && !incomeTypeOptions.some(o => o.value === incomeType) && (
+              <option value={incomeType}>{incomeType}</option>
+            )}
+            {incomeTypeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </div>
         <div className="lg:col-span-4">
           <label className="form-label">Description</label>
           <input type="text" value={desc} onChange={e => setDesc(e.target.value)} placeholder="Optional notes about this transaction" className="form-input" />

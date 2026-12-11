@@ -101,7 +101,7 @@ export function findAccountByLabel(label: string, accounts: CoaAccount[]): CoaAc
   return best;
 }
 
-function getCoaAccounts(client: Client): CoaAccount[] {
+export function getCoaAccounts(client: Client): CoaAccount[] {
   const list = client.accounts && client.accounts.length > 0
     ? client.accounts
     : getDefaultAccountsForIndustry(
@@ -109,6 +109,59 @@ function getCoaAccounts(client: Client): CoaAccount[] {
         client.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
       );
   return list.filter(a => !a.hidden);
+}
+
+/**
+ * Returns postable Revenue / Income accounts from the active client's Chart of Accounts
+ * (excluding pure parent/group headers when child revenue accounts exist).
+ */
+export function getRevenueCoaAccounts(client: Client | null | undefined): CoaAccount[] {
+  if (!client) return [];
+  const all = getCoaAccounts(client);
+  const rev = all.filter(a => {
+    const t = String(a.type || '').trim().toLowerCase();
+    return t === 'revenue' || t === 'income';
+  });
+  if (rev.length === 0) return [];
+  const parentIds = new Set(
+    rev.map(a => String(a.parentId || '').trim()).filter(Boolean)
+  );
+  const leaves = rev.filter(a => !parentIds.has(String(a.id || '').trim()));
+  const list = leaves.length > 0 ? leaves : rev;
+  return [...list].sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''), undefined, { numeric: true }));
+}
+
+/**
+ * Resolves a hint (e.g., detected sheet income type or saved account title) to the
+ * best matching Revenue/Income account from the client's Chart of Accounts.
+ */
+export function matchRevenueCoaAccount(
+  hint: string | null | undefined,
+  revenueAccounts: CoaAccount[],
+): CoaAccount | undefined {
+  if (!revenueAccounts || revenueAccounts.length === 0) return undefined;
+  const raw = String(hint || '').trim();
+  if (raw) {
+    const normHint = normalize(raw);
+    const exact = revenueAccounts.find(a => normalize(a.name) === normHint);
+    if (exact) return exact;
+
+    const isServiceHint = /service|clinic|consult|medical|professional|fee|lab/i.test(raw);
+    const isGoodsHint = /goods|sales|retail|merchandise|pharmacy|drug|product|trading/i.test(raw);
+    if (isServiceHint) {
+      const m = revenueAccounts.find(a => /service|clinic|consult|medical|professional|fee|lab/i.test(a.name));
+      if (m) return m;
+    }
+    if (isGoodsHint) {
+      const m = revenueAccounts.find(a =>
+        /sales|goods|retail|merchandise|pharmacy|drug|product/i.test(a.name) &&
+        !/return|discount|allowance/i.test(a.name)
+      );
+      if (m) return m;
+    }
+  }
+  const nonContra = revenueAccounts.find(a => !/return|discount|allowance/i.test(a.name));
+  return nonContra || revenueAccounts[0];
 }
 
 function findWithholdingTaxAccount(accounts: CoaAccount[]): CoaAccount | undefined {
@@ -273,7 +326,10 @@ function postColumnarJournal(
       if (CASH_COLUMN_IDS.has(col.id)) {
         account = resolveCashAccount(accounts);
       } else if (SALES_COLUMN_IDS.has(col.id)) {
-        account = resolvePrimaryRevenueAccount(accounts);
+        const descLabel = String(values.description || '').trim();
+        const byDesc = descLabel ? findAccountByLabel(descLabel, accounts) : undefined;
+        const isRevDesc = byDesc && ['revenue', 'income'].includes(String(byDesc.type || '').trim().toLowerCase());
+        account = isRevDesc ? byDesc : resolvePrimaryRevenueAccount(accounts);
       } else if (
         col.id === CDJ_WHT_PAYABLE_ID ||
         (opts.prefix === 'pj' && /^(withholding_tax|wht)$/i.test(col.id))
