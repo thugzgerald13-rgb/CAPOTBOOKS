@@ -16,7 +16,7 @@ export default defineConfig({
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom'],
-          'motion-vendor': ['framer-motion'],
+          'motion-vendor': ['motion'],
           'supabase-vendor': ['@supabase/supabase-js'],
         },
       },

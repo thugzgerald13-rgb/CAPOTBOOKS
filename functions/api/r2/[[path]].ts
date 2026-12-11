@@ -49,17 +49,17 @@ const SAFE_INLINE_MIMES = new Set([
   'application/pdf',
 ]);
 
-// Fallback per-isolate signing secret when SUPABASE_JWT_SECRET / R2_SIGNING_SECRET is not set.
-let ephemeralSigningSecret: Uint8Array | null = null;
 function getSigningSecretBytes(env: Env): Uint8Array {
   const configured = env.R2_SIGNING_SECRET || env.SUPABASE_JWT_SECRET;
   if (configured && configured.length >= 16) {
     return new TextEncoder().encode(`capot-r2-url-v1:${configured}`);
   }
-  if (!ephemeralSigningSecret) {
-    ephemeralSigningSecret = crypto.getRandomValues(new Uint8Array(32));
-  }
-  return ephemeralSigningSecret;
+  throw new Error('Configure R2_SIGNING_SECRET or SUPABASE_JWT_SECRET to sign download URLs.');
+}
+
+function hasStableSigningSecret(env: Env): boolean {
+  const configured = env.R2_SIGNING_SECRET || env.SUPABASE_JWT_SECRET;
+  return Boolean(configured && configured.length >= 16);
 }
 
 function json(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -394,6 +394,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if ((method === 'GET' || method === 'HEAD') && !extractBearerToken(request)) {
     const expParam = url.searchParams.get('exp');
     const sigParam = url.searchParams.get('sig');
+    if (!hasStableSigningSecret(env)) {
+      return json({ error: 'Signed downloads are unavailable until R2_SIGNING_SECRET or SUPABASE_JWT_SECRET is configured.' }, 503);
+    }
     if (!expParam || !sigParam || !(await verifyObjectDownloadSig(r2Key, expParam, sigParam, env))) {
       return json({ error: 'Unauthorized.' }, 401);
     }
@@ -407,6 +410,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
     // ---- Mint short-lived signed GET URL (POST + X-R2-Action: sign) ----
     if (method === 'POST' && request.headers.get('X-R2-Action') === 'sign') {
+      if (!hasStableSigningSecret(env)) {
+        return json({ error: 'Signed downloads are unavailable until R2_SIGNING_SECRET or SUPABASE_JWT_SECRET is configured.' }, 503);
+      }
       const authz = await authorizeBucketOperation(caller, bucket, key, 'read', env);
       if (!authz.ok) return json({ error: authz.error }, authz.status);
       const body: any = await request.json().catch(() => ({}));

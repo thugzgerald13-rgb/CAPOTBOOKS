@@ -6,7 +6,7 @@
 -- full dataset, so paginating that call would only add requests, not save
 -- bandwidth. This function is for ON-DEMAND loading of large/old slices
 -- (e.g. a user opens History for an old month, or a Sales list that grows
--- beyond the initial load). It uses keyset pagination on updated_at (no
+-- beyond the initial load). It uses keyset pagination on updated_at + id (no
 -- OFFSET, so it stays fast at millions of rows) and is cached client-side via
 -- src/lib/paginatedLoad.ts + the existing queryCache in localDb.
 --
@@ -17,7 +17,7 @@
 create or replace function public.get_table_page(
   p_table          text,
   p_client_id      text,
-  p_cursor         text default null,   -- ISO timestamp; null = newest page
+  p_cursor         text default null,   -- JSON {updated_at,id}; null = newest page
   p_limit          int  default 500
 )
 returns jsonb
@@ -30,6 +30,7 @@ declare
   v_allowed     boolean;
   v_sql         text;
   v_rows        jsonb;
+  v_last_row    jsonb;
   v_next_cursor text;
   v_has_more    boolean;
 begin
@@ -49,15 +50,22 @@ begin
       using errcode = 'check_violation';
   end if;
 
-  -- Page of rows: updated_at <= cursor (older pages), newest first, no OFFSET.
+  -- Use both updated_at and id as a stable cursor. Timestamp-only cursors can
+  -- repeat or skip rows when a page boundary contains tied timestamps.
   v_sql := format(
     $ex$
-      select coalesce(jsonb_agg(row), '[]'::jsonb)
+      select coalesce(
+        jsonb_agg(row order by (row ->> 'updated_at')::timestamptz desc, row ->> 'id' desc),
+        '[]'::jsonb
+      )
       from (
         select to_jsonb(t) as row
         from public.%I t
         where t.client_id = $1
-          and ($2::timestamptz is null or t.updated_at <= $2::timestamptz)
+          and (
+            $2::jsonb is null
+            or (t.updated_at, t.id) < (($2::jsonb ->> 'updated_at')::timestamptz, $2::jsonb ->> 'id')
+          )
         order by t.updated_at desc, t.id desc
         limit $3
       ) sub
@@ -66,19 +74,28 @@ begin
   );
   execute v_sql using p_client_id, p_cursor, p_limit into v_rows;
 
-  -- next_cursor = oldest updated_at in this page (last element, desc order).
-  v_next_cursor := v_rows -> -1 ->> 'updated_at';
+  -- next_cursor = oldest row's stable tuple (last element, desc order).
+  v_last_row := v_rows -> -1;
+  if v_last_row is not null then
+    v_next_cursor := jsonb_build_object(
+      'updated_at', v_last_row ->> 'updated_at',
+      'id', v_last_row ->> 'id'
+    )::text;
+  end if;
 
-  -- has_more: any row strictly older than this page's oldest row. Uses the
-  -- (client_id, updated_at) indexes — cheap.
+  -- has_more: any row strictly older than this page's oldest row.
   if v_next_cursor is null then
     v_has_more := false;
   else
     v_sql := format(
-      $ex$ select exists (select 1 from public.%I t where t.client_id = $1 and t.updated_at < $2::timestamptz) $ex$,
+      $ex$ select exists (
+        select 1 from public.%I t
+        where t.client_id = $1
+          and (t.updated_at, t.id) < (($2::jsonb ->> 'updated_at')::timestamptz, $2::jsonb ->> 'id')
+      ) $ex$,
       p_table
     );
-    execute v_sql using p_client_id, v_next_cursor into v_has_more;
+    execute v_sql using p_client_id, v_next_cursor::jsonb into v_has_more;
   end if;
 
   return jsonb_build_object(
