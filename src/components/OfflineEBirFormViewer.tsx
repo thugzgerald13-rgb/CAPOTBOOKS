@@ -22,13 +22,13 @@ import {
   type ComputedRecreatedTotals,
 } from '../lib/offlineEBirFormCatalog';
 import type { FormRendererContext } from './bir-forms/birFormPrimitives';
-import { render2550QApril2024Pages } from './bir-forms/Vat2550QApril2024';
+import { renderOfficial2550QPages } from './bir-forms/Vat2550QApril2024';
 import {
-  render0619FPages,
-  render1601FQPages,
-  render1604CPages,
-  render1604EPages,
-  render1604FPages,
+  renderOfficial0619FPages,
+  renderOfficial1601FQPages,
+  renderOfficial1604CPages,
+  renderOfficial1604EPages,
+  renderOfficial1604FPages,
 } from './bir-forms/WithholdingRemittanceForms';
 import {
   render1700Pages,
@@ -2583,16 +2583,16 @@ export function OfflineEBirFormViewer({
   const pages = (() => {
     switch (formId) {
       case '2551Q': return render2551QPages();
-      case '2550Q': return render2550QApril2024Pages(rendererCtx);
+      case '2550Q': return renderOfficial2550QPages(rendererCtx);
       case '1601-C': return render1601CPages();
       case '0619-E': return render0619EPages();
-      case '0619-F': return render0619FPages(rendererCtx);
+      case '0619-F': return renderOfficial0619FPages(rendererCtx);
       case '1601-EQ':
       case '1600-VT': return render1601EQOr1600VTPages();
-      case '1601-FQ': return render1601FQPages(rendererCtx);
-      case '1604-C': return render1604CPages(rendererCtx);
-      case '1604-E': return render1604EPages(rendererCtx);
-      case '1604-F': return render1604FPages(rendererCtx);
+      case '1601-FQ': return renderOfficial1601FQPages(rendererCtx);
+      case '1604-C': return renderOfficial1604CPages(rendererCtx);
+      case '1604-E': return renderOfficial1604EPages(rendererCtx);
+      case '1604-F': return renderOfficial1604FPages(rendererCtx);
       case '0605': return render0605Pages();
       case '1700': return render1700Pages(rendererCtx);
       case '1701Q': return render1701QPages(rendererCtx);
