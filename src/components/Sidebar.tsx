@@ -79,8 +79,12 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   const planButtonLabel = trialOn
     ? `Trial · ${trialDaysLeft(ent, isAdmin)} day${trialDaysLeft(ent, isAdmin) === 1 ? '' : 's'} left`
     : trialOver ? 'Trial ended · Upgrade' : 'Plan & Billing';
-  const canUse = (permission: Permission) => !isSubuser || hasPermission(permission);
-  const canAny = (...permissions: Permission[]) => !isSubuser || permissions.some((permission) => hasPermission(permission));
+  const isSharedClient = Boolean(
+    user?.id && currentClient?.userId && String(currentClient.userId) !== String(user.id)
+  );
+  const mustEnforceClientPerms = isSubuser || isSharedClient;
+  const canUse = (permission: Permission) => !mustEnforceClientPerms || hasPermission(permission);
+  const canAny = (...permissions: Permission[]) => !mustEnforceClientPerms || permissions.some((permission) => hasPermission(permission));
   const [pendingApprovals, setPendingApprovals] = useState(0);
 
   // Pending-approval badge (developer only): count users waiting for approval,

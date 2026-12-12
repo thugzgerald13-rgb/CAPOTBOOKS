@@ -373,6 +373,135 @@ $$;
 revoke all on function public.get_owner_workspace_limit(uuid) from public;
 grant execute on function public.get_owner_workspace_limit(uuid) to authenticated;
 
+-- 5b. Helper: resolve effective pooled storage cap in GB (fixes sticky active_bundle)
+create or replace function public.get_owner_storage_limit_gb(p_owner uuid)
+returns int
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_is_admin boolean;
+  v_bundle text;
+  v_extra_gb int;
+  v_extra_exp timestamptz;
+  v_has_all_practice_mods boolean;
+  v_base_gb int := 2;
+begin
+  if p_owner is null then
+    return 2;
+  end if;
+
+  v_is_admin := public.is_developer_or_admin(p_owner);
+  if coalesce(v_is_admin, false) then
+    return null; -- unlimited
+  end if;
+
+  select lower(coalesce(active_bundle, '')),
+         coalesce(extra_storage_gb, 0),
+         extra_storage_expires_at
+    into v_bundle, v_extra_gb, v_extra_exp
+  from public.profiles
+  where id = p_owner;
+
+  -- Practice pooled storage tiers (10 / 25 / 50 GB) require all 6 Practice modules active
+  select (count(distinct m.module) >= 6) into v_has_all_practice_mods
+  from public.account_modules m
+  where m.user_id = p_owner
+    and m.expires_at > now()
+    and m.module in ('accounting_books','reports','billing','inventory','team','compliance');
+
+  if coalesce(v_has_all_practice_mods, false) then
+    v_base_gb := case v_bundle
+      when 'firm_unlimited'   then 50
+      when 'practice_pro'     then 25
+      when 'practice_starter' then 10
+      when 'practice'         then 10
+      else 2
+    end;
+  end if;
+
+  return v_base_gb
+    + case when v_extra_exp is not null and v_extra_exp > now() then greatest(0, v_extra_gb) else 0 end;
+end;
+$$;
+revoke all on function public.get_owner_storage_limit_gb(uuid) from public;
+grant execute on function public.get_owner_storage_limit_gb(uuid) to authenticated;
+
+-- 5c. Helper: resolve active team staff seat cap per plan tier
+create or replace function public.get_owner_team_seat_limit(p_owner uuid)
+returns int
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_is_admin boolean;
+  v_bundle text;
+  v_trial_end timestamptz;
+  v_plan text;
+  v_status text;
+  v_plan_exp timestamptz;
+  v_has_team_mod boolean;
+  v_has_all_practice_mods boolean;
+begin
+  if p_owner is null then
+    return 0;
+  end if;
+
+  v_is_admin := public.is_developer_or_admin(p_owner);
+  if coalesce(v_is_admin, false) then
+    return null; -- unlimited
+  end if;
+
+  select lower(coalesce(active_bundle, '')), trial_ends_at,
+         subscription_plan, subscription_status, subscription_expires_at
+    into v_bundle, v_trial_end, v_plan, v_status, v_plan_exp
+  from public.profiles
+  where id = p_owner;
+
+  select (count(distinct m.module) >= 6) into v_has_all_practice_mods
+  from public.account_modules m
+  where m.user_id = p_owner
+    and m.expires_at > now()
+    and m.module in ('accounting_books','reports','billing','inventory','team','compliance');
+
+  if coalesce(v_has_all_practice_mods, false) then
+    if v_bundle = 'firm_unlimited' then
+      return 25;
+    elsif v_bundle = 'practice_pro' then
+      return 10;
+    elsif v_bundle in ('practice_starter', 'practice') then
+      return 3;
+    end if;
+  end if;
+
+  if v_plan = 'enterprise'
+     and coalesce(v_status, 'active') = 'active'
+     and (v_plan_exp is null or v_plan_exp > now()) then
+    return 10;
+  end if;
+
+  select exists (
+    select 1 from public.account_modules m
+    where m.user_id = p_owner
+      and m.module = 'team'
+      and m.expires_at > now()
+  ) into v_has_team_mod;
+
+  if coalesce(v_has_team_mod, false)
+     or (v_trial_end is not null and v_trial_end > now()) then
+    return 3;
+  end if;
+
+  return 0;
+end;
+$$;
+revoke all on function public.get_owner_team_seat_limit(uuid) from public;
+grant execute on function public.get_owner_team_seat_limit(uuid) to authenticated;
+
 -- 6. H-03: Hardened server-side expected catalog amount helper ---------------
 create or replace function public.expected_payment_amount(
   p_plan text,
@@ -588,12 +717,7 @@ begin
 
   v_max_ws := public.get_owner_workspace_limit(v_owner);
 
-  v_storage_gb := case lower(coalesce(v_bundle, ''))
-    when 'firm_unlimited'   then 50
-    when 'practice_pro'     then 25
-    when 'practice_starter' then 10
-    else 2
-  end + case when v_extra_exp is not null and v_extra_exp > now() then coalesce(v_extra_gb, 0) else 0 end;
+  v_storage_gb := public.get_owner_storage_limit_gb(v_owner);
 
   return jsonb_build_object(
     'trial_started_at', case when v_is_admin then null else v_trial_start end,
@@ -883,6 +1007,13 @@ declare
   v_ws_limit int;
   v_earlier_ws int;
   v_monthly_count int;
+  v_caller_limit int;
+  v_caller_active_ws int;
+  v_caller_rolling_ws int;
+  v_caller_already_slotted boolean;
+  v_storage_gb int;
+  v_used_bytes bigint;
+  v_new_bytes bigint;
 begin
   if v_uid is null or coalesce(current_setting('app.account_deletion', true), '') = 'true' then
     return new;
@@ -921,11 +1052,89 @@ begin
     end if;
   end if;
 
-  -- Check if either the client owner OR an invited external CPA's firm has active paid/trial status
+  -- Check if the client owner has an active paid plan or trial, OR if an invited external
+  -- Accountant/Bookkeeper covers this Free Core client under an active Practice multi-client tier.
   v_caller_owner := public.entitlement_owner(v_uid);
-  if public.owner_has_active_paid_or_trial(v_client_owner)
-     or (v_caller_owner is distinct from v_client_owner and public.owner_has_active_paid_or_trial(v_caller_owner)) then
+
+  if public.owner_has_active_paid_or_trial(v_client_owner) then
+    -- Enforce server-side pooled storage byte quota on app_files INSERT for paid/trial owners
+    if tg_table_name = 'app_files' and tg_op = 'INSERT' then
+      v_storage_gb := public.get_owner_storage_limit_gb(v_client_owner);
+      if v_storage_gb is not null then
+        select coalesce(sum(coalesce(af.size, 0)), 0) into v_used_bytes
+        from public.app_files af
+        join public.clients c on c.id = af.client_id
+        where c.user_id = v_client_owner;
+
+        v_new_bytes := greatest(0, coalesce(new.size, 0));
+        if (v_used_bytes + v_new_bytes) > (v_storage_gb::bigint * 1024 * 1024 * 1024) then
+          raise exception 'Cloud storage quota exceeded (% GB included). Upgrade your plan or add a +10 GB High-Volume Storage Pack in Plan & Billing.',
+            v_storage_gb
+            using errcode = 'P0001';
+        end if;
+      end if;
+    end if;
     return new;
+  end if;
+
+  -- Shared-client anti-free-ride guard:
+  -- A Free Core Business Owner inviting an external Accountant/Bookkeeper only unlocks
+  -- paid modules / unlimited tx when the Accountant holds an active Practice tier
+  -- (workspace limit > 1 or unlimited) AND has an available 30-day rolling client slot.
+  if v_caller_owner is distinct from v_client_owner
+     and public.owner_has_active_paid_or_trial(v_caller_owner) then
+    v_caller_limit := public.get_owner_workspace_limit(v_caller_owner);
+    if v_caller_limit is null or v_caller_limit > 1 then
+      if v_caller_limit is not null then
+        select exists (
+          select 1 from public.workspace_slot_usage wsu
+          where wsu.owner_user_id = v_caller_owner
+            and wsu.client_id = v_client_id
+            and wsu.created_at >= now() - interval '30 days'
+        ) into v_caller_already_slotted;
+
+        if not coalesce(v_caller_already_slotted, false) then
+          select count(*) into v_caller_active_ws
+          from public.clients c
+          where c.user_id = v_caller_owner;
+
+          select count(*) into v_caller_rolling_ws
+          from public.workspace_slot_usage wsu
+          where wsu.owner_user_id = v_caller_owner
+            and wsu.created_at >= now() - interval '30 days';
+
+          if greatest(v_caller_active_ws, v_caller_rolling_ws) >= v_caller_limit then
+            raise exception 'Practice client slot limit reached (% of % used in the current 30-day window, including covered shared clients). Upgrade your Practice plan in Plan & Billing.',
+              greatest(v_caller_active_ws, v_caller_rolling_ws), v_caller_limit
+              using errcode = 'P0001';
+          end if;
+
+          insert into public.workspace_slot_usage (owner_user_id, client_id, created_at)
+          values (v_caller_owner, v_client_id, now())
+          on conflict (owner_user_id, client_id) do update
+            set created_at = now();
+        end if;
+      end if;
+
+      if tg_table_name = 'app_files' and tg_op = 'INSERT' then
+        v_storage_gb := public.get_owner_storage_limit_gb(v_caller_owner);
+        if v_storage_gb is not null then
+          select coalesce(sum(coalesce(af.size, 0)), 0) into v_used_bytes
+          from public.app_files af
+          join public.clients c on c.id = af.client_id
+          where c.user_id = v_caller_owner or af.client_id = v_client_id;
+
+          v_new_bytes := greatest(0, coalesce(new.size, 0));
+          if (v_used_bytes + v_new_bytes) > (v_storage_gb::bigint * 1024 * 1024 * 1024) then
+            raise exception 'Practice cloud storage quota exceeded (% GB included). Upgrade your plan or add a +10 GB High-Volume Storage Pack in Plan & Billing.',
+              v_storage_gb
+              using errcode = 'P0001';
+          end if;
+        end if;
+      end if;
+
+      return new;
+    end if;
   end if;
 
   -- Account is on Free Core (expired trial, 0 active paid modules):
@@ -1010,12 +1219,26 @@ begin
   end if;
 
   v_tin := left(regexp_replace(coalesce(new.tin, ''), '\D', '', 'g'), 9);
-  if length(v_tin) < 9 or v_tin = '000000000' then
+  if length(v_tin) < 9
+     or v_tin in ('000000000','111111111','222222222','333333333','444444444','555555555','666666666','777777777','888888888','999999999','123456789','987654321') then
     return new;
   end if;
 
   v_is_admin := public.is_developer_or_admin(v_owner);
   if coalesce(v_is_admin, false) then
+    return new;
+  end if;
+
+  -- For Accountant / Bookkeeper accounts, only check TIN trial-burning on their own
+  -- primary workspace (first client), not when onboarding external clients whose
+  -- Business Owners previously trialed CAPOTBOOKS.
+  if exists (
+    select 1 from public.profiles p
+    where p.id = v_owner and lower(coalesce(p.user_role, '')) in ('accountant', 'bookkeeper')
+  ) and exists (
+    select 1 from public.clients c
+    where c.user_id = v_owner and c.id is distinct from new.id
+  ) then
     return new;
   end if;
 
@@ -1052,5 +1275,126 @@ begin
     create trigger trg_prevent_trial_tin_farming
       before insert or update of tin on public.clients
       for each row execute function public.prevent_trial_tin_farming();
+  end if;
+end $$;
+
+-- 12. DB Trigger: Tiered Team Subuser Seat Cap on account_team_links ---------
+create or replace function public.enforce_team_seat_limit()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid := new.owner_user_id;
+  v_limit int;
+  v_active_seats int;
+begin
+  if v_owner is null or lower(coalesce(new.status, '')) <> 'active' then
+    return new;
+  end if;
+
+  -- Ignore updates that do not transition a link into active status
+  if tg_op = 'UPDATE' and lower(coalesce(old.status, '')) = 'active' then
+    return new;
+  end if;
+
+  v_limit := public.get_owner_team_seat_limit(v_owner);
+  if v_limit is null then
+    return new; -- unlimited (developer/admin)
+  end if;
+
+  select count(distinct member_user_id) into v_active_seats
+  from public.account_team_links
+  where owner_user_id = v_owner
+    and status = 'active'
+    and member_user_id is distinct from new.member_user_id;
+
+  if v_active_seats >= v_limit then
+    raise exception 'Team seat limit reached (% of % active staff seats included on your current plan). Upgrade your plan in Plan & Billing to add more team members.',
+      v_active_seats, v_limit
+      using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if to_regclass('public.account_team_links') is not null then
+    drop trigger if exists trg_enforce_team_seat_limit on public.account_team_links;
+    create trigger trg_enforce_team_seat_limit
+      before insert or update of status on public.account_team_links
+      for each row execute function public.enforce_team_seat_limit();
+  end if;
+end $$;
+
+-- 13. DB Trigger: Server-Side Accounting Period Lock Enforcement -------------
+create or replace function public.enforce_accounting_period_lock()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_client_id text;
+  v_tx_date date;
+  v_lock_date date;
+begin
+  if coalesce(current_setting('app.account_deletion', true), '') = 'true' then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+
+  if to_regclass('public.accounting_period_locks') is null then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+
+  v_client_id := case when tg_op = 'DELETE' then old.client_id::text else new.client_id::text end;
+  v_tx_date := case when tg_op = 'DELETE' then old.date else new.date end;
+
+  if v_client_id is null or v_tx_date is null then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+
+  select lock_date into v_lock_date
+  from public.accounting_period_locks
+  where client_id = v_client_id;
+
+  if v_lock_date is not null and v_tx_date <= v_lock_date then
+    raise exception 'Accounting period is locked through % for this workspace. Post a reversing or adjusting entry in an open period instead.',
+      v_lock_date
+      using errcode = 'P0001';
+  end if;
+
+  -- Also block moving an existing locked-period record into an open period
+  if tg_op = 'UPDATE' and old.date is not null and v_lock_date is not null and old.date <= v_lock_date then
+    raise exception 'Cannot modify an entry dated % inside a locked accounting period (locked through %).',
+      old.date, v_lock_date
+      using errcode = 'P0001';
+  end if;
+
+  return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
+
+do $$
+declare
+  v_tbl text;
+begin
+  if to_regclass('public.accounting_period_locks') is not null then
+    foreach v_tbl in array array[
+      'sales', 'purchases', 'journal_vouchers', 'billing_invoices',
+      'debit_credit_memos', 'check_vouchers', 'miscellaneous_payments',
+      'inventory_movements'
+    ] loop
+      if to_regclass('public.' || v_tbl) is not null then
+        execute format('drop trigger if exists trg_enforce_accounting_period_lock on public.%I', v_tbl);
+        execute format(
+          'create trigger trg_enforce_accounting_period_lock before insert or update or delete on public.%I for each row execute function public.enforce_accounting_period_lock()',
+          v_tbl
+        );
+      end if;
+    end loop;
   end if;
 end $$;

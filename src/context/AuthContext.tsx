@@ -385,7 +385,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
             setPermissions({ ...base, ...ui });
           }
         } catch {
-          if (!cancelled) setPermissions({ ...rolePermissions, ...buildDefaultUiPermissions(rolePermissions) });
+          // Fail closed to read-only report viewing on RPC error so an invited
+          // accountant viewing a restricted shared client never escalates to edit rights.
+          const readOnlyFallback: Record<string, boolean> = { view_reports: true };
+          if (!cancelled) setPermissions({ ...readOnlyFallback, ...buildDefaultUiPermissions(readOnlyFallback) });
         }
         return;
       }

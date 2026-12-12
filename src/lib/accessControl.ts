@@ -78,6 +78,7 @@ export interface AuditLogEntry {
 }
 
 const AUDIT_KEY = 'capot.auditLog';
+const auditStorageKey = (clientId?: string) => (clientId ? `${AUDIT_KEY}.${clientId}` : AUDIT_KEY);
 const MAX_CACHE_ENTRIES = 500;
 
 let cachedClientIp: string | null = null;
@@ -111,11 +112,11 @@ export function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
     timestamp: new Date().toISOString(),
   };
 
-  // 1. Update local read-through cache immediately for synchronous UI views
+  // 1. Update client-scoped local read-through cache immediately for synchronous UI views
   try {
-    const log = loadAuditLog();
+    const log = loadAuditLog(record.clientId);
     log.unshift(record);
-    localStorage.setItem(AUDIT_KEY, JSON.stringify(log.slice(0, MAX_CACHE_ENTRIES)));
+    localStorage.setItem(auditStorageKey(record.clientId), JSON.stringify(log.slice(0, MAX_CACHE_ENTRIES)));
   } catch { /* ignore storage quota */ }
 
   // 2. Persist append-only to Supabase `audit_logs` (non-blocking)
@@ -149,8 +150,8 @@ export function logAudit(entry: Omit<AuditLogEntry, 'id' | 'timestamp'>) {
   })();
 }
 
-export function loadAuditLog(): AuditLogEntry[] {
-  try { return JSON.parse(localStorage.getItem(AUDIT_KEY) || '[]'); } catch { return []; }
+export function loadAuditLog(clientId?: string): AuditLogEntry[] {
+  try { return JSON.parse(localStorage.getItem(auditStorageKey(clientId)) || '[]'); } catch { return []; }
 }
 
 /** Fetch authoritative server-side audit log entries from Supabase and refresh local cache. */
@@ -169,7 +170,7 @@ export async function fetchAuditLog(clientId?: string, limit = 200): Promise<Aud
     if (error && String(error.message || '').includes('ip_address')) {
       ({ data, error } = await runQuery('id, created_at, user_email, action, entity, entity_id, client_id, before_data, after_data, details'));
     }
-    if (error || !Array.isArray(data)) return loadAuditLog();
+    if (error || !Array.isArray(data)) return loadAuditLog(clientId);
     const mapped: AuditLogEntry[] = data.map((row: any) => ({
       id: String(row.id),
       timestamp: String(row.created_at),
@@ -184,11 +185,11 @@ export async function fetchAuditLog(clientId?: string, limit = 200): Promise<Aud
       ip: row.ip_address ?? undefined,
     }));
     try {
-      localStorage.setItem(AUDIT_KEY, JSON.stringify(mapped.slice(0, MAX_CACHE_ENTRIES)));
+      localStorage.setItem(auditStorageKey(clientId), JSON.stringify(mapped.slice(0, MAX_CACHE_ENTRIES)));
     } catch { /* ignore */ }
     return mapped;
   } catch {
-    return loadAuditLog();
+    return loadAuditLog(clientId);
   }
 }
 
@@ -206,7 +207,7 @@ const lockStorageKey = (clientId?: string) => (clientId ? `${LOCK_KEY}.${clientI
 
 export function getPeriodLockDate(clientId?: string): string | null {
   try {
-    return localStorage.getItem(lockStorageKey(clientId)) || (clientId ? localStorage.getItem(LOCK_KEY) : null);
+    return localStorage.getItem(lockStorageKey(clientId));
   } catch {
     return null;
   }
