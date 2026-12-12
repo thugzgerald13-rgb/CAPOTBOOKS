@@ -9,7 +9,7 @@
  *
  * Assigned from Developer System Config -> UI Variants -> slot `page.sales`.
  */
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Receipt,
@@ -20,6 +20,7 @@ import {
   FileDown,
   CheckCircle2,
   Clock,
+  AlertTriangle,
 } from 'lucide-react';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { useAccounting } from '../../context/AccountingContext';
@@ -39,8 +40,12 @@ export default function AccountingFirmIncomeRegister({ Universal }: AccountingFi
   const { currentClient, currentClientId, ownerClientId } = useAccounting();
   const navigate = useNavigate();
   const isExternalClient = Boolean(ownerClientId && currentClientId && currentClientId !== ownerClientId);
-  // External client books default to encoding client sales; firm books default to the read-only register.
-  const [mode, setMode] = useState<'encode' | 'register'>('encode');
+  // External client books default to encoding client sales; firm books default to the Billed Service Register
+  // (with an opt-in "One-Time / Direct Income" tab for unbilled walk-in fees or non-operating income).
+  const [mode, setMode] = useState<'encode' | 'register'>(isExternalClient ? 'encode' : 'register');
+  useEffect(() => {
+    setMode(isExternalClient ? 'encode' : 'register');
+  }, [isExternalClient, currentClientId]);
   const today = new Date().toISOString().slice(0, 10);
   const [search, setSearch] = useState('');
   const [monthFilter, setMonthFilter] = useState('ALL');
@@ -136,9 +141,13 @@ export default function AccountingFirmIncomeRegister({ Universal }: AccountingFi
     generateCSV(`billed-income-register-${monthFilter.toLowerCase()}.csv`, [headers, ...rows]);
   };
 
+  const modeTabs = isExternalClient
+    ? ([['encode', 'Encode Client Sales'], ['register', 'Billed Service Register']] as const)
+    : ([['register', 'Billed Service Register'], ['encode', 'One-Time / Direct Income']] as const);
+
   const modeSwitcher = (
-    <div className="inline-flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
-      {([['encode', 'Encode Client Sales'], ['register', 'Billed Service Register']] as const).map(([key, label]) => (
+    <div className="inline-flex flex-wrap gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+      {modeTabs.map(([key, label]) => (
         <button
           key={key}
           type="button"
@@ -151,10 +160,35 @@ export default function AccountingFirmIncomeRegister({ Universal }: AccountingFi
     </div>
   );
 
-  if (isExternalClient && mode === 'encode' && Universal) {
+  if (mode === 'encode' && Universal) {
     return (
       <div className="space-y-4">
         {modeSwitcher}
+        {!isExternalClient && (
+          <div className="flex flex-wrap items-start justify-between gap-3 p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">One-Time / Direct Income (Unbilled):</span> Use this form for walk-in consultations, one-off registrations, bank interest, referral commissions, or other income that does not need a client billing invoice. Do not re-enter billed retainers already recorded in{' '}
+                <button
+                  type="button"
+                  onClick={() => navigate('/billing')}
+                  className="underline font-bold hover:text-amber-700 dark:hover:text-amber-100"
+                >
+                  Billing &amp; Invoices
+                </button>
+                .
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMode('register')}
+              className="inline-flex items-center gap-1 font-bold text-amber-800 dark:text-amber-200 hover:underline shrink-0"
+            >
+              View Register <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         <Universal />
       </div>
     );
@@ -162,7 +196,7 @@ export default function AccountingFirmIncomeRegister({ Universal }: AccountingFi
 
   return (
     <div className="space-y-5">
-      {isExternalClient && modeSwitcher}
+      {Universal && modeSwitcher}
       <PageHeader
         title="Billed Income & Service Invoice Register"
         icon={<Receipt className="w-5 h-5 text-indigo-500" />}
@@ -202,6 +236,19 @@ export default function AccountingFirmIncomeRegister({ Universal }: AccountingFi
               Billing &amp; Invoices
             </button>
             . Fee lines automatically post here and feed your BIR Summary List of Sales (SLS), while Client Advances stay excluded from SLS.
+            {!isExternalClient && Universal && (
+              <>
+                {' '}For one-time unbilled income (walk-in fees, bank interest, etc.), switch to{' '}
+                <button
+                  type="button"
+                  onClick={() => setMode('encode')}
+                  className="underline font-bold hover:text-blue-700 dark:hover:text-blue-100"
+                >
+                  One-Time / Direct Income
+                </button>
+                .
+              </>
+            )}
           </div>
         </div>
         <button
@@ -331,7 +378,7 @@ export default function AccountingFirmIncomeRegister({ Universal }: AccountingFi
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         {isPaid ? (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300">
-                            <CheckCircle2 className="w-3 h-3" /> Paid
+                            <CheckCircle2 className="w-3 h-3" /> {linkedInv ? 'Paid' : 'Direct / Paid'}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-300">
