@@ -74,10 +74,10 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     showAllPages,
     isSwitchedClient,
   });
-  const trialOn = isTrialActive(ent);
-  const trialOver = hasTrialEnded(ent) && Object.keys(ent.paid).length === 0;
+  const trialOn = isTrialActive(ent, isAdmin);
+  const trialOver = hasTrialEnded(ent, isAdmin) && Object.keys(ent.paid).length === 0;
   const planButtonLabel = trialOn
-    ? `Trial · ${trialDaysLeft(ent)} day${trialDaysLeft(ent) === 1 ? '' : 's'} left`
+    ? `Trial · ${trialDaysLeft(ent, isAdmin)} day${trialDaysLeft(ent, isAdmin) === 1 ? '' : 's'} left`
     : trialOver ? 'Trial ended · Upgrade' : 'Plan & Billing';
   const canUse = (permission: Permission) => !isSubuser || hasPermission(permission);
   const canAny = (...permissions: Permission[]) => !isSubuser || permissions.some((permission) => hasPermission(permission));
@@ -1234,22 +1234,20 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 </span>
               </button>
             )}
-            {!isAdmin && (
-              <button
-                onClick={() => { window.location.hash = '#/plan-billing'; setIsOpen(false); }}
-                title={isCollapsed ? planButtonLabel : undefined}
-                className={cn(
-                  "flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-sm font-bold transition-all shadow-sm mb-2",
-                  trialOver
-                    ? "bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-900/10 dark:text-amber-400 dark:hover:bg-amber-900/30"
-                    : "bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-900/10 dark:text-indigo-400 dark:hover:bg-indigo-900/30",
-                  isCollapsed && "md:px-2"
-                )}
-              >
-                <CreditCard className="w-4 h-4 shrink-0" />
-                <span className={cn(isCollapsed && "md:hidden")}>{planButtonLabel}</span>
-              </button>
-            )}
+            <button
+              onClick={() => { window.location.hash = '#/plan-billing'; setIsOpen(false); }}
+              title={isCollapsed ? planButtonLabel : undefined}
+              className={cn(
+                "flex items-center justify-center gap-2 w-full py-2.5 rounded-xl text-sm font-bold transition-all shadow-sm mb-2",
+                trialOver
+                  ? "bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-900/10 dark:text-amber-400 dark:hover:bg-amber-900/30"
+                  : "bg-indigo-50 text-indigo-600 hover:bg-indigo-100 dark:bg-indigo-900/10 dark:text-indigo-400 dark:hover:bg-indigo-900/30",
+                isCollapsed && "md:px-2"
+              )}
+            >
+              <CreditCard className="w-4 h-4 shrink-0" />
+              <span className={cn(isCollapsed && "md:hidden")}>{planButtonLabel}</span>
+            </button>
             <button
               onClick={signOut}
               title={isCollapsed ? "Logout" : undefined}

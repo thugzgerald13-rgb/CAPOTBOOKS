@@ -54,58 +54,51 @@ export function PlanBillingPage() {
         </button>
       </div>
 
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
-        {isAdmin ? (
-          <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/20 p-5 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+      {isAdmin && (
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/20 p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <Shield className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <h2 className="text-base font-bold text-slate-800 dark:text-slate-100">
-                  Developer Account — Excluded from Plan &amp; Billing
+                <h2 className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                  Developer Account — Unrestricted Access (Previewing Plan &amp; Billing)
                 </h2>
-                <p className="text-xs text-slate-600 dark:text-slate-300 mt-1">
-                  This account bypasses free trials, subscription plans, workspace seat caps, monthly transaction limits, and storage quotas.
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                  This account is excluded from trials, subscription limits, workspace seat caps, transaction caps, and storage quotas. Plans and modules are shown below for review.
                 </p>
               </div>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              {[
-                'All Modules Unlocked',
-                'Unlimited Workspaces',
-                'Unlimited Transactions',
-                'Unlimited Cloud Storage',
-              ].map((item) => (
-                <div
-                  key={item}
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg bg-white/90 dark:bg-slate-900/60 border border-emerald-200/70 dark:border-emerald-800/50 font-semibold text-slate-700 dark:text-slate-200"
-                >
-                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-                  <span>{item}</span>
-                </div>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => navigate('/payment-approval')}
-                className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
-              >
-                Open Payment Approvals
-              </button>
-              <button
-                type="button"
-                onClick={goBack}
-                className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-bold transition-colors"
-              >
-                Back to Account Settings
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/payment-approval')}
+              className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+            >
+              Open Payment Approvals
+            </button>
           </div>
-        ) : (
-          <PlanAndModules />
-        )}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            {[
+              'All Modules Unlocked',
+              'Unlimited Workspaces',
+              'Unlimited Transactions',
+              'Unlimited Cloud Storage',
+            ].map((item) => (
+              <div
+                key={item}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/90 dark:bg-slate-900/60 border border-emerald-200/70 dark:border-emerald-800/50 font-semibold text-slate-700 dark:text-slate-200"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span className="truncate">{item}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800/40 p-5">
+        <PlanAndModules />
       </div>
     </div>
   );

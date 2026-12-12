@@ -50,9 +50,9 @@ export function PlanAndModules() {
     [userRole, primaryClient, isAdmin, ent.paid],
   );
   const recommended = recommendedBundleForProfile(userRole, primaryClient);
-  const trialOn = isTrialActive(ent);
-  const trialOver = hasTrialEnded(ent);
-  const daysLeft = trialDaysLeft(ent);
+  const trialOn = isTrialActive(ent, isAdmin);
+  const trialOver = hasTrialEnded(ent, isAdmin);
+  const daysLeft = trialDaysLeft(ent, isAdmin);
   const canBuy = !isSubuser;
 
   const refresh = async () => {
@@ -122,17 +122,6 @@ export function PlanAndModules() {
   const pendingLabel = pending?.modules?.length
     ? pending.modules.map((m) => (isModuleId(m) ? getModule(m).label : m)).join(', ')
     : pending?.plan;
-
-  if (isAdmin) {
-    return (
-      <div id="plan-modules" className="p-4 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/20 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
-        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-        <span>
-          <strong className="font-bold">Developer Account:</strong> Excluded from Plan &amp; Billing — all modules, workspaces, transactions, and storage are unrestricted.
-        </span>
-      </div>
-    );
-  }
 
   return (
     <div id="plan-modules" className="space-y-4">
@@ -355,18 +344,26 @@ export function PlanAndModules() {
               <div className="flex-1 min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-sm font-bold text-slate-800 dark:text-slate-100">{m.label}</span>
-                  {access === 'active' && (
+                  {isAdmin ? (
                     <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
-                      Active{paid?.expiresAt ? ` · until ${fmtDate(paid.expiresAt)}` : ''}
+                      Dev Unlocked
                     </span>
-                  )}
-                  {access === 'trial' && (
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300">In trial</span>
-                  )}
-                  {access === 'locked' && ent.status === 'ready' && (
-                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
-                      <Lock className="w-2.5 h-2.5" /> Locked
-                    </span>
+                  ) : (
+                    <>
+                      {access === 'active' && (
+                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                          Active{paid?.expiresAt ? ` · until ${fmtDate(paid.expiresAt)}` : ''}
+                        </span>
+                      )}
+                      {access === 'trial' && (
+                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300">In trial</span>
+                      )}
+                      {access === 'locked' && ent.status === 'ready' && (
+                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                          <Lock className="w-2.5 h-2.5" /> Locked
+                        </span>
+                      )}
+                    </>
                   )}
                 </div>
                 <div className="text-[11px] text-slate-400">{m.tagline} — {m.includes.join(', ')}</div>
