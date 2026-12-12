@@ -81,6 +81,7 @@ export function PlanAndModules() {
     if (
       buy &&
       isModuleId(buy) &&
+      buy !== 'compliance' &&
       !HIDDEN_BILLING_MODULES.has(buy) &&
       (isModuleApplicableForProfile(buy, userRole, primaryClient, isAdmin).applicable || Boolean(ent.paid[buy]))
     ) {
@@ -101,6 +102,7 @@ export function PlanAndModules() {
 
   const q = useMemo(() => quote(selected, cycle, userRole, priceMult), [selected, cycle, userRole, priceMult]);
   const toggle = (id: ModuleId) => {
+    if (id === 'compliance') return; // Exclusive to Practice bundles (Practice Starter / Pro / Firm Unlimited)
     if (!isModuleAvailableForRole(id, userRole, isAdmin)) return;
     if (!isModuleApplicableForProfile(id, userRole, primaryClient, isAdmin).applicable && !ent.paid[id]) return;
     setSelected((cur) => {
@@ -299,6 +301,39 @@ export function PlanAndModules() {
           const profileCheck = isModuleApplicableForProfile(m.id, userRole, primaryClient, isAdmin);
           const access = moduleAccess(ent, m.id);
           const paid = ent.paid[m.id];
+
+          // Role-arbitrage defense: Tax & Compliance is bundled into Practice tiers only (never standalone a-la-carte)
+          if (m.id === 'compliance') {
+            return (
+              <div
+                key={m.id}
+                className="flex items-start gap-3 p-3 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20"
+              >
+                <Briefcase className="w-4 h-4 text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-800 dark:text-slate-100">{m.label}</span>
+                    {isAdmin ? (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                        Dev Unlocked
+                      </span>
+                    ) : access === 'active' ? (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                        Active{paid?.expiresAt ? ` · until ${fmtDate(paid.expiresAt)}` : ''}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
+                        Included in Practice Plans
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    {m.tagline} — Included exclusively in Practice Starter, Practice Pro, and Firm Unlimited bundles above (not sold standalone).
+                  </div>
+                </div>
+              </div>
+            );
+          }
 
           if (!profileCheck.applicable && !paid) {
             return (

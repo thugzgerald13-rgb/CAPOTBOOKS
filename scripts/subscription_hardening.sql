@@ -333,9 +333,10 @@ begin
     v_has_paid := true;
   end if;
 
-  -- Accountant/Bookkeeper during active trial -> up to 10 clients
+  -- Accountant/Bookkeeper during active trial -> up to 3 workspaces (firm + 2 sample clients)
+  -- Unlock 10 / 30 / Unlimited on paid Practice Starter / Practice Pro / Firm Unlimited.
   if not v_has_paid and v_trial_end is not null and v_trial_end > now() then
-    return 10;
+    return 3;
   end if;
 
   -- Expired Free Core -> 1 workspace
@@ -570,6 +571,12 @@ begin
   -- Custom a-la-carte selection (must include at least 1 valid module)
   if p_modules is null or coalesce(array_length(p_modules, 1), 0) = 0 then
     return -1; -- Rejects legacy/unknown null-module requests so they cannot bypass at ₱0
+  end if;
+
+  -- Role-arbitrage defense: Tax & Compliance ('compliance') is exclusive to Practice bundles
+  -- (Practice Starter / Practice Pro / Firm Unlimited) and cannot be bought standalone a-la-carte.
+  if 'compliance' = any (p_modules) then
+    return -1;
   end if;
 
   foreach v_mod in array p_modules loop
@@ -859,6 +866,12 @@ begin
     if v_user_role not in ('accountant', 'bookkeeper')
        and ('compliance' = any (v_final_mods) or v_plan in ('practice_starter', 'practice_pro', 'firm_unlimited', 'practice')) then
       raise exception 'Compliance and Practice bundles are reserved for Accountant / Bookkeeper accounts.';
+    end if;
+
+    -- Practice-bundle exclusivity guard: 'compliance' cannot be purchased standalone a-la-carte
+    if 'compliance' = any (v_final_mods)
+       and v_plan not in ('practice_starter', 'practice', 'practice_pro', 'firm_unlimited') then
+      raise exception 'Tax & Compliance is exclusive to Accounting Firm & Bookkeeper Practice bundles (Practice Starter, Practice Pro, or Firm Unlimited).';
     end if;
 
     -- Dependency guard: reports and compliance always require accounting_books
