@@ -1438,9 +1438,18 @@ begin
   end if;
 
   if tg_table_name in ('sales', 'purchases') then
-    -- Block receipt attachments on Free Core (0 GB storage)
-    if nullif(trim(coalesce(to_jsonb(new)->>'attachment_url', '')), '') is not null then
+    -- Block receipt attachments on Free Core (0 GB storage) using actual schema.sql columns
+    if nullif(trim(coalesce(to_jsonb(new)->>'attachment_storage_path', '')), '') is not null
+       or nullif(trim(coalesce(to_jsonb(new)->>'attachment_name', '')), '') is not null
+       or nullif(trim(coalesce(to_jsonb(new)->>'attachment_url', '')), '') is not null
+       or coalesce((to_jsonb(new)->>'attachment_size')::bigint, 0) > 0 then
       raise exception 'Receipt attachments require an active trial or paid plan. Upgrade in Plan & Billing.'
+        using errcode = 'P0001';
+    end if;
+
+    -- Prevent Free Core row recycling by overwriting transactions created in prior calendar months
+    if tg_op = 'UPDATE' and old.created_at < date_trunc('month', now()) then
+      raise exception 'Free Core accounts cannot edit transactions from prior months. Upgrade in Plan & Billing to modify historical records.'
         using errcode = 'P0001';
     end if;
 
@@ -1969,11 +1978,34 @@ begin
   end if;
 
   v_obj_bytes := greatest(0, coalesce((new.metadata->>'size')::bigint, 0));
+  -- On UPDATE (upsert overwrite), only count the net size increase
+  if tg_op = 'UPDATE' then
+    v_obj_bytes := greatest(0, v_obj_bytes - greatest(0, coalesce((old.metadata->>'size')::bigint, 0)));
+    if v_obj_bytes = 0 then
+      return new;
+    end if;
+  end if;
+
+  -- Sum pooled storage across the account owner AND all active team members linked to v_owner
   select coalesce(sum(greatest(0, coalesce((o.metadata->>'size')::bigint, 0))), 0)
     into v_used_bytes
   from storage.objects o
-  where o.owner = v_owner
-    and coalesce(o.bucket_id, '') <> 'receipts';
+  where coalesce(o.bucket_id, '') <> 'receipts'
+    and (
+      o.owner = v_owner
+      or o.owner in (
+        select atl.member_user_id
+        from public.account_team_links atl
+        where atl.owner_user_id = v_owner
+          and lower(coalesce(atl.status, '')) = 'active'
+      )
+      or o.owner in (
+        select am.member_user_id
+        from public.account_membership am
+        where am.owner_user_id = v_owner
+          and coalesce(am.is_active, true) = true
+      )
+    );
 
   if (v_used_bytes + v_obj_bytes) > (v_limit_gb::bigint * 1024 * 1024 * 1024) then
     raise exception 'Cloud storage quota exceeded (% GB included). Upgrade your plan or add a +10 GB High-Volume Storage Pack in Plan & Billing.',
@@ -1991,7 +2023,7 @@ begin
     begin
       drop trigger if exists trg_enforce_storage_object_quota on storage.objects;
       create trigger trg_enforce_storage_object_quota
-        before insert on storage.objects
+        before insert or update on storage.objects
         for each row execute function public.enforce_storage_object_quota();
     exception when insufficient_privilege then
       -- On hosted Supabase projects where storage.objects is owned by supabase_storage_admin,

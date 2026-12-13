@@ -307,7 +307,7 @@ function AppLayout() {
       || ![p.substreet, p.street, p.barangay, p.district, p.city].some(v => String(v || '').trim())
       || !String(p.rdoCode || '').trim();
     if (incomplete) navigateToPage('business');
-  }, [userRole, businessProfile, activePage, navigateToPage]);
+  }, [userRole, isAdmin, isSubuser, hasPermission, businessProfile, activePage, navigateToPage]);
 
   return (
     <div className={`${standaloneBilling ? 'block min-h-screen' : 'flex h-screen justify-center overflow-hidden'} bg-slate-50 dark:bg-slate-900 font-sans`}>
