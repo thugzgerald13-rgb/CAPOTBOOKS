@@ -1135,7 +1135,14 @@ begin
           select coalesce(sum(coalesce(af.size, 0)), 0) into v_used_bytes
           from public.app_files af
           join public.clients c on c.id = af.client_id
-          where c.user_id = v_caller_owner or af.client_id = v_client_id;
+          where c.user_id = v_caller_owner
+             or af.client_id = v_client_id
+             or af.client_id in (
+               select wsu.client_id
+               from public.workspace_slot_usage wsu
+               where wsu.owner_user_id = v_caller_owner
+                 and wsu.created_at >= now() - interval '30 days'
+             );
 
           v_new_bytes := greatest(0, coalesce(new.size, 0));
           if (v_used_bytes + v_new_bytes) > (v_storage_gb::bigint * 1024 * 1024 * 1024) then
@@ -1291,7 +1298,58 @@ begin
   end if;
 end $$;
 
--- 12. DB Trigger: Tiered Team Subuser Seat Cap on account_team_links ---------
+-- 12. DB Trigger: Tiered Team Subuser Seat Cap (account_team_links + account_membership)
+create or replace function public.count_owner_active_team_seats(
+  p_owner uuid,
+  p_exclude_user uuid default null
+)
+returns int
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_uids uuid[] := array[]::uuid[];
+  v_part uuid[];
+  v_count int := 0;
+begin
+  if p_owner is null then
+    return 0;
+  end if;
+
+  if to_regclass('public.account_team_links') is not null then
+    select coalesce(array_agg(distinct l.member_user_id), array[]::uuid[])
+      into v_part
+    from public.account_team_links l
+    where l.owner_user_id = p_owner
+      and l.status = 'active'
+      and l.member_user_id is not null
+      and l.member_user_id is distinct from p_exclude_user;
+    v_uids := v_uids || coalesce(v_part, array[]::uuid[]);
+  end if;
+
+  if to_regclass('public.account_membership') is not null
+     and to_regclass('public.business_accounts') is not null then
+    select coalesce(array_agg(distinct am.user_id), array[]::uuid[])
+      into v_part
+    from public.account_membership am
+    join public.business_accounts ba on ba.id = am.account_id
+    where ba.owner_id = p_owner
+      and am.is_active = true
+      and am.user_id is not null
+      and am.user_id is distinct from p_owner
+      and am.user_id is distinct from p_exclude_user;
+    v_uids := v_uids || coalesce(v_part, array[]::uuid[]);
+  end if;
+
+  select count(distinct u) into v_count from unnest(v_uids) as u;
+  return coalesce(v_count, 0);
+end;
+$$;
+revoke all on function public.count_owner_active_team_seats(uuid, uuid) from public;
+grant execute on function public.count_owner_active_team_seats(uuid, uuid) to authenticated;
+
 create or replace function public.enforce_team_seat_limit()
 returns trigger
 language plpgsql
@@ -1307,7 +1365,6 @@ begin
     return new;
   end if;
 
-  -- Ignore updates that do not transition a link into active status
   if tg_op = 'UPDATE' and lower(coalesce(old.status, '')) = 'active' then
     return new;
   end if;
@@ -1317,11 +1374,55 @@ begin
     return new; -- unlimited (developer/admin)
   end if;
 
-  select count(distinct member_user_id) into v_active_seats
-  from public.account_team_links
-  where owner_user_id = v_owner
-    and status = 'active'
-    and member_user_id is distinct from new.member_user_id;
+  v_active_seats := public.count_owner_active_team_seats(v_owner, new.member_user_id);
+
+  if v_active_seats >= v_limit then
+    raise exception 'Team seat limit reached (% of % active staff seats included on your current plan). Upgrade your plan in Plan & Billing to add more team members.',
+      v_active_seats, v_limit
+      using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+create or replace function public.enforce_managed_staff_seat_limit()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_owner uuid;
+  v_limit int;
+  v_active_seats int;
+begin
+  if not coalesce(new.is_active, false) then
+    return new;
+  end if;
+
+  if tg_op = 'UPDATE' and coalesce(old.is_active, false) then
+    return new;
+  end if;
+
+  if to_regclass('public.business_accounts') is null then
+    return new;
+  end if;
+
+  select ba.owner_id into v_owner
+  from public.business_accounts ba
+  where ba.id = new.account_id;
+
+  if v_owner is null or new.user_id is not distinct from v_owner then
+    return new;
+  end if;
+
+  v_limit := public.get_owner_team_seat_limit(v_owner);
+  if v_limit is null then
+    return new;
+  end if;
+
+  v_active_seats := public.count_owner_active_team_seats(v_owner, new.user_id);
 
   if v_active_seats >= v_limit then
     raise exception 'Team seat limit reached (% of % active staff seats included on your current plan). Upgrade your plan in Plan & Billing to add more team members.',
@@ -1341,6 +1442,14 @@ begin
       before insert or update of status on public.account_team_links
       for each row execute function public.enforce_team_seat_limit();
   end if;
+
+  if to_regclass('public.account_membership') is not null
+     and to_regclass('public.business_accounts') is not null then
+    drop trigger if exists trg_enforce_managed_staff_seat_limit on public.account_membership;
+    create trigger trg_enforce_managed_staff_seat_limit
+      before insert or update of is_active on public.account_membership
+      for each row execute function public.enforce_managed_staff_seat_limit();
+  end if;
 end $$;
 
 -- 13. DB Trigger: Server-Side Accounting Period Lock Enforcement -------------
@@ -1351,8 +1460,11 @@ security definer
 set search_path = public
 as $$
 declare
+  v_row jsonb;
+  v_old_row jsonb;
   v_client_id text;
   v_tx_date date;
+  v_old_date date;
   v_lock_date date;
 begin
   if coalesce(current_setting('app.account_deletion', true), '') = 'true' then
@@ -1363,8 +1475,12 @@ begin
     return case when tg_op = 'DELETE' then old else new end;
   end if;
 
-  v_client_id := case when tg_op = 'DELETE' then old.client_id::text else new.client_id::text end;
-  v_tx_date := case when tg_op = 'DELETE' then old.date else new.date end;
+  v_row := case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end;
+  v_client_id := v_row ->> 'client_id';
+  v_tx_date := coalesce(
+    nullif(v_row ->> 'date', '')::date,
+    nullif(v_row ->> 'entry_date', '')::date
+  );
 
   if v_client_id is null or v_tx_date is null then
     return case when tg_op = 'DELETE' then old else new end;
@@ -1381,10 +1497,17 @@ begin
   end if;
 
   -- Also block moving an existing locked-period record into an open period
-  if tg_op = 'UPDATE' and old.date is not null and v_lock_date is not null and old.date <= v_lock_date then
-    raise exception 'Cannot modify an entry dated % inside a locked accounting period (locked through %).',
-      old.date, v_lock_date
-      using errcode = 'P0001';
+  if tg_op = 'UPDATE' and v_lock_date is not null then
+    v_old_row := to_jsonb(old);
+    v_old_date := coalesce(
+      nullif(v_old_row ->> 'date', '')::date,
+      nullif(v_old_row ->> 'entry_date', '')::date
+    );
+    if v_old_date is not null and v_old_date <= v_lock_date then
+      raise exception 'Cannot modify an entry dated % inside a locked accounting period (locked through %).',
+        v_old_date, v_lock_date
+        using errcode = 'P0001';
+    end if;
   end if;
 
   return case when tg_op = 'DELETE' then old else new end;
@@ -1397,7 +1520,7 @@ declare
 begin
   if to_regclass('public.accounting_period_locks') is not null then
     foreach v_tbl in array array[
-      'sales', 'purchases', 'journal_vouchers', 'billing_invoices',
+      'sales', 'purchases', 'journal_entries', 'journal_vouchers', 'billing_invoices',
       'debit_credit_memos', 'check_vouchers', 'miscellaneous_payments',
       'inventory_movements'
     ] loop
