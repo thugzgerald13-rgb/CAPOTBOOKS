@@ -31,34 +31,57 @@ alter table public.payroll_records enable row level security;
 revoke all on table public.payroll_records from public, anon;
 grant select, insert, update, delete on table public.payroll_records to authenticated;
 
--- Payroll data contains personal and compensation details. Owners are allowed
--- through can_access_client_operation. In the current CAPOTBOOKS team-role
--- matrix, non-owner roles do not receive manage_settings, so payroll is owner-only
--- until a dedicated payroll permission is added and tested.
+-- Payroll data contains personal and compensation details. Matches pagePermissions.ts:
+-- authorized Team & Payroll staff with edit_transactions can run payroll (employees,
+-- attendance, payroll runs, audit), while payroll settings remain manage_settings (owner-only).
+-- Paid 'team' module gating is enforced by trg_enforce_workspace_and_free_tier.
 drop policy if exists payroll_records_select_authorized on public.payroll_records;
 create policy payroll_records_select_authorized
   on public.payroll_records
   for select to authenticated
-  using (public.can_access_client_operation(client_id, 'manage_settings'));
+  using (
+    public.can_access_client_operation(client_id, 'edit_transactions')
+    or public.can_access_client_operation(client_id, 'manage_settings')
+  );
 
 drop policy if exists payroll_records_insert_authorized on public.payroll_records;
 create policy payroll_records_insert_authorized
   on public.payroll_records
   for insert to authenticated
-  with check (public.can_access_client_operation(client_id, 'manage_settings'));
+  with check (
+    case
+      when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+      else public.can_access_client_operation(client_id, 'edit_transactions')
+    end
+  );
 
 drop policy if exists payroll_records_update_authorized on public.payroll_records;
 create policy payroll_records_update_authorized
   on public.payroll_records
   for update to authenticated
-  using (public.can_access_client_operation(client_id, 'manage_settings'))
-  with check (public.can_access_client_operation(client_id, 'manage_settings'));
+  using (
+    case
+      when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+      else public.can_access_client_operation(client_id, 'edit_transactions')
+    end
+  )
+  with check (
+    case
+      when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+      else public.can_access_client_operation(client_id, 'edit_transactions')
+    end
+  );
 
 drop policy if exists payroll_records_delete_authorized on public.payroll_records;
 create policy payroll_records_delete_authorized
   on public.payroll_records
   for delete to authenticated
-  using (public.can_access_client_operation(client_id, 'manage_settings'));
+  using (
+    case
+      when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+      else public.can_access_client_operation(client_id, 'edit_transactions')
+    end
+  );
 
 drop trigger if exists trg_payroll_records_updated_at on public.payroll_records;
 create trigger trg_payroll_records_updated_at

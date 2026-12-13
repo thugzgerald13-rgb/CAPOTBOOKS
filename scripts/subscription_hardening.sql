@@ -1438,11 +1438,20 @@ begin
   end if;
 
   if tg_table_name in ('sales', 'purchases') then
-    -- Block receipt attachments on Free Core (0 GB storage) using actual schema.sql columns
-    if nullif(trim(coalesce(to_jsonb(new)->>'attachment_storage_path', '')), '') is not null
-       or nullif(trim(coalesce(to_jsonb(new)->>'attachment_name', '')), '') is not null
-       or nullif(trim(coalesce(to_jsonb(new)->>'attachment_url', '')), '') is not null
-       or coalesce((to_jsonb(new)->>'attachment_size')::bigint, 0) > 0 then
+    -- Block new/replaced receipt attachments on Free Core (0 GB storage) using actual schema.sql columns,
+    -- while allowing same-month typo edits that leave an existing trial/paid attachment untouched.
+    if (
+      nullif(trim(coalesce(to_jsonb(new)->>'attachment_storage_path', '')), '') is not null
+      or nullif(trim(coalesce(to_jsonb(new)->>'attachment_name', '')), '') is not null
+      or nullif(trim(coalesce(to_jsonb(new)->>'attachment_url', '')), '') is not null
+      or coalesce((to_jsonb(new)->>'attachment_size')::bigint, 0) > 0
+    ) and (
+      tg_op = 'INSERT'
+      or (to_jsonb(new)->>'attachment_storage_path') is distinct from (to_jsonb(old)->>'attachment_storage_path')
+      or (to_jsonb(new)->>'attachment_name') is distinct from (to_jsonb(old)->>'attachment_name')
+      or (to_jsonb(new)->>'attachment_url') is distinct from (to_jsonb(old)->>'attachment_url')
+      or coalesce((to_jsonb(new)->>'attachment_size')::bigint, 0) > coalesce((to_jsonb(old)->>'attachment_size')::bigint, 0)
+    ) then
       raise exception 'Receipt attachments require an active trial or paid plan. Upgrade in Plan & Billing.'
         using errcode = 'P0001';
     end if;
@@ -2030,5 +2039,61 @@ begin
       -- app_files + sales/purchases triggers remain active as fallback.
       null;
     end;
+  end if;
+end $$;
+
+-- 16. Align payroll_records RLS so paid Team & Payroll staff (edit_transactions) can run payroll --
+--     Matches src/lib/pagePermissions.ts ('/payroll' -> edit_transactions, '/payroll/settings' -> manage_settings).
+--     Module gating ('team') is enforced by trg_enforce_workspace_and_free_tier on payroll_records.
+do $$
+begin
+  if to_regclass('public.payroll_records') is not null then
+    drop policy if exists payroll_records_select_authorized on public.payroll_records;
+    create policy payroll_records_select_authorized
+      on public.payroll_records
+      for select to authenticated
+      using (
+        public.can_access_client_operation(client_id, 'edit_transactions')
+        or public.can_access_client_operation(client_id, 'manage_settings')
+      );
+
+    drop policy if exists payroll_records_insert_authorized on public.payroll_records;
+    create policy payroll_records_insert_authorized
+      on public.payroll_records
+      for insert to authenticated
+      with check (
+        case
+          when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+          else public.can_access_client_operation(client_id, 'edit_transactions')
+        end
+      );
+
+    drop policy if exists payroll_records_update_authorized on public.payroll_records;
+    create policy payroll_records_update_authorized
+      on public.payroll_records
+      for update to authenticated
+      using (
+        case
+          when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+          else public.can_access_client_operation(client_id, 'edit_transactions')
+        end
+      )
+      with check (
+        case
+          when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+          else public.can_access_client_operation(client_id, 'edit_transactions')
+        end
+      );
+
+    drop policy if exists payroll_records_delete_authorized on public.payroll_records;
+    create policy payroll_records_delete_authorized
+      on public.payroll_records
+      for delete to authenticated
+      using (
+        case
+          when record_type = 'settings' then public.can_access_client_operation(client_id, 'manage_settings')
+          else public.can_access_client_operation(client_id, 'edit_transactions')
+        end
+      );
   end if;
 end $$;
