@@ -24,6 +24,7 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [receiptPreview, setReceiptPreview] = useState<string | null>(null);
+  const [gcashRef, setGcashRef] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const open = order !== null && order.modules.length > 0;
@@ -34,6 +35,7 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
   const reset = () => {
     setReceiptFile(null);
     setReceiptPreview(null);
+    setGcashRef('');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -56,6 +58,11 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
       return;
     }
     if (!order || order.modules.length === 0) return;
+    const normalizedRef = gcashRef.replace(/\s+/g, '').toUpperCase();
+    if (normalizedRef.length < 6) {
+      toast.warning('Please enter your GCash Reference Number (at least 6 characters).');
+      return;
+    }
     if (!receiptFile) {
       toast.warning('Please upload your GCash payment receipt / screenshot first.');
       return;
@@ -64,6 +71,18 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
     setSubmitting(true);
     const loadingId = toast.loading('Submitting your receipt…');
     try {
+      // Compute SHA-256 fingerprint of the original receipt image to prevent duplicate reuse
+      let receiptHash: string | null = null;
+      try {
+        if (typeof crypto !== 'undefined' && crypto.subtle) {
+          const buf = await receiptFile.arrayBuffer();
+          const digest = await crypto.subtle.digest('SHA-256', buf);
+          receiptHash = Array.from(new Uint8Array(digest))
+            .map((b) => b.toString(16).padStart(2, '0'))
+            .join('');
+        }
+      } catch { /* fallback if WebCrypto unavailable */ }
+
       // Compress large screenshots before upload (browser-image-compression
       // ships with the project). Fall back to the original file on any error.
       let toUpload: File = receiptFile;
@@ -95,9 +114,17 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
         modules: order.modules,
         billing_cycle: order.cycle,
         receipt_url: filePath, // storage path; admin generates a signed URL to view
+        gcash_reference_no: normalizedRef,
+        receipt_hash: receiptHash,
         status: 'pending',
       });
-      if (insertError) throw insertError;
+      if (insertError) {
+        const code = (insertError as { code?: string }).code;
+        if (code === '23505') {
+          throw new Error('This GCash reference number or receipt screenshot has already been submitted.');
+        }
+        throw insertError;
+      }
 
       toast.dismiss(loadingId);
       toast.success('Receipt submitted!', {
@@ -136,7 +163,7 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={submitting || !receiptFile}
+            disabled={submitting || !receiptFile || gcashRef.replace(/\s+/g, '').length < 6}
             className="inline-flex items-center gap-2 px-5 py-2 text-sm font-bold rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
           >
             {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
@@ -181,9 +208,24 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
           Open your GCash app → Scan QR → scan the code above → send {peso(amount)}.
         </div>
 
-        <div className="w-full pt-2 border-t border-slate-200 dark:border-slate-700">
+        <div className="w-full pt-2 border-t border-slate-200 dark:border-slate-700 space-y-3">
+          <div>
+            <label htmlFor="gcash-ref-no" className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              GCash Reference Number <span className="text-rose-500">*</span>
+            </label>
+            <input
+              id="gcash-ref-no"
+              type="text"
+              value={gcashRef}
+              onChange={(e) => setGcashRef(e.target.value)}
+              placeholder="e.g. 9012 3456 78901"
+              maxLength={40}
+              className="w-full px-3 py-2 text-sm font-mono rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-cyan-500"
+            />
+          </div>
+          <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-            Upload payment receipt / screenshot
+            Upload payment receipt / screenshot <span className="text-rose-500">*</span>
           </label>
           <input
             ref={fileInputRef}
@@ -205,6 +247,7 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
           <p className="text-[11px] text-slate-400 mt-2">
             After you submit, an admin verifies the payment in GCash and unlocks your modules. You can close this window — your request is saved.
           </p>
+          </div>
         </div>
       </div>
     </Modal>

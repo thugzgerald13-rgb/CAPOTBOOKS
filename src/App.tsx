@@ -13,7 +13,7 @@ import { ToastContainer } from './components/ui/Toast';
 import { routeRequiresPermission, routeIsAdminOnly, routeIsFeatureLocked } from './lib/pagePermissions';
 import { moduleForRoute, routeRequiresAnnual, isModuleAvailableForRole } from './lib/modules';
 import { setUiVariantAccountRole } from './lib/uiVariants';
-import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, hasAnnualEntitlement, isResolving, setClientAdminOverride } from './lib/subscription';
+import { useEntitlements, loadEntitlements, resetEntitlements, isModuleUnlocked, hasAnnualEntitlement, hasPaidOnlyFeature, isResolving, setClientAdminOverride } from './lib/subscription';
 import {
   isPageApplicableForWorkspace,
   isStrictSwitchedClientMode,
@@ -230,12 +230,24 @@ function AppLayout() {
   useEffect(() => { prefetchCoreRoutesOnIdle(); }, []);
   const { clients, currentClient, navigateToPage, activePage, businessProfile } = useAccounting();
   const { userRole, isAdmin, isSubuser, hasPermission } = useAuth();
+  const ent = useEntitlements();
 
   const hasClients = Object.keys(clients).length > 0;
   // Plan & Billing opens as a full-screen standalone page (no sidebar/header
   // chrome); its own Back / close button returns the user to Account Settings.
   const location = useLocation();
   const standaloneBilling = location.pathname === '/plan-billing';
+
+  // Derive Payroll tier & watermark dynamically from live entitlements rather than hardcoding enterprise.
+  const hasPaidTeam = isAdmin || (hasPaidOnlyFeature(ent, isAdmin) && isModuleUnlocked(ent, 'team', isAdmin));
+  const payrollPlanId = isAdmin
+    ? 'enterprise'
+    : hasPaidTeam
+      ? 'pro'
+      : isModuleUnlocked(ent, 'team', isAdmin)
+        ? 'trial'
+        : 'free';
+  const payrollWatermarkEnabled = !isAdmin && !hasPaidTeam;
 
   // Payroll company identity follows the same active profile used throughout
   // CAPOTBOOKS (currentClient), rather than always showing the account owner's
@@ -245,15 +257,15 @@ function AppLayout() {
     tin: currentClient.tin || '',
     address: [currentClient.substreet, currentClient.street, currentClient.barangay, currentClient.district, currentClient.city, currentClient.zipCode].filter(Boolean).join(', '),
     email: currentClient.email || '',
-    planId: 'enterprise',
-    watermarkEnabled: false,
+    planId: payrollPlanId,
+    watermarkEnabled: payrollWatermarkEnabled,
   } : {
     name: businessProfile?.tradeName || businessProfile?.registeredName || businessProfile?.name || 'CAPOTBOOKS Business',
     tin: businessProfile?.tin || '',
     address: [businessProfile?.substreet, businessProfile?.street, businessProfile?.barangay, businessProfile?.district, businessProfile?.city, businessProfile?.zipCode].filter(Boolean).join(', '),
     email: businessProfile?.email || '',
-    planId: 'enterprise',
-    watermarkEnabled: false,
+    planId: payrollPlanId,
+    watermarkEnabled: payrollWatermarkEnabled,
   };
 
   useEffect(() => {
@@ -277,8 +289,17 @@ function AppLayout() {
     if (!isAdmin && userRole !== 'owner' && !hasPermission('manage_settings')) return;
     if (activePage === 'business') return;
     const p = businessProfile;
+    const tinDigits = String(p?.tin || '').replace(/\D/g, '').slice(0, 9);
+    const isPlaceholderTin = !isAdmin && (
+      tinDigits.length < 9
+      || /^(\d)\1{8}$/.test(tinDigits)
+      || tinDigits === '123456789'
+      || tinDigits === '987654321'
+      || tinDigits === '012345678'
+    );
     const incomplete = !p
       || !String(p.tin || '').trim()
+      || isPlaceholderTin
       || !String(p.taxpayerClassification || '').trim()
       || !(String(p.taxpayerClassification || '') === 'Non-Individual'
         ? (String(p.registeredName || '').trim() || String(p.tradeName || '').trim())

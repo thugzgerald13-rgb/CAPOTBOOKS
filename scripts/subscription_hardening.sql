@@ -78,6 +78,16 @@ create index if not exists idx_workspace_slot_usage_owner_time
   on public.workspace_slot_usage(owner_user_id, created_at desc);
 alter table public.workspace_slot_usage enable row level security;
 
+-- 1b. Monotonic monthly Free Core transaction counter (prevents delete-and-reinsert quota recycling)
+create table if not exists public.monthly_free_tx_usage (
+  owner_user_id uuid not null,
+  year_month text not null,
+  tx_count integer not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (owner_user_id, year_month)
+);
+alter table public.monthly_free_tx_usage enable row level security;
+
 -- 2. Email normalization helper (strips Gmail dots and +aliases) -------------
 create or replace function public.normalize_trial_email(p_email text)
 returns text
@@ -286,6 +296,71 @@ end;
 $$;
 revoke all on function public.owner_has_active_paid_or_trial(uuid) from public;
 grant execute on function public.owner_has_active_paid_or_trial(uuid) to authenticated;
+
+-- 4b. Granular per-module entitlement check (prevents buying a single ₱249 module to unlock all paid tables)
+create or replace function public.owner_has_module(p_owner uuid, p_module text)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_mod text := lower(trim(coalesce(p_module, '')));
+  v_is_admin boolean;
+  v_role text;
+  v_trial_end timestamptz;
+  v_plan text;
+  v_status text;
+  v_plan_exp timestamptz;
+  v_has_mod boolean;
+begin
+  if p_owner is null or v_mod = '' then
+    return false;
+  end if;
+
+  v_is_admin := public.is_developer_or_admin(p_owner);
+  if coalesce(v_is_admin, false) then
+    return true;
+  end if;
+
+  select lower(coalesce(user_role, '')), trial_ends_at, subscription_plan, subscription_status, subscription_expires_at
+    into v_role, v_trial_end, v_plan, v_status, v_plan_exp
+  from public.profiles
+  where id = p_owner;
+
+  -- Accountant-First guard: compliance is never unlocked for Business Owners, even during trial
+  if v_mod = 'compliance' and v_role not in ('accountant', 'bookkeeper') then
+    return false;
+  end if;
+
+  if v_trial_end is not null and v_trial_end > now() then
+    return true;
+  end if;
+
+  select exists (
+    select 1 from public.account_modules m
+    where m.user_id = p_owner
+      and m.module = v_mod
+      and m.expires_at > now()
+  ) into v_has_mod;
+
+  if coalesce(v_has_mod, false) then
+    return true;
+  end if;
+
+  -- Legacy plan compatibility
+  if v_plan in ('starter', 'pro', 'enterprise')
+     and coalesce(v_status, 'active') = 'active'
+     and (v_plan_exp is null or v_plan_exp > now()) then
+    return true;
+  end if;
+
+  return false;
+end;
+$$;
+revoke all on function public.owner_has_module(uuid, text) from public;
+grant execute on function public.owner_has_module(uuid, text) to authenticated;
 
 -- 5. Helper: resolve effective workspace cap for an account owner ------------
 create or replace function public.get_owner_workspace_limit(p_owner uuid)
@@ -615,6 +690,162 @@ begin
 end;
 $$;
 
+-- 6b. Taxpayer-category price multiplier & owner-aware expected catalog price --
+-- Mirrors src/lib/modules.ts (taxpayerPriceMultiplier / scaleMonthlyPrice):
+--   Individual Non-VAT x0.80 | Individual VAT x1.00 | Non-Individual Non-VAT x1.00 | Non-Individual VAT x1.30
+--   Practice/Accountant plans and storage_10gb are NOT scaled.
+create or replace function public.owner_price_multiplier(p_owner uuid)
+returns numeric
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_class text;
+  v_vat text;
+  v_is_vat boolean;
+begin
+  if p_owner is null then return 1; end if;
+  select lower(trim(coalesce(c.taxpayer_classification, ''))), lower(trim(coalesce(c.vat_registration_type, 'vat')))
+    into v_class, v_vat
+  from public.clients c
+  where c.user_id = p_owner
+  order by c.created_at asc, c.id asc
+  limit 1;
+
+  if v_class is null or v_class not in ('individual', 'non-individual') then
+    return 1;
+  end if;
+  v_is_vat := v_vat in ('vat', 'zero-rated');
+  if v_class = 'individual' then
+    return case when v_is_vat then 1.0 else 0.8 end;
+  end if;
+  return case when v_is_vat then 1.3 else 1.0 end;
+end;
+$$;
+revoke all on function public.owner_price_multiplier(uuid) from public;
+
+create or replace function public.expected_payment_amount_for_owner(
+  p_plan text,
+  p_modules text[],
+  p_cycle text,
+  p_owner uuid
+)
+returns numeric
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_plan text := lower(trim(coalesce(p_plan, '')));
+  v_cycle_mult numeric := case when lower(trim(coalesce(p_cycle, 'monthly'))) = 'annual' then 10 else 1 end;
+  v_base numeric := public.expected_payment_amount(p_plan, p_modules, p_cycle);
+  v_role text;
+  v_mult numeric;
+begin
+  if v_base is null or v_base <= 0 then
+    return v_base;
+  end if;
+  if v_plan in ('storage_10gb', 'practice_starter', 'practice', 'practice_pro', 'firm_unlimited') then
+    return v_base;
+  end if;
+  select lower(coalesce(user_role, '')) into v_role from public.profiles where id = p_owner;
+  if v_role in ('accountant', 'bookkeeper') then
+    return v_base;
+  end if;
+  v_mult := public.owner_price_multiplier(p_owner);
+  if v_mult = 1 then
+    return v_base;
+  end if;
+  return round((v_base / v_cycle_mult) * v_mult) * v_cycle_mult;
+end;
+$$;
+revoke all on function public.expected_payment_amount_for_owner(text, text[], text, uuid) from public;
+
+-- 6c. Lock primary workspace price-category downgrades (prevents flipping Corp VAT -> Indiv Non-VAT before paying/renewing)
+create or replace function public.lock_primary_client_price_category()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_primary text;
+  v_old_mult numeric;
+  v_new_mult numeric;
+  v_locked boolean := false;
+begin
+  if auth.uid() is null
+     or coalesce(current_setting('app.account_deletion', true), '') = 'true'
+     or public.is_developer_or_admin(auth.uid()) then
+    return new;
+  end if;
+
+  if new.taxpayer_classification is not distinct from old.taxpayer_classification
+     and new.vat_registration_type is not distinct from old.vat_registration_type then
+    return new;
+  end if;
+
+  select c.id into v_primary
+  from public.clients c
+  where c.user_id = old.user_id
+  order by c.created_at asc, c.id asc
+  limit 1;
+
+  if v_primary is distinct from old.id then
+    return new;
+  end if;
+
+  v_old_mult := case
+    when lower(trim(coalesce(old.taxpayer_classification, ''))) = 'individual'
+      then case when lower(trim(coalesce(old.vat_registration_type, 'vat'))) in ('vat', 'zero-rated') then 1.0 else 0.8 end
+    when lower(trim(coalesce(old.taxpayer_classification, ''))) = 'non-individual'
+      then case when lower(trim(coalesce(old.vat_registration_type, 'vat'))) in ('vat', 'zero-rated') then 1.3 else 1.0 end
+    else 1.0
+  end;
+
+  v_new_mult := case
+    when lower(trim(coalesce(new.taxpayer_classification, ''))) = 'individual'
+      then case when lower(trim(coalesce(new.vat_registration_type, 'vat'))) in ('vat', 'zero-rated') then 1.0 else 0.8 end
+    when lower(trim(coalesce(new.taxpayer_classification, ''))) = 'non-individual'
+      then case when lower(trim(coalesce(new.vat_registration_type, 'vat'))) in ('vat', 'zero-rated') then 1.3 else 1.0 end
+    else 1.0
+  end;
+
+  -- Allow legitimate upgrades (e.g. Non-VAT -> VAT or Individual -> Non-Individual),
+  -- but block downgrades once the owner has an active plan, pending/approved payment, or recorded tx.
+  if v_new_mult >= v_old_mult then
+    return new;
+  end if;
+
+  select (
+    exists (select 1 from public.account_modules m where m.user_id = old.user_id and m.expires_at > now())
+    or exists (select 1 from public.payment_requests pr where pr.user_id = old.user_id and pr.status in ('pending', 'approved'))
+    or exists (select 1 from public.sales s where s.client_id = old.id)
+    or exists (select 1 from public.purchases p where p.client_id = old.id)
+  ) into v_locked;
+
+  if coalesce(v_locked, false) then
+    raise exception 'Taxpayer classification and VAT status on your primary workspace cannot be downgraded to a lower pricing tier after recording transactions or submitting payment. Contact support to request a verified change.'
+      using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if to_regclass('public.clients') is not null then
+    drop trigger if exists trg_lock_primary_client_price_category on public.clients;
+    create trigger trg_lock_primary_client_price_category
+      before update on public.clients
+      for each row execute function public.lock_primary_client_price_category();
+  end if;
+end $$;
+
 -- 7. Updated get_my_entitlements() (tracks true annual_expires_at window) ----
 create or replace function public.get_my_entitlements()
 returns jsonb
@@ -783,7 +1014,7 @@ begin
   v_cycle := case when lower(trim(coalesce(v_req.billing_cycle, 'monthly'))) = 'annual' then 'annual' else 'monthly' end;
 
   -- Strict server-side catalog price check (rejects unpriced/legacy null-module bypasses where v_expected <= 0)
-  v_expected := public.expected_payment_amount(v_plan, v_req.modules, v_cycle);
+  v_expected := public.expected_payment_amount_for_owner(v_plan, v_req.modules, v_cycle, v_req.user_id);
   if v_expected <= 0 then
     raise exception 'Unsupported or unpriced plan/module combination (%). Reject this request and ask the user to resubmit from Plan & Billing.',
       coalesce(v_req.plan, 'empty');
@@ -1019,6 +1250,10 @@ declare
   v_client_created_at timestamptz;
   v_ws_limit int;
   v_earlier_ws int;
+  v_req_module text;
+  v_ym text;
+  v_surviving_count int;
+  v_tracked_count int;
   v_monthly_count int;
   v_caller_limit int;
   v_caller_active_ws int;
@@ -1046,7 +1281,6 @@ begin
   end if;
 
   -- H-04 & H-02: Enforce active workspace seat cap on ALL workspaces owned by v_client_owner
-  -- (Even if v_client_owner bought a single ₱249 module where v_ws_limit = 1, workspaces #2+ stay read-only).
   v_ws_limit := public.get_owner_workspace_limit(v_client_owner);
   if v_ws_limit is not null then
     select count(*) into v_earlier_ws
@@ -1065,12 +1299,43 @@ begin
     end if;
   end if;
 
-  -- Check if the client owner has an active paid plan or trial, OR if an invited external
-  -- Accountant/Bookkeeper covers this Free Core client under an active Practice multi-client tier.
+  -- Map table to required paid module (NULL for core sales/purchases and app_files)
+  v_req_module := case tg_table_name
+    when 'billing_invoices'        then 'billing'
+    when 'journal_vouchers'        then 'accounting_books'
+    when 'journal_voucher_lines'   then 'accounting_books'
+    when 'journal_entries'         then 'accounting_books'
+    when 'debit_credit_memos'      then 'accounting_books'
+    when 'check_vouchers'          then 'accounting_books'
+    when 'miscellaneous_payments'  then 'accounting_books'
+    when 'supplier_advances'       then 'accounting_books'
+    when 'withholding_tax_entries' then 'accounting_books'
+    when 'asset_lapsing_schedule'  then 'accounting_books'
+    when 'bank_accounts'           then 'accounting_books'
+    when 'inventory_items'         then 'inventory'
+    when 'inventory_movements'     then 'inventory'
+    when 'payroll_records'         then 'team'
+    else null
+  end;
+
   v_caller_owner := public.entitlement_owner(v_uid);
 
+  -- Branch A: Workspace owner holds an active paid plan or trial
   if public.owner_has_active_paid_or_trial(v_client_owner) then
-    -- Enforce server-side pooled storage byte quota on app_files INSERT for paid/trial owners
+    -- Granular per-module check: prevent a single ₱249 module from unlocking unrelated paid tables
+    if v_req_module is not null and not public.owner_has_module(v_client_owner, v_req_module) then
+      if not (
+        v_caller_owner is distinct from v_client_owner
+        and public.owner_has_module(v_caller_owner, v_req_module)
+        and (public.get_owner_workspace_limit(v_caller_owner) is null or public.get_owner_workspace_limit(v_caller_owner) > 1)
+      ) then
+        raise exception 'The % module is required to modify this record. Activate it in Plan & Billing.',
+          v_req_module
+          using errcode = 'P0001';
+      end if;
+    end if;
+
+    -- Enforce server-side pooled storage byte quota on app_files INSERT
     if tg_table_name = 'app_files' and tg_op = 'INSERT' then
       v_storage_gb := public.get_owner_storage_limit_gb(v_client_owner);
       if v_storage_gb is not null then
@@ -1090,14 +1355,17 @@ begin
     return new;
   end if;
 
-  -- Shared-client anti-free-ride guard:
-  -- A Free Core Business Owner inviting an external Accountant/Bookkeeper only unlocks
-  -- paid modules / unlimited tx when the Accountant holds an active Practice tier
-  -- (workspace limit > 1 or unlimited) AND has an available 30-day rolling client slot.
+  -- Branch B: Shared-client anti-free-ride guard for external Practice Accountant/Bookkeeper
   if v_caller_owner is distinct from v_client_owner
      and public.owner_has_active_paid_or_trial(v_caller_owner) then
     v_caller_limit := public.get_owner_workspace_limit(v_caller_owner);
     if v_caller_limit is null or v_caller_limit > 1 then
+      if v_req_module is not null and not public.owner_has_module(v_caller_owner, v_req_module) then
+        raise exception 'The % module is required to modify this record. Activate it in Plan & Billing.',
+          v_req_module
+          using errcode = 'P0001';
+      end if;
+
       if v_caller_limit is not null then
         select exists (
           select 1 from public.workspace_slot_usage wsu
@@ -1157,22 +1425,28 @@ begin
     end if;
   end if;
 
-  -- Account is on Free Core (expired trial, 0 active paid modules):
+  -- Branch C: Account is on Free Core (expired trial, 0 active paid modules)
   if tg_table_name = 'app_files' then
     raise exception 'Cloud file & receipt storage requires an active trial or paid plan. Upgrade in Plan & Billing.'
       using errcode = 'P0001';
   end if;
 
-  if tg_op = 'INSERT' then
-    if tg_table_name in (
-      'billing_invoices', 'journal_vouchers', 'debit_credit_memos',
-      'check_vouchers', 'miscellaneous_payments', 'inventory_items', 'inventory_movements'
-    ) then
-      raise exception 'This module requires an active subscription. Upgrade in Plan & Billing.'
+  if v_req_module is not null then
+    raise exception 'This module (%) requires an active subscription. Upgrade in Plan & Billing.',
+      v_req_module
+      using errcode = 'P0001';
+  end if;
+
+  if tg_table_name in ('sales', 'purchases') then
+    -- Block receipt attachments on Free Core (0 GB storage)
+    if nullif(trim(coalesce(to_jsonb(new)->>'attachment_url', '')), '') is not null then
+      raise exception 'Receipt attachments require an active trial or paid plan. Upgrade in Plan & Billing.'
         using errcode = 'P0001';
     end if;
 
-    if tg_table_name in ('sales', 'purchases') then
+    if tg_op = 'INSERT' then
+      v_ym := to_char(now() at time zone 'Asia/Manila', 'YYYY-MM');
+
       select (
         coalesce((
           select count(*) from public.sales s
@@ -1187,12 +1461,25 @@ begin
           where c.user_id = v_client_owner
             and p.created_at >= date_trunc('month', now())
         ), 0)
-      ) into v_monthly_count;
+      ) into v_surviving_count;
+
+      select coalesce(m.tx_count, 0) into v_tracked_count
+      from public.monthly_free_tx_usage m
+      where m.owner_user_id = v_client_owner
+        and m.year_month = v_ym;
+
+      v_monthly_count := greatest(coalesce(v_surviving_count, 0), coalesce(v_tracked_count, 0));
 
       if v_monthly_count >= 30 then
         raise exception 'Free Core limit reached (30 transactions/month across Income & Purchases). Upgrade in Plan & Billing for unlimited recording.'
           using errcode = 'P0001';
       end if;
+
+      insert into public.monthly_free_tx_usage (owner_user_id, year_month, tx_count, updated_at)
+      values (v_client_owner, v_ym, v_monthly_count + 1, now())
+      on conflict (owner_user_id, year_month) do update
+        set tx_count = greatest(monthly_free_tx_usage.tx_count, v_monthly_count) + 1,
+            updated_at = now();
     end if;
   end if;
 
@@ -1205,9 +1492,11 @@ declare
   v_tbl text;
 begin
   foreach v_tbl in array array[
-    'sales', 'purchases', 'billing_invoices', 'journal_vouchers',
+    'sales', 'purchases', 'billing_invoices',
+    'journal_vouchers', 'journal_voucher_lines', 'journal_entries',
     'debit_credit_memos', 'check_vouchers', 'miscellaneous_payments',
-    'inventory_items', 'inventory_movements', 'app_files'
+    'supplier_advances', 'withholding_tax_entries', 'asset_lapsing_schedule', 'bank_accounts',
+    'inventory_items', 'inventory_movements', 'payroll_records', 'app_files'
   ] loop
     if to_regclass('public.' || v_tbl) is not null then
       execute format('drop trigger if exists trg_enforce_free_tier_monthly_tx_cap on public.%I', v_tbl);
@@ -1221,6 +1510,32 @@ begin
 end $$;
 
 -- 11. DB Trigger: Permanent 9-digit TIN trial-farming prevention -------------
+create or replace function public.owner_recorded_tx_count(p_owner uuid)
+returns integer
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_n integer := 0;
+  v_part integer;
+  v_tbl text;
+begin
+  if p_owner is null then return 0; end if;
+  foreach v_tbl in array array['sales', 'purchases'] loop
+    if to_regclass('public.' || v_tbl) is not null then
+      execute format(
+        'select count(*) from public.%I t join public.clients c on c.id = t.client_id::text where c.user_id = $1',
+        v_tbl) into v_part using p_owner;
+      v_n := v_n + coalesce(v_part, 0);
+    end if;
+  end loop;
+  return v_n;
+end;
+$$;
+revoke all on function public.owner_recorded_tx_count(uuid) from public;
+
 create or replace function public.prevent_trial_tin_farming()
 returns trigger
 language plpgsql
@@ -1232,15 +1547,11 @@ declare
   v_tin text;
   v_first_user uuid;
   v_is_admin boolean;
+  v_owner_role text;
   v_has_paid boolean;
+  v_first_established boolean;
 begin
   if v_owner is null then
-    return new;
-  end if;
-
-  v_tin := left(regexp_replace(coalesce(new.tin, ''), '\D', '', 'g'), 9);
-  if length(v_tin) < 9
-     or v_tin in ('000000000','111111111','222222222','333333333','444444444','555555555','666666666','777777777','888888888','999999999','123456789','987654321') then
     return new;
   end if;
 
@@ -1249,16 +1560,33 @@ begin
     return new;
   end if;
 
+  select lower(coalesce(p.user_role, '')) into v_owner_role
+  from public.profiles p where p.id = v_owner;
+
+  v_tin := left(regexp_replace(coalesce(new.tin, ''), '\D', '', 'g'), 9);
+
+  -- Reject obvious placeholder TINs for Business Owners so they cannot farm unlimited 14-day trials
+  if length(v_tin) >= 9
+     and (v_tin ~ '^(\d)\1{8}$' or v_tin in ('123456789', '987654321', '012345678')) then
+    if v_owner_role not in ('accountant', 'bookkeeper') then
+      raise exception 'Please enter a valid 9-digit BIR TIN (placeholder TINs such as 000-000-000 or 123-456-789 are not allowed).'
+        using errcode = 'P0001';
+    end if;
+    return new;
+  end if;
+
+  if length(v_tin) < 9 then
+    return new;
+  end if;
+
   -- For Accountant / Bookkeeper accounts, only check TIN trial-burning on their own
   -- primary workspace (first client), not when onboarding external clients whose
   -- Business Owners previously trialed CAPOTBOOKS.
-  if exists (
-    select 1 from public.profiles p
-    where p.id = v_owner and lower(coalesce(p.user_role, '')) in ('accountant', 'bookkeeper')
-  ) and exists (
-    select 1 from public.clients c
-    where c.user_id = v_owner and c.id is distinct from new.id
-  ) then
+  if v_owner_role in ('accountant', 'bookkeeper')
+     and exists (
+       select 1 from public.clients c
+       where c.user_id = v_owner and c.id is distinct from new.id
+     ) then
     return new;
   end if;
 
@@ -1271,16 +1599,26 @@ begin
     values (v_tin, v_owner)
     on conflict (tin_digits) do nothing;
   elsif v_first_user is distinct from v_owner then
+    -- M-01 anti-TIN-squatting: only expire v_owner's trial if the first claimant
+    -- genuinely used the product (>= 5 recorded transactions) or holds a paid plan.
     select exists (
       select 1 from public.account_modules m
-      where m.user_id = v_owner and m.expires_at > now()
-    ) into v_has_paid;
+      where m.user_id = v_first_user and m.expires_at > now()
+    ) or public.owner_recorded_tx_count(v_first_user) >= 5
+      into v_first_established;
 
-    if not v_has_paid then
-      perform set_config('capot.allow_billing_update', '1', true);
-      update public.profiles
-         set trial_ends_at = least(coalesce(trial_ends_at, now()), now())
-       where id = v_owner;
+    if coalesce(v_first_established, false) then
+      select exists (
+        select 1 from public.account_modules m
+        where m.user_id = v_owner and m.expires_at > now()
+      ) into v_has_paid;
+
+      if not coalesce(v_has_paid, false) then
+        perform set_config('capot.allow_billing_update', '1', true);
+        update public.profiles
+           set trial_ends_at = least(coalesce(trial_ends_at, now()), now())
+         where id = v_owner;
+      end if;
     end if;
   end if;
 
@@ -1532,5 +1870,133 @@ begin
         );
       end if;
     end loop;
+  end if;
+end $$;
+
+-- 14. Payment Request Integrity: prevent status spoofing & duplicate receipt/GCash reuse --
+do $$
+begin
+  if to_regclass('public.payment_requests') is not null then
+    alter table public.payment_requests add column if not exists gcash_reference_no text;
+    alter table public.payment_requests add column if not exists receipt_hash text;
+
+    create unique index if not exists uq_payment_requests_receipt_active
+      on public.payment_requests (receipt_url)
+      where receipt_url is not null and status <> 'rejected';
+
+    create unique index if not exists uq_payment_requests_gcash_ref_active
+      on public.payment_requests (upper(trim(gcash_reference_no)))
+      where nullif(trim(gcash_reference_no), '') is not null and status <> 'rejected';
+
+    create unique index if not exists uq_payment_requests_receipt_hash_active
+      on public.payment_requests (lower(trim(receipt_hash)))
+      where nullif(trim(receipt_hash), '') is not null and status <> 'rejected';
+  end if;
+end $$;
+
+create or replace function public.sanitize_payment_request_insert()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+begin
+  if v_uid is null or public.is_developer_or_admin(v_uid) then
+    return new;
+  end if;
+
+  if new.user_id is distinct from v_uid then
+    raise exception 'Cannot submit a payment request for another user.'
+      using errcode = '42501';
+  end if;
+
+  -- Force server-controlled review fields so clients cannot spoof status='approved'
+  new.status := 'pending';
+  new.reviewed_by := null;
+  new.reviewed_at := null;
+  new.admin_notes := null;
+  new.gcash_reference_no := nullif(upper(regexp_replace(coalesce(new.gcash_reference_no, ''), '\s+', '', 'g')), '');
+  new.receipt_hash := nullif(lower(trim(coalesce(new.receipt_hash, ''))), '');
+
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if to_regclass('public.payment_requests') is not null then
+    drop trigger if exists trg_sanitize_payment_request_insert on public.payment_requests;
+    create trigger trg_sanitize_payment_request_insert
+      before insert on public.payment_requests
+      for each row execute function public.sanitize_payment_request_insert();
+  end if;
+end $$;
+
+-- 15. Server-side storage.objects actual byte-size enforcement (blocks size=0 spoofing) --
+create or replace function public.enforce_storage_object_quota()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, storage
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_owner uuid;
+  v_limit_gb int;
+  v_used_bytes bigint;
+  v_obj_bytes bigint;
+begin
+  if v_uid is null or public.is_developer_or_admin(v_uid) then
+    return new;
+  end if;
+
+  -- Only enforce quota on user document/receipt buckets (allow payment proof uploads to 'receipts')
+  if coalesce(new.bucket_id, '') = 'receipts' then
+    return new;
+  end if;
+
+  v_owner := public.entitlement_owner(v_uid);
+  v_limit_gb := public.get_owner_storage_limit_gb(v_owner);
+  if v_limit_gb is null then
+    return new;
+  end if;
+
+  if v_limit_gb <= 0 then
+    raise exception 'Cloud file & receipt storage requires an active trial or paid plan. Upgrade in Plan & Billing.'
+      using errcode = 'P0001';
+  end if;
+
+  v_obj_bytes := greatest(0, coalesce((new.metadata->>'size')::bigint, 0));
+  select coalesce(sum(greatest(0, coalesce((o.metadata->>'size')::bigint, 0))), 0)
+    into v_used_bytes
+  from storage.objects o
+  where o.owner = v_owner
+    and coalesce(o.bucket_id, '') <> 'receipts';
+
+  if (v_used_bytes + v_obj_bytes) > (v_limit_gb::bigint * 1024 * 1024 * 1024) then
+    raise exception 'Cloud storage quota exceeded (% GB included). Upgrade your plan or add a +10 GB High-Volume Storage Pack in Plan & Billing.',
+      v_limit_gb
+      using errcode = 'P0001';
+  end if;
+
+  return new;
+end;
+$$;
+
+do $$
+begin
+  if to_regclass('storage.objects') is not null then
+    begin
+      drop trigger if exists trg_enforce_storage_object_quota on storage.objects;
+      create trigger trg_enforce_storage_object_quota
+        before insert on storage.objects
+        for each row execute function public.enforce_storage_object_quota();
+    exception when insufficient_privilege then
+      -- On hosted Supabase projects where storage.objects is owned by supabase_storage_admin,
+      -- app_files + sales/purchases triggers remain active as fallback.
+      null;
+    end;
   end if;
 end $$;
