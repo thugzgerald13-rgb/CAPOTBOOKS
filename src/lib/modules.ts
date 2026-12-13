@@ -50,8 +50,8 @@ export const PAID_MODULES: ModuleDef[] = [
   {
     id: 'reports',
     label: 'Financial Reports',
-    tagline: 'Statements and AFS-ready outputs',
-    includes: ['Balance Sheet', 'Profit & Loss', 'Cash Flow', 'Asset Lapsing', 'AFS drafts (Annual plan)'],
+    tagline: 'Management financial statements and depreciation schedules',
+    includes: ['Balance Sheet', 'Profit & Loss', 'Cash Flow', 'Asset Lapsing'],
     monthly: 249,
   },
   {
@@ -64,10 +64,11 @@ export const PAID_MODULES: ModuleDef[] = [
   {
     id: 'compliance',
     label: 'Tax & Compliance (Accountant Exclusive)',
-    tagline: 'BIR forms, RELIEF, Alphalist 1604-C/2316 and filing compliance',
+    tagline: 'BIR forms, RELIEF, Alphalist 1604-C/2316, and Audited Financial Statements (AFS)',
     includes: [
       'eBIRForms (1601, 2550, 1701, 1702…)',
       'RELIEF (SLSP) & Annual Alphalist 1604-C/E/F + 2316 (Annual plan)',
+      'Audited Financial Statements (AFS) drafts & schedules (Annual plan)',
       'EIS Center & Compliance Tracker',
       'Multi-client firm compliance workflows',
     ],
@@ -506,7 +507,7 @@ export function orderFromSelection(
 const ROUTE_MODULES: [RegExp, ModuleId][] = [
   [/^\/(journal-voucher|journal|ledger|subsidiary-ledger|aging-reports|bank-reconciliation|trialbalance|sales-journal|purchase-journal|cash-receipt|cash-disbursement|books)$/, 'accounting_books'],
   [/^\/(pl|balancesheet|cashflow|assetlapsing|reports)$/, 'reports'],
-  [/^\/afs-(financial-position|income-statements|equity-retained-earnings|cash-flows|notes|ppe)$/, 'reports'],
+  [/^\/afs-(financial-position|income-statements|equity-retained-earnings|cash-flows|notes|ppe)$/, 'compliance'],
   [/^\/billing$/, 'billing'],
   [/^\/(bir-forms|compliance-tracker|relief|alphalist|eis-center|taxnotes)$/, 'compliance'],
   [/^\/(inventory|bir-inventory-compliance)$/, 'inventory'],
