@@ -1,18 +1,12 @@
 -- ============================================================================
 -- loose_leaf_books_mode_edit_support.sql
 --
--- Adds per-client Books of Accounts Mode (`books_mode`: 'loose-leaf' | 'cas')
--- and updates `public.prevent_posted_record_mutation()` so that:
---   - Loose-Leaf clients (`books_mode = 'loose-leaf'`, default) can edit
---     non-voided posted records in `sales`, `purchases`, and `journal_vouchers`
---     within unlocked (open) accounting periods, with full audit logging.
---   - CAS / CBA clients (`books_mode = 'cas'`) retain strict BIR Annex B
---     (RMC No. 5-2021) immutability across all posted transaction tables.
---   - Already-voided records and locked periods remain strictly immutable in
---     both modes, and `billing_invoices` / `debit_credit_memos` keep their
---     existing BIR Annex B protection.
+-- Adds per-client Books of Accounts Mode (`books_mode`: 'loose-leaf' | 'cas'),
+-- updates `public.prevent_posted_record_mutation()` to allow open-period edits
+-- on `sales`, `purchases`, and `journal_vouchers` for Loose-Leaf clients, and
+-- adds recurring schedule columns to `journal_vouchers` and `purchases`.
 --
--- 100% additive & idempotent — safe to run on existing production databases.
+-- 100% additive & idempotent — safe to re-run on existing production databases.
 -- ============================================================================
 
 -- 1. Add `books_mode` column to `public.clients` (defaults to 'loose-leaf')
@@ -44,9 +38,9 @@ DECLARE
   v_old_core JSONB;
   v_new_core JSONB;
   v_books_mode TEXT := 'loose-leaf';
-  v_old_date TEXT;
-  v_new_date TEXT;
-  v_locked BOOLEAN := FALSE;
+  v_lock_date DATE;
+  v_old_date DATE;
+  v_new_date DATE;
   v_void_fields TEXT[] := ARRAY['is_voided', 'voided_at', 'voided_by', 'void_reason', 'updated_at', 'status'];
   v_billing_collection_fields TEXT[] := ARRAY[
     'status', 'amount_paid', 'payment_date', 'payment_reference', 'payment_method',
@@ -96,29 +90,32 @@ BEGIN
      LIMIT 1;
 
     IF coalesce(v_books_mode, 'loose-leaf') = 'loose-leaf' THEN
-      -- Enforce server-side accounting period locks if `accounting_period_locks` exists
+      -- Enforce server-side accounting period lock (`public.accounting_period_locks.lock_date`)
       IF to_regclass('public.accounting_period_locks') IS NOT NULL THEN
-        v_old_date := left(coalesce(to_jsonb(OLD)->>'date', ''), 10);
-        v_new_date := left(coalesce(to_jsonb(NEW)->>'date', ''), 10);
+        SELECT apl.lock_date
+          INTO v_lock_date
+          FROM public.accounting_period_locks apl
+         WHERE apl.client_id::TEXT = OLD.client_id::TEXT
+         LIMIT 1;
 
-        EXECUTE $q$
-          SELECT EXISTS (
-            SELECT 1
-            FROM public.accounting_period_locks apl
-            WHERE apl.client_id::TEXT = $1
-              AND coalesce(apl.is_locked, TRUE) = TRUE
-              AND (
-                ($2 <> '' AND $2 >= left(coalesce(apl.period_start::TEXT, ''), 10) AND $2 <= left(coalesce(apl.period_end::TEXT, ''), 10))
-                OR
-                ($3 <> '' AND $3 >= left(coalesce(apl.period_start::TEXT, ''), 10) AND $3 <= left(coalesce(apl.period_end::TEXT, ''), 10))
-              )
-          )
-        $q$
-        INTO v_locked
-        USING OLD.client_id::TEXT, v_old_date, v_new_date;
+        IF v_lock_date IS NOT NULL THEN
+          BEGIN
+            v_old_date := NULLIF(left(coalesce(to_jsonb(OLD)->>'date', ''), 10), '')::DATE;
+          EXCEPTION WHEN OTHERS THEN
+            v_old_date := NULL;
+          END;
 
-        IF v_locked THEN
-          RAISE EXCEPTION 'Editing % is blocked because the transaction date falls within a locked accounting period (RR No. 9-2009).', TG_TABLE_NAME;
+          BEGIN
+            v_new_date := NULLIF(left(coalesce(to_jsonb(NEW)->>'date', ''), 10), '')::DATE;
+          EXCEPTION WHEN OTHERS THEN
+            v_new_date := NULL;
+          END;
+
+          IF (v_old_date IS NOT NULL AND v_old_date <= v_lock_date)
+             OR (v_new_date IS NOT NULL AND v_new_date <= v_lock_date) THEN
+            RAISE EXCEPTION 'Editing % is blocked because the transaction date falls on or before the locked period date (%).', TG_TABLE_NAME, v_lock_date
+              USING ERRCODE = '55000';
+          END IF;
         END IF;
       END IF;
 

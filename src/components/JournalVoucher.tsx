@@ -303,7 +303,7 @@ export function JournalVoucher() {
       });
       showToast(previousVoucher ? 'Journal voucher updated' : 'Journal voucher saved');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to save journal voucher.';
+      const msg = (err as any)?.message || (err instanceof Error ? err.message : '') || 'Unable to save journal voucher.';
       showToast(msg);
       return;
     }
