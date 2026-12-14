@@ -3816,13 +3816,35 @@ export function AccountingProvider({
         }
 
         if (staleGeneratedIds.length) {
-          const { error } = await supabase
-            .from('journal_entries')
-            .delete()
-            .eq('client_id', rawCurrentClient.id)
-            .eq('journal_type', 'CDJ')
-            .in('id', staleGeneratedIds);
-          if (error) throw error;
+          // Delete in small batches; IDs containing ':' (e.g. cdj-auto:...) can trigger
+          // PostgREST 400 parse errors or URL-length limits inside .in('id', ...).
+          const safeInIds = staleGeneratedIds.filter((id) => !/[:,"()\s]/.test(id));
+          const specialIds = staleGeneratedIds.filter((id) => /[:,"()\s]/.test(id));
+          for (let i = 0; i < safeInIds.length; i += 25) {
+            const batch = safeInIds.slice(i, i + 25);
+            const { error } = await supabase
+              .from('journal_entries')
+              .delete()
+              .eq('client_id', rawCurrentClient.id)
+              .eq('journal_type', 'CDJ')
+              .in('id', batch);
+            if (error) throw error;
+          }
+          for (let i = 0; i < specialIds.length; i += 10) {
+            const batch = specialIds.slice(i, i + 10);
+            const results = await Promise.all(
+              batch.map((id) =>
+                supabase
+                  .from('journal_entries')
+                  .delete()
+                  .eq('client_id', rawCurrentClient.id)
+                  .eq('journal_type', 'CDJ')
+                  .eq('id', id)
+              )
+            );
+            const failed = results.find((r) => r.error);
+            if (failed?.error) throw failed.error;
+          }
         }
 
         if (!cancelled) {
@@ -3867,36 +3889,68 @@ export function AccountingProvider({
       'cdj-auto:misc-payment:',
     ];
 
-    const toDelete = (rawCurrentClient.cdjEntries || [])
-      .filter((entry: any) => {
-        if (!entry.auto) return false;
-        const id = String(entry.id);
-        const source = String(entry.autoSource || '');
-        return (
-          EXCLUDED_AUTO_SOURCES.has(source) ||
-          EXCLUDED_ID_PREFIXES.some(prefix => id.startsWith(prefix))
-        );
-      })
-      .map((entry: any) => String(entry.id));
+    const matchedEntries = (rawCurrentClient.cdjEntries || []).filter((entry: any) => {
+      if (!entry.auto) return false;
+      const id = String(entry.id);
+      const source = String(entry.autoSource || '');
+      return (
+        EXCLUDED_AUTO_SOURCES.has(source) ||
+        EXCLUDED_ID_PREFIXES.some(prefix => id.startsWith(prefix))
+      );
+    });
 
-    if (!toDelete.length) return;
+    if (!matchedEntries.length) return;
+
+    const matchedSources = Array.from(
+      new Set(
+        matchedEntries
+          .map((entry: any) => String(entry.autoSource || ''))
+          .filter((source) => EXCLUDED_AUTO_SOURCES.has(source))
+      )
+    );
+    const matchedPrefixes = EXCLUDED_ID_PREFIXES.filter((prefix) =>
+      matchedEntries.some((entry: any) => String(entry.id).startsWith(prefix))
+    );
+    const toDeleteSet = new Set(matchedEntries.map((entry: any) => String(entry.id)));
 
     let cancelled = false;
     void (async () => {
       try {
-        const { error } = await supabase
-          .from('journal_entries')
-          .delete()
-          .eq('client_id', clientId)
-          .eq('journal_type', 'CDJ')
-          .in('id', toDelete);
-
-        if (error) {
-          console.error('[CDJ Cleanup] Failed to remove legacy excluded entries:', error);
-          return;
+        if (matchedSources.length) {
+          const { error } = await supabase
+            .from('journal_entries')
+            .delete()
+            .eq('client_id', clientId)
+            .eq('journal_type', 'CDJ')
+            .eq('auto', true)
+            .in('auto_source', matchedSources);
+          if (error) {
+            console.error('[CDJ Cleanup] Failed to remove legacy excluded entries by source:', error);
+            return;
+          }
         }
+
+        for (const prefix of matchedPrefixes) {
+          const { error } = await supabase
+            .from('journal_entries')
+            .delete()
+            .eq('client_id', clientId)
+            .eq('journal_type', 'CDJ')
+            .eq('auto', true)
+            .like('id', `${prefix}%`);
+          if (error) {
+            console.error(`[CDJ Cleanup] Failed to remove legacy excluded entries (${prefix}):`, error);
+            return;
+          }
+        }
+
         if (!cancelled) {
-          console.info(`[CDJ Cleanup] Removed ${toDelete.length} legacy excluded auto entries from journal_entries`);
+          updateClientState(clientId, {
+            cdjEntries: (rawCurrentClient.cdjEntries || []).filter(
+              (entry: any) => !toDeleteSet.has(String(entry.id))
+            ),
+          } as any);
+          console.info(`[CDJ Cleanup] Removed ${toDeleteSet.size} legacy excluded auto entries from journal_entries`);
         }
       } catch (e) {
         console.error('[CDJ Cleanup] Error:', e);

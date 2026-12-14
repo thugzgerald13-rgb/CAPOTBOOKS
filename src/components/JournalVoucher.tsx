@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
 import { getNextDocumentSerial } from '../lib/documentSequences';
@@ -56,6 +56,54 @@ export function JournalVoucher() {
   const [attachments, setAttachments] = useState<JVAttachment[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (currentClientId) setTemplates(loadJVTemplates(currentClientId)); }, [currentClientId]);
+
+  const [voidTarget, setVoidTarget] = useState<JournalVoucherType | null>(null);
+  const [voidReason, setVoidReason] = useState('');
+  const [isVoiding, setIsVoiding] = useState(false);
+  const [showVoided, setShowVoided] = useState(false);
+  const [voidedLoading, setVoidedLoading] = useState(false);
+  const [voidedVouchers, setVoidedVouchers] = useState<Array<{
+    id: string;
+    date: string;
+    reference: string;
+    memo: string;
+    voidedAt: string | null;
+    voidReason: string | null;
+  }>>([]);
+
+  const loadVoidedVouchers = async () => {
+    if (!currentClientId) { setVoidedVouchers([]); return; }
+    setVoidedLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from('journal_vouchers')
+        .select('id, date, reference, memo, voided_at, void_reason')
+        .eq('client_id', currentClientId)
+        .eq('is_voided', true)
+        .order('voided_at', { ascending: false })
+        .limit(100);
+      if (error || !Array.isArray(data)) {
+        setVoidedVouchers([]);
+        return;
+      }
+      setVoidedVouchers(data.map((r: any) => ({
+        id: String(r.id),
+        date: String(r.date || ''),
+        reference: String(r.reference || ''),
+        memo: String(r.memo || ''),
+        voidedAt: r.voided_at || null,
+        voidReason: r.void_reason || null,
+      })));
+    } catch {
+      setVoidedVouchers([]);
+    } finally {
+      setVoidedLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (showVoided) void loadVoidedVouchers();
+  }, [showVoided, currentClientId]);
 
   if (!currentClient || !currentClientId) return null;
 
@@ -242,53 +290,6 @@ export function JournalVoucher() {
     }
   };
 
-  const [voidTarget, setVoidTarget] = useState<JournalVoucherType | null>(null);
-  const [voidReason, setVoidReason] = useState('');
-  const [isVoiding, setIsVoiding] = useState(false);
-  const [showVoided, setShowVoided] = useState(false);
-  const [voidedLoading, setVoidedLoading] = useState(false);
-  const [voidedVouchers, setVoidedVouchers] = useState<Array<{
-    id: string;
-    date: string;
-    reference: string;
-    memo: string;
-    voidedAt: string | null;
-    voidReason: string | null;
-  }>>([]);
-
-  const loadVoidedVouchers = async () => {
-    if (!currentClientId) { setVoidedVouchers([]); return; }
-    setVoidedLoading(true);
-    try {
-      const { data, error } = await supabase
-        .from('journal_vouchers')
-        .select('id, date, reference, memo, voided_at, void_reason')
-        .eq('client_id', currentClientId)
-        .eq('is_voided', true)
-        .order('voided_at', { ascending: false })
-        .limit(100);
-      if (error || !Array.isArray(data)) {
-        setVoidedVouchers([]);
-        return;
-      }
-      setVoidedVouchers(data.map((r: any) => ({
-        id: String(r.id),
-        date: String(r.date || ''),
-        reference: String(r.reference || ''),
-        memo: String(r.memo || ''),
-        voidedAt: r.voided_at || null,
-        voidReason: r.void_reason || null,
-      })));
-    } catch {
-      setVoidedVouchers([]);
-    } finally {
-      setVoidedLoading(false);
-    }
-  };
-
-  React.useEffect(() => {
-    if (showVoided) void loadVoidedVouchers();
-  }, [showVoided, currentClientId]);
 
   const openVoidModal = async (target: JournalVoucherType) => {
     if (!canJournalVoucherAction('delete')) { showToast('Your profile does not have permission to void journal vouchers.'); return; }
