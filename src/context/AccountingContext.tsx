@@ -161,6 +161,7 @@ const defaultBusinessProfile = (name: string): BusinessProfile => {
     taxpayerSubClassification: preselected?.taxpayerSubClassification || 'sole_proprietor',
     taxpayerTier: preselected?.taxpayerTier || 'micro',
     vatRegistrationType: preselected?.vatRegistrationType || 'vat',
+    booksMode: preselected?.booksMode || 'loose-leaf',
     incomeTaxRegime: preselected?.incomeTaxRegime || 'graduated_itemized',
     percentageTaxRate: preselected?.percentageTaxRate ?? 0.03,
     industry: preselected?.industry || 'general-services',
@@ -234,6 +235,7 @@ const buildMatchingClient = (profileData: BusinessProfile, existing: Client | un
     accountingType: profileData.accountingType || 'Calendar',
     fiscalMonthEnd: profileData.fiscalMonthEnd || 12,
     vatRegistrationType: profileData.vatRegistrationType || existing?.vatRegistrationType || 'vat',
+    booksMode: profileData.booksMode || existing?.booksMode || 'loose-leaf',
     industry,
     coaFormat,
     defaultAdvanceAccountId: existing?.defaultAdvanceAccountId,
@@ -373,14 +375,14 @@ const SNAPSHOTS_COLUMNS = 'report_type,data';
 // select('*') was shipping all of that on every client-list load and on
 // every single realtime row refresh. Project only what's mapped below.
 const CLIENTS_LIST_COLUMNS = 'id,name,tin,taxpayer_classification,registered_name,last_name,first_name,middle_name,trade_name,substreet,street,barangay,district,city,zip_code,rdo_code,phone,email,category,has_multiple_business_lines,accounting_type,fiscal_month_end,coa_format,industry,default_advance_account_id,default_advance_account_title,vat_registration_type,taxpayer_sub_classification,taxpayer_tier,income_tax_regime,deduction_method,percentage_tax_rate,additional_bir_forms';
-const CLIENTS_LIST_COLUMNS_EXTENDED = `${CLIENTS_LIST_COLUMNS},has_employees,is_top_withholding_agent`;
+const CLIENTS_LIST_COLUMNS_EXTENDED = `${CLIENTS_LIST_COLUMNS},has_employees,is_top_withholding_agent,books_mode`;
 const unsupportedClientCols = new Set<string>();
 
 const isMissingExtendedClientColError = (error: any): boolean => {
   if (!error) return false;
   const code = String(error.code || '');
   const msg = `${String(error.message || '')} ${String(error.details || '')} ${String(error.hint || '')}`.toLowerCase();
-  return code === '42703' || code === 'PGRST204' || msg.includes('has_employees') || msg.includes('is_top_withholding_agent') || msg.includes('does not exist') || msg.includes('could not find the');
+  return code === '42703' || code === 'PGRST204' || msg.includes('has_employees') || msg.includes('is_top_withholding_agent') || msg.includes('books_mode') || msg.includes('does not exist') || msg.includes('could not find the');
 };
 
 const extractMissingClientColName = (error: any): string | null => {
@@ -411,6 +413,7 @@ type CachedClientProfileFlags = {
   additionalBirForms?: string[];
   hasEmployees?: boolean;
   isTopWithholdingAgent?: boolean;
+  booksMode?: Client['booksMode'];
 };
 
 const readClientProfileFlags = (clientId: string): CachedClientProfileFlags | null => {
@@ -432,6 +435,7 @@ const writeClientProfileFlags = (clientId: string, flags: CachedClientProfileFla
       taxpayerClassification: flags.taxpayerClassification ?? prev.taxpayerClassification,
       taxpayerSubClassification: flags.taxpayerSubClassification !== undefined ? flags.taxpayerSubClassification : prev.taxpayerSubClassification,
       vatRegistrationType: flags.vatRegistrationType ?? prev.vatRegistrationType,
+      booksMode: flags.booksMode ?? prev.booksMode,
       incomeTaxRegime: flags.incomeTaxRegime !== undefined ? flags.incomeTaxRegime : prev.incomeTaxRegime,
       deductionMethod: flags.deductionMethod !== undefined ? flags.deductionMethod : prev.deductionMethod,
       percentageTaxRate: flags.percentageTaxRate !== undefined ? flags.percentageTaxRate : prev.percentageTaxRate,
@@ -460,6 +464,7 @@ const cacheClientMatrixFromRow = (clientId: string, row: Record<string, any>): v
     additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : undefined,
     hasEmployees: row.has_employees,
     isTopWithholdingAgent: row.is_top_withholding_agent ?? undefined,
+    booksMode: (row.books_mode as Client['booksMode']) || undefined,
   });
 };
 
@@ -472,9 +477,10 @@ const selectClientsRowsForOwner = async (ownerId: string) => {
       unsupportedClientCols.add(missingCol);
       continue;
     }
-    if (!unsupportedClientCols.has('has_employees') || !unsupportedClientCols.has('is_top_withholding_agent')) {
+    if (!unsupportedClientCols.has('has_employees') || !unsupportedClientCols.has('is_top_withholding_agent') || !unsupportedClientCols.has('books_mode')) {
       unsupportedClientCols.add('has_employees');
       unsupportedClientCols.add('is_top_withholding_agent');
+      unsupportedClientCols.add('books_mode');
       continue;
     }
     return res;
@@ -491,9 +497,10 @@ const selectSingleClientRow = async (clientId: string, ownerId: string) => {
       unsupportedClientCols.add(missingCol);
       continue;
     }
-    if (!unsupportedClientCols.has('has_employees') || !unsupportedClientCols.has('is_top_withholding_agent')) {
+    if (!unsupportedClientCols.has('has_employees') || !unsupportedClientCols.has('is_top_withholding_agent') || !unsupportedClientCols.has('books_mode')) {
       unsupportedClientCols.add('has_employees');
       unsupportedClientCols.add('is_top_withholding_agent');
+      unsupportedClientCols.add('books_mode');
       continue;
     }
     return res;
@@ -515,11 +522,13 @@ const upsertClientParentRow = async (rowWithExtendedCols: Record<string, any>) =
       delete payload[missingCol];
       continue;
     }
-    if ('has_employees' in payload || 'is_top_withholding_agent' in payload) {
+    if ('has_employees' in payload || 'is_top_withholding_agent' in payload || 'books_mode' in payload) {
       unsupportedClientCols.add('has_employees');
       unsupportedClientCols.add('is_top_withholding_agent');
+      unsupportedClientCols.add('books_mode');
       delete payload.has_employees;
       delete payload.is_top_withholding_agent;
+      delete payload.books_mode;
       continue;
     }
     return res;
@@ -547,11 +556,13 @@ const updateClientParentRow = async (id: string, rowWithExtendedCols: Record<str
       delete payload[missingCol];
       continue;
     }
-    if ('has_employees' in payload || 'is_top_withholding_agent' in payload) {
+    if ('has_employees' in payload || 'is_top_withholding_agent' in payload || 'books_mode' in payload) {
       unsupportedClientCols.add('has_employees');
       unsupportedClientCols.add('is_top_withholding_agent');
+      unsupportedClientCols.add('books_mode');
       delete payload.has_employees;
       delete payload.is_top_withholding_agent;
+      delete payload.books_mode;
       continue;
     }
     return res;
@@ -1005,7 +1016,7 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
     zip_code:client.zipCode||null,rdo_code:client.rdoCode||null,phone:client.phone||null,email:client.email||null,
     category:client.category||'private',has_multiple_business_lines:!!client.hasMultipleBusinessLines,
     accounting_type:client.accountingType||'Calendar',fiscal_month_end:client.fiscalMonthEnd||12,
-    coa_format:client.coaFormat||'numeric',industry:client.industry||'general-services',default_advance_account_id:client.defaultAdvanceAccountId||null,default_advance_account_title:client.defaultAdvanceAccountTitle||null,vat_registration_type:client.vatRegistrationType||null,taxpayer_sub_classification:client.taxpayerSubClassification||null,taxpayer_tier:client.taxpayerTier||null,income_tax_regime:client.incomeTaxRegime||null,deduction_method:client.deductionMethod||null,percentage_tax_rate:client.percentageTaxRate??null,additional_bir_forms:client.additionalBirForms||[],has_employees:client.hasEmployees ?? true,is_top_withholding_agent:client.isTopWithholdingAgent ?? null,updated_at:new Date().toISOString()
+    coa_format:client.coaFormat||'numeric',industry:client.industry||'general-services',default_advance_account_id:client.defaultAdvanceAccountId||null,default_advance_account_title:client.defaultAdvanceAccountTitle||null,vat_registration_type:client.vatRegistrationType||null,taxpayer_sub_classification:client.taxpayerSubClassification||null,taxpayer_tier:client.taxpayerTier||null,income_tax_regime:client.incomeTaxRegime||null,deduction_method:client.deductionMethod||null,percentage_tax_rate:client.percentageTaxRate??null,additional_bir_forms:client.additionalBirForms||[],has_employees:client.hasEmployees ?? true,is_top_withholding_agent:client.isTopWithholdingAgent ?? null,books_mode:client.booksMode||'loose-leaf',updated_at:new Date().toISOString()
   };
   const { error: parentError } = await upsertClientParentRow(parent);
   if (parentError) throw parentError;
@@ -1245,6 +1256,7 @@ export function AccountingProvider({
           additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : (cachedFlags?.additionalBirForms || []),
           hasEmployees: row.has_employees ?? cachedFlags?.hasEmployees ?? (isOwnerRow ? businessProfile?.hasEmployees : undefined) ?? true,
           isTopWithholdingAgent: row.is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? (isOwnerRow ? businessProfile?.isTopWithholdingAgent : undefined),
+          booksMode: (row.books_mode || cachedFlags?.booksMode || (isOwnerRow ? businessProfile?.booksMode : undefined) || 'loose-leaf') as Client['booksMode'],
           tinLibrary: normalized.tinLibrary ?? {customers:[], suppliers:[]},
           sales: normalized.sales ?? [], purchases: normalized.purchases ?? [], expenses: purchasesToExpenses(normalized.purchases ?? []),
           ...(normalized as any)
@@ -1536,6 +1548,7 @@ export function AccountingProvider({
             additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : (cachedFlags?.additionalBirForms || []),
             hasEmployees: row.has_employees ?? cachedFlags?.hasEmployees ?? (isOwnerRow ? businessProfile?.hasEmployees : undefined) ?? true,
             isTopWithholdingAgent: row.is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? (isOwnerRow ? businessProfile?.isTopWithholdingAgent : undefined),
+            booksMode: (row.books_mode || cachedFlags?.booksMode || (isOwnerRow ? businessProfile?.booksMode : undefined) || 'loose-leaf') as Client['booksMode'],
             tinLibrary: normalized.tinLibrary ?? {customers:[], suppliers:[]}, sales: normalized.sales ?? [], purchases: normalized.purchases ?? [], expenses: purchasesToExpenses(normalized.purchases ?? []), ...(normalized as any), __hydrated: isHydrated } as Client;
           return [row.id, client] as const;
         });
@@ -1742,7 +1755,8 @@ export function AccountingProvider({
                       percentageTaxRate: row.percentage_tax_rate ?? cachedFlags?.percentageTaxRate ?? existing.percentageTaxRate ?? undefined,
                       additionalBirForms: Array.isArray(row.additional_bir_forms) ? row.additional_bir_forms : (cachedFlags?.additionalBirForms || existing.additionalBirForms || []),
                       hasEmployees: (row as Record<string, any>).has_employees ?? cachedFlags?.hasEmployees ?? existing.hasEmployees ?? true,
-                      isTopWithholdingAgent: (row as Record<string, any>).is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? existing.isTopWithholdingAgent
+                      isTopWithholdingAgent: (row as Record<string, any>).is_top_withholding_agent ?? cachedFlags?.isTopWithholdingAgent ?? existing.isTopWithholdingAgent,
+                      booksMode: ((row as Record<string, any>).books_mode || cachedFlags?.booksMode || existing.booksMode || 'loose-leaf') as Client['booksMode']
                     } as Client };
                   });
                 });
@@ -2685,21 +2699,17 @@ export function AccountingProvider({
     if (!user || !clientId) return;
 
     // CASH PAYMENT vouchers should NOT be recorded in the General Journal.
-    // If this is a cash payment, clear any GJ entries and remove any previously
-    // persisted GJ entries for this voucher (in case it was edited from non-cash).
+    // Always clear any previously persisted GJ entries for this voucher before
+    // upserting updated GJ rows so Loose-Leaf edits never leave duplicate/stale lines.
     const isCashPayment = isCashPaymentVoucher(voucher);
-    let effectiveGjEntries = gjEntries;
-    if (isCashPayment) {
-      effectiveGjEntries = [];
-      // Delete any existing GJ entries for this voucher from the database
-      const { error: clearGjError } = await supabase
-        .from('journal_entries')
-        .delete()
-        .eq('client_id', clientId)
-        .eq('journal_type', 'GJ')
-        .eq('auto_source', `journal_voucher:${voucher.id}`);
-      if (clearGjError) throw clearGjError;
-    }
+    const effectiveGjEntries = isCashPayment ? [] : gjEntries;
+    const { error: clearGjError } = await supabase
+      .from('journal_entries')
+      .delete()
+      .eq('client_id', clientId)
+      .eq('journal_type', 'GJ')
+      .eq('auto_source', `journal_voucher:${voucher.id}`);
+    if (clearGjError) throw clearGjError;
 
     const voucherRow = { id: String(voucher.id), client_id: clientId, date: voucher.date || null, reference: voucher.reference || null, memo: voucher.memo || null };
     const { error: voucherError } = await supabase.from('journal_vouchers').upsert(voucherRow, { onConflict: 'id' });
@@ -2731,11 +2741,11 @@ export function AccountingProvider({
     }
     const vouchers = [...((clients[clientId]?.journalVouchers || []) as any[]).filter(v => String(v.id) !== String(voucher.id)), voucher];
     const gjExisting = (clients[clientId]?.gjEntries || []) as any[];
-    // For cash payments: strip all GJ entries linked to this voucher from client state
-    // For non-cash: merge as before
+    // Replace all GJ entries linked to this voucher in client state cleanly on every save/edit
+    const withoutThisVoucherGj = gjExisting.filter(e => e.autoSource !== `journal_voucher:${voucher.id}`);
     const nextGj = isCashPayment
-      ? gjExisting.filter(e => e.autoSource !== `journal_voucher:${voucher.id}`)
-      : [...gjExisting.filter(e => !effectiveGjEntries.some(g => String(g.id) === String(e.id))), ...effectiveGjEntries.map(e => ({ ...e, auto: true, autoSource: `journal_voucher:${voucher.id}` }))];
+      ? withoutThisVoucherGj
+      : [...withoutThisVoucherGj, ...effectiveGjEntries.map(e => ({ ...e, auto: true, autoSource: `journal_voucher:${voucher.id}` }))];
     updateClientState(clientId, { journalVouchers: vouchers, gjEntries: nextGj });
   };
 
@@ -3014,6 +3024,7 @@ export function AccountingProvider({
       additional_bir_forms: clientData.additionalBirForms || [],
       has_employees: clientData.hasEmployees ?? true,
       is_top_withholding_agent: clientData.isTopWithholdingAgent ?? null,
+      books_mode: clientData.booksMode || 'loose-leaf',
       updated_at: new Date().toISOString(),
     };
     const { error } = await updateClientParentRow(id, row);

@@ -416,10 +416,29 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       return;
     }
 
-    // BIR Annex B compliance: block silent in-place overwrite of posted sales.
-    if (embedded && editSale && editSale.id && !editSale.isVoided && !editSale.is_voided) {
-      showToast('Posted sales cannot be modified in place (BIR Annex B). Void this entry or issue a Credit/Debit Memo instead.');
-      return;
+    // Loose-Leaf vs CAS/CBA edit policy:
+    // - Voided entries are always immutable.
+    // - CAS / CBA mode enforces strict BIR Annex B no-in-place-edit immutability.
+    // - Loose-Leaf mode allows editing posted sales in unlocked (open) periods with audit logging.
+    const isEditingPostedSale = Boolean(embedded && editSale && editSale.id);
+    if (isEditingPostedSale) {
+      if (editSale.isVoided || editSale.is_voided) {
+        showToast('Voided sales cannot be modified.');
+        return;
+      }
+      if (currentClient.booksMode === 'cas') {
+        showToast('Posted sales cannot be modified in place (CAS / BIR Annex B). Void this entry or issue a Credit/Debit Memo instead.');
+        return;
+      }
+      const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+      if (editSale.date && isDateInLockedPeriod(currentClientId, String(editSale.date))) {
+        showToast(`Edit blocked: original date (${editSale.date}) is in a locked accounting period.`);
+        return;
+      }
+      if (isDateInLockedPeriod(currentClientId, date)) {
+        showToast(`Edit blocked: ${date} falls within a locked accounting period.`);
+        return;
+      }
     }
 
     // UTC-safe ISO date parsing (prevents timezone month shifts on the 1st of the month)
@@ -483,6 +502,23 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         }
 
         await saveSale(String(newSale.id), newSale);
+        if (isEditingPostedSale && editSale) {
+          try {
+            const { logAudit } = await import('../lib/accessControl');
+            logAudit({
+              userEmail: 'accountant',
+              action: 'UPDATE_SALE',
+              entity: 'sale',
+              entityId: String(newSale.id),
+              clientId: currentClientId,
+              beforeData: { date: editSale.date, ref: editSale.ref, buyerName: editSale.buyerName, amount: editSale.amount, vatType: editSale.vatType, incomeType: editSale.incomeType },
+              afterData: { date: newSale.date, ref: newSale.ref, buyerName: newSale.buyerName, amount: newSale.amount, vatType: newSale.vatType, incomeType: newSale.incomeType },
+              details: `Edited posted sale ${newSale.ref} (${newSale.date}) in Loose-Leaf mode`,
+            });
+          } catch {
+            // Best-effort audit log
+          }
+        }
 
         // Auto-save / update this customer in the TIN library (TIN + name + address).
         // `tinDigits` is already declared above — reuse it (a second `const`

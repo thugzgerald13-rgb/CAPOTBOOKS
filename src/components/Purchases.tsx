@@ -663,6 +663,29 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     }
     if (!currentClient || !currentClientId) return;
 
+    const existingToEdit = editingExisting
+      ? (currentClient.purchases || []).find(p => String(p.id) === editingPurchaseId)
+      : undefined;
+    if (editingExisting) {
+      if ((existingToEdit as any)?.isVoided || (existingToEdit as any)?.is_voided) {
+        showToast('Voided expenses cannot be modified.');
+        return;
+      }
+      if (currentClient.booksMode === 'cas') {
+        showToast('Posted expenses cannot be modified in place (CAS / BIR Annex B). Void this entry or record an adjusting entry instead.');
+        return;
+      }
+      const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+      if (existingToEdit?.date && isDateInLockedPeriod(currentClientId, String(existingToEdit.date))) {
+        showToast(`Edit blocked: original date (${existingToEdit.date}) is in a locked accounting period.`);
+        return;
+      }
+      if (date && isDateInLockedPeriod(currentClientId, date)) {
+        showToast(`Edit blocked: ${date} falls within a locked accounting period.`);
+        return;
+      }
+    }
+
     const savingMulti = isOtherPayments && multipleEntries;
     const resolveCoaId = (title: string) => {
       const target = String(title || '').trim().toLowerCase();
@@ -889,6 +912,23 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     setSaving(true);
     try {
       await savePurchase(String(purchaseData.id), purchaseData);
+      if (editingExisting && existingToEdit) {
+        try {
+          const { logAudit } = await import('../lib/accessControl');
+          logAudit({
+            userEmail: 'accountant',
+            action: 'UPDATE_PURCHASE',
+            entity: 'purchase',
+            entityId: String(purchaseData.id),
+            clientId: currentClientId,
+            beforeData: { date: existingToEdit.date, invoiceNo: existingToEdit.invoiceNo, supplierName: existingToEdit.supplierName, grossAmount: computePurchaseGross(existingToEdit), accountTitle: existingToEdit.accountTitle },
+            afterData: { date: purchaseData.date, invoiceNo: purchaseData.invoiceNo, supplierName: purchaseData.supplierName, grossAmount: computePurchaseGross(purchaseData), accountTitle: purchaseData.accountTitle },
+            details: `Edited posted expense ${purchaseData.invoiceNo || purchaseData.id} (${purchaseData.date}) in Loose-Leaf mode`,
+          });
+        } catch {
+          // Best-effort audit log
+        }
+      }
       showToast(editingExisting ? 'Expense entry updated' : 'Expense entry added');
       if (embedded) { onSaved?.(); return; }
       resetForm();
@@ -1697,7 +1737,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                             ₱{formatPeso(rowGross)}
                           </td>
                           <td className="px-3 py-2.5 text-center">
-                            {canPurchaseAction('edit') && (
+                            {canPurchaseAction('edit') && currentClient.booksMode !== 'cas' && (
                               <button
                                 type="button"
                                 onClick={() => {

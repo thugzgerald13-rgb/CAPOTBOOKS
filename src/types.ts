@@ -230,6 +230,8 @@ export type IncomeTaxRegime =
 
 export type DeductionMethod = 'itemized' | 'osd' | 'osd_40' | 'none' | 'none_8_percent';
 
+export type BooksRegistrationMode = 'loose-leaf' | 'cas';
+
 export interface Client {
   id: string;
   userId?: string;
@@ -274,6 +276,8 @@ export interface Client {
   defaultAdvanceAccountTitle?: string;
   // BIR VAT registration type — drives whether the RELIEF (SLSP) module is available.
   vatRegistrationType?: VatRegistrationType;
+  // BIR Books of Accounts registration mode: Loose-Leaf allows open-period edits on Income/Expenses/JV; CAS enforces strict Annex B immutability.
+  booksMode?: BooksRegistrationMode;
   tinLibrary: {
     customers: TinEntry[];
     suppliers: TinEntry[];
@@ -550,6 +554,7 @@ export interface BusinessProfile {
   fiscalMonthEnd?: number;
   // BIR VAT registration type — drives whether the RELIEF (SLSP) module is available.
   vatRegistrationType?: VatRegistrationType;
+  booksMode?: BooksRegistrationMode;
 }
 
 export interface ProfitAndLossLine {

@@ -5,7 +5,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { useAuth } from '../context/AuthContext';
 import { Users, TrendingUp, Key, Lightbulb, BookOpen, BookText, LineChart, Scale, Plus, Building2, Save, X, RotateCcw, Library, FileText, Receipt, ShoppingCart, Banknote, Wallet, CreditCard, Trash2, Pencil, Upload, Download, Lock, Loader2, CheckCircle2, AlertTriangle, FileImage, Clock3, Search, ArrowRight, ChevronDown, ChevronUp } from 'lucide-react';
-import { Client, BusinessProfile, ClientIndustry, VatRegistrationType, TaxpayerSubClassification, TaxpayerSizeTier, IncomeTaxRegime, DeductionMethod } from '../types';
+import { Client, BusinessProfile, ClientIndustry, VatRegistrationType, BooksRegistrationMode, TaxpayerSubClassification, TaxpayerSizeTier, IncomeTaxRegime, DeductionMethod } from '../types';
 import { RDO_CODES , generateCSV } from '../lib/utils';
 import { resolveBusinessWorkflow, computeBusinessTax, computeIncomeTaxByRegime } from '../lib/taxEngine';
 import { supabase } from '../lib/supabase';
@@ -678,6 +678,22 @@ export function Extras() {
                   <option value="zero-rated">Zero-Rated (0% Output VAT + Input VAT Credit — Form 2550Q + RELIEF)</option>
                 </select>
                 <p className="text-[10px] text-slate-400 mt-1">RELIEF (SLSP) filing is available only for VAT-Registered and Zero-Rated taxpayers. Selecting Non-VAT or VAT Exempt will hide and lock the RELIEF module.</p>
+              </div>
+
+              <div className="mb-4">
+                <label className="form-label">Books of Accounts Mode (BIR):</label>
+                <select
+                  value={editingClient.booksMode || 'loose-leaf'}
+                  onChange={e => {
+                    const mode = e.target.value as BooksRegistrationMode;
+                    setEditingClient(current => current ? { ...current, booksMode: mode } : current);
+                  }}
+                  className="form-input"
+                >
+                  <option value="loose-leaf">Loose-Leaf / Manual Books (Allow editing Income, Expenses &amp; JV in open periods)</option>
+                  <option value="cas">CAS / CBA — BIR Annex B Strict Immutability (Void or Credit/Debit Memo only)</option>
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">Loose-Leaf mode lets authorized users edit posted Income, Expenses, and Journal Vouchers in unlocked periods with full audit logging. Switch to CAS / CBA for strict BIR Annex B no-edit immutability.</p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 mb-4">
@@ -1436,6 +1452,22 @@ export function Extras() {
                   <option value="zero-rated">Zero-Rated (0% Output VAT + Input VAT Credit — Form 2550Q + RELIEF)</option>
                 </select>
                 <p className="text-[10px] text-slate-400 mt-1">RELIEF (SLSP) filing is available only for VAT-Registered and Zero-Rated taxpayers. Selecting Non-VAT or VAT Exempt will hide and lock the RELIEF module.</p>
+              </div>
+
+              <div className="mb-4">
+                <label className="form-label">Books of Accounts Mode (BIR):</label>
+                <select
+                  value={editingBusiness.booksMode || 'loose-leaf'}
+                  onChange={e => {
+                    const mode = e.target.value as BooksRegistrationMode;
+                    setEditingBusiness(current => ({ ...current, booksMode: mode }));
+                  }}
+                  className="form-input"
+                >
+                  <option value="loose-leaf">Loose-Leaf / Manual Books (Allow editing Income, Expenses &amp; JV in open periods)</option>
+                  <option value="cas">CAS / CBA — BIR Annex B Strict Immutability (Void or Credit/Debit Memo only)</option>
+                </select>
+                <p className="text-[10px] text-slate-400 mt-1">Loose-Leaf mode allows editing posted Income, Expenses, and Journal Vouchers in open periods (with audit trail). Select CAS / CBA for strict BIR Annex B immutability.</p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 mb-4">
