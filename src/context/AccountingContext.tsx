@@ -334,13 +334,67 @@ const purchasesToExpenses = (purchases: any[] = []) => purchases.map((p:any) => 
 // 19 tables on every single client load, which is pure wasted PostgREST
 // egress. Each list below is exactly the set of columns actually consumed
 // further down in this function.
-const PURCHASES_COLUMNS = 'id,dat_month_year,date,payment_method,check_number,bank_name,invoice_no,supplier_name,supplier_address,supplier_tin,amount,vat_type,account_title,transaction_details,input_tax,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,entry_source,payment_entries,created_at';
+const PURCHASES_BASE_COLUMNS = 'id,dat_month_year,date,payment_method,check_number,bank_name,invoice_no,supplier_name,supplier_address,supplier_tin,amount,vat_type,account_title,transaction_details,input_tax,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,entry_source,payment_entries,created_at';
+const PURCHASES_COLUMNS = `${PURCHASES_BASE_COLUMNS},is_recurring,recurrence_frequency,next_date,parent_purchase_id`;
 const SALES_COLUMNS = 'id,dat_month_year,date,ref,payment_type,buyer_tin,buyer_name,buyer_address,vat_type,amount,net_of_vat,output_tax,income_type,description,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount';
 const COA_COLUMNS_COLUMNS = 'id,name,is_system';
 const COA_ACCOUNTS_COLUMNS = 'id,name,type,normal_side,parent_id,hidden,opening_balance,custom_values';
 const JOURNAL_COLUMNS_COLUMNS = 'id,journal_type,name,type,category,is_system';
 const JOURNAL_ENTRIES_COLUMNS = 'id,journal_type,values,auto,auto_source';
-const JOURNAL_VOUCHERS_COLUMNS = 'id,date,reference,memo';
+const JOURNAL_VOUCHERS_BASE_COLUMNS = 'id,date,reference,memo';
+const JOURNAL_VOUCHERS_COLUMNS = `${JOURNAL_VOUCHERS_BASE_COLUMNS},is_recurring,recurrence_frequency,next_date,parent_voucher_id`;
+
+type RecurringMeta = {
+  isRecurring: boolean;
+  recurrenceFrequency?: 'Monthly' | 'Quarterly' | 'Annually';
+  nextDate?: string;
+  parentId?: string;
+};
+
+const unsupportedRecurringTables = new Set<string>();
+
+const isMissingRecurringColError = (error: any): boolean => {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = `${String(error.message || '')} ${String(error.details || '')} ${String(error.hint || '')}`.toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    msg.includes('is_recurring') ||
+    msg.includes('recurrence_frequency') ||
+    msg.includes('next_date') ||
+    msg.includes('parent_voucher_id') ||
+    msg.includes('parent_purchase_id')
+  );
+};
+
+const readRecurringMetaMap = (kind: 'jv' | 'purchase', clientId?: string | null): Record<string, RecurringMeta> => {
+  if (!clientId) return {};
+  try {
+    const raw = localStorage.getItem(`capot.recurringMeta.${kind}.${clientId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, RecurringMeta>) : {};
+  } catch {
+    return {};
+  }
+};
+
+const writeRecurringMeta = (kind: 'jv' | 'purchase', clientId: string, id: string, meta: RecurringMeta | null): void => {
+  if (!clientId || !id) return;
+  try {
+    const key = `capot.recurringMeta.${kind}.${clientId}`;
+    const prev = readRecurringMetaMap(kind, clientId);
+    if (!meta || (!meta.isRecurring && !meta.parentId)) {
+      delete prev[String(id)];
+    } else {
+      prev[String(id)] = meta;
+    }
+    localStorage.setItem(key, JSON.stringify(prev));
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+};
 const JOURNAL_VOUCHER_LINES_COLUMNS = 'id,journal_voucher_id,account_id,account_name,debit,credit';
 const INVENTORY_COLUMNS_COLUMNS = 'id,label';
 const INVENTORY_ITEMS_COLUMNS = 'id,code,name,sku,description,category,unit_of_measure,cost_price,selling_price,stock_level,reorder_point,location,custom_fields';
@@ -682,7 +736,14 @@ export const clearAllLocalTenantCaches = () => {
 };
 registerTenantCacheCleaner(clearAllLocalTenantCaches);
 
-const mapPurchaseRow = (r: any, fallbackCreatedAt?: string) => ({
+const mapPurchaseRow = (r: any, fallbackCreatedAt?: string, clientId?: string) => {
+  const cachedRec = clientId ? readRecurringMetaMap('purchase', clientId)[String(r.id)] : undefined;
+  const hasDbRec = r.is_recurring !== undefined && r.is_recurring !== null;
+  const isRecurring = hasDbRec ? !!r.is_recurring : !!cachedRec?.isRecurring;
+  const recurrenceFrequency = (r.recurrence_frequency || (isRecurring ? cachedRec?.recurrenceFrequency : undefined)) || undefined;
+  const nextDate = (r.next_date ? rowDate(r.next_date) : (isRecurring ? cachedRec?.nextDate : undefined)) || undefined;
+  const parentPurchaseId = r.parent_purchase_id || cachedRec?.parentId || undefined;
+  return {
   id: Number(r.id) || r.id,
   createdAt: r.created_at || fallbackCreatedAt || undefined,
   datMonthYear: r.dat_month_year || '',
@@ -719,7 +780,10 @@ const mapPurchaseRow = (r: any, fallbackCreatedAt?: string) => ({
   ...(Array.isArray(r.payment_entries) && r.payment_entries.length > 1
     ? { paymentEntries: r.payment_entries, otherPaymentEntries: r.payment_entries }
     : {}),
-});
+  ...(isRecurring ? { isRecurring: true, recurrenceFrequency, nextDate } : { isRecurring: false }),
+  ...(parentPurchaseId ? { parentPurchaseId } : {}),
+  };
+};
 
 const mapSaleRow = (r: any) => ({
   id: Number(r.id) || r.id,
@@ -838,18 +902,35 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     columns: string,
     sinceCursor?: string,
   ): Promise<{ data: any[]; error: any }> => {
+    let activeColumns = columns;
+    if (unsupportedRecurringTables.has(table)) {
+      if (table === 'purchases') activeColumns = PURCHASES_BASE_COLUMNS;
+      else if (table === 'journal_vouchers') activeColumns = JOURNAL_VOUCHERS_BASE_COLUMNS;
+    }
     const all: any[] = [];
     let offset = 0;
     while (true) {
       let query = supabase
         .from(table)
-        .select(columns)
+        .select(activeColumns)
         .eq('client_id', clientId)
         .order('id', { ascending: true })
         .range(offset, offset + PAGE_SIZE - 1);
       if (sinceCursor) query = query.gte('updated_at', sinceCursor);
       const { data, error } = await query;
-      if (error) return { data: all, error };
+      if (error) {
+        if (
+          offset === 0 &&
+          (table === 'purchases' || table === 'journal_vouchers') &&
+          activeColumns.includes('is_recurring') &&
+          isMissingRecurringColError(error)
+        ) {
+          unsupportedRecurringTables.add(table);
+          activeColumns = table === 'purchases' ? PURCHASES_BASE_COLUMNS : JOURNAL_VOUCHERS_BASE_COLUMNS;
+          continue;
+        }
+        return { data: all, error };
+      }
       const batch = data || [];
       all.push(...batch);
       if (batch.length < PAGE_SIZE) break;
@@ -967,7 +1048,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   jvlRows.forEach((r:any) => { const a=linesByVoucher.get(r.journal_voucher_id)||[]; a.push({ id:strId(r.id), accountId:r.account_id||'', accountName:r.account_name||'', debit:Number(r.debit||0), credit:Number(r.credit||0) }); linesByVoucher.set(r.journal_voucher_id,a); });
 
   const result: Partial<Client> = {
-    purchases: pRows.map((r: any) => mapPurchaseRow(r)),
+    purchases: pRows.map((r: any) => mapPurchaseRow(r, undefined, clientId)),
     sales: sRows.map((r: any) => mapSaleRow(r)),
      expenses: purchasesToExpenses(pRows),
     coaColumns: ccRows.map((r:any) => ({ id:strId(r.id), name:r.name, isSystem:!!r.is_system })),
@@ -982,7 +1063,23 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     sjColumns: jcRows.filter((r:any)=>r.journal_type==='SJ').map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,category:r.category,isSystem:!!r.is_system})),
     sjEntries: jeRows.filter((r:any)=>r.journal_type==='SJ').map((r:any)=>({id:strId(r.id),values:r.values||{},auto:!!r.auto,autoSource:r.auto_source})),
     gjEntries: jeRows.filter((r:any)=>r.journal_type==='GJ').map((r:any)=>({id:strId(r.id),values:r.values||{},auto:!!r.auto,autoSource:r.auto_source})),
-    journalVouchers: jvRows.map((r:any)=>({id:strId(r.id),date:rowDate(r.date),reference:r.reference||'',memo:r.memo||'',lines:linesByVoucher.get(r.id)||[]})),
+    journalVouchers: jvRows.map((r: any) => {
+      const cachedRec = readRecurringMetaMap('jv', clientId)[strId(r.id)];
+      const hasDbRec = r.is_recurring !== undefined && r.is_recurring !== null;
+      const isRecurring = hasDbRec ? !!r.is_recurring : !!cachedRec?.isRecurring;
+      const recurrenceFrequency = (r.recurrence_frequency || (isRecurring ? cachedRec?.recurrenceFrequency : undefined)) || undefined;
+      const nextDate = (r.next_date ? rowDate(r.next_date) : (isRecurring ? cachedRec?.nextDate : undefined)) || undefined;
+      const parentVoucherId = r.parent_voucher_id || cachedRec?.parentId || undefined;
+      return {
+        id: strId(r.id),
+        date: rowDate(r.date),
+        reference: r.reference || '',
+        memo: r.memo || '',
+        lines: linesByVoucher.get(r.id) || [],
+        ...(isRecurring ? { isRecurring: true, recurrenceFrequency, nextDate } : { isRecurring: false }),
+        ...(parentVoucherId ? { parentVoucherId } : {}),
+      };
+    }),
     inventoryColumns: icRows.map((r:any)=>({id:strId(r.id),label:r.label})),
     inventoryItems: iiRows.map((r:any)=>({id:strId(r.id),code:r.code,name:r.name,sku:r.sku||'',description:r.description,category:r.category,unitOfMeasure:r.unit_of_measure,costPrice:Number(r.cost_price||0),sellingPrice:Number(r.selling_price||0),stockLevel:Number(r.stock_level||0),reorderPoint:Number(r.reorder_point||0),location:r.location,customFields:r.custom_fields||{}})),
     inventoryMovements: imRows.map((r:any)=>({id:strId(r.id),itemId:r.item_id||'',itemName:r.item_name||'',itemCode:r.item_code||'',date:rowDate(r.date),type:r.type,qty:Number(r.qty||0),unitCost:Number(r.unit_cost||0),totalValue:Number(r.total_value||0),reference:r.reference||'',notes:r.notes})),
@@ -1658,7 +1755,7 @@ export function AccountingProvider({
                 next.expenses = purchasesToExpenses(next.purchases || []);
               } else {
                 const prevCreatedAt = current.purchases?.find((p: any) => String(p.id) === rowId)?.createdAt;
-                replaceRow('purchases', mapPurchaseRow(row, prevCreatedAt));
+                replaceRow('purchases', mapPurchaseRow(row, prevCreatedAt, clientId));
                 next.expenses = purchasesToExpenses(next.purchases || []);
               }
             } else if (table === 'sales') {
@@ -1691,9 +1788,22 @@ export function AccountingProvider({
               if (eventType === 'DELETE') {
                 replaceRow('journalVouchers', null);
               } else {
-                const existingLines = (current.journalVouchers || []).find((v: any) => String(v.id) === rowId)?.lines || [];
+                const existingJv = (current.journalVouchers || []).find((v: any) => String(v.id) === rowId) as any;
+                const existingLines = existingJv?.lines || [];
+                const cachedRec = readRecurringMetaMap('jv', clientId)[rowId];
+                const hasDbRec = row.is_recurring !== undefined && row.is_recurring !== null;
+                const isRecurring = hasDbRec ? !!row.is_recurring : (existingJv?.isRecurring ?? !!cachedRec?.isRecurring);
+                const recurrenceFrequency = row.recurrence_frequency || (isRecurring ? (existingJv?.recurrenceFrequency || cachedRec?.recurrenceFrequency) : undefined);
+                const nextDate = (row.next_date ? rowDate(row.next_date) : undefined) || (isRecurring ? (existingJv?.nextDate || cachedRec?.nextDate) : undefined);
+                const parentVoucherId = row.parent_voucher_id || existingJv?.parentVoucherId || cachedRec?.parentId || undefined;
                 replaceRow('journalVouchers', {
-                  id: String(row.id), date: rowDate(row.date), reference: row.reference || '', memo: row.memo || '', lines: existingLines
+                  id: String(row.id),
+                  date: rowDate(row.date),
+                  reference: row.reference || '',
+                  memo: row.memo || '',
+                  lines: existingLines,
+                  ...(isRecurring ? { isRecurring: true, recurrenceFrequency, nextDate } : { isRecurring: false }),
+                  ...(parentVoucherId ? { parentVoucherId } : {}),
                 });
               }
             } else if (table === 'journal_voucher_lines') {
@@ -2711,8 +2821,27 @@ export function AccountingProvider({
       .eq('auto_source', `journal_voucher:${voucher.id}`);
     if (clearGjError) throw clearGjError;
 
-    const voucherRow = { id: String(voucher.id), client_id: clientId, date: voucher.date || null, reference: voucher.reference || null, memo: voucher.memo || null };
-    const { error: voucherError } = await supabase.from('journal_vouchers').upsert(voucherRow, { onConflict: 'id' });
+    const isRecurring = Boolean(voucher.isRecurring);
+    const recurrenceFrequency = isRecurring ? (voucher.recurrenceFrequency || 'Monthly') : null;
+    const nextDate = isRecurring ? (voucher.nextDate || null) : null;
+    const parentVoucherId = voucher.parentVoucherId ? String(voucher.parentVoucherId) : null;
+    writeRecurringMeta('jv', clientId, String(voucher.id), isRecurring || parentVoucherId ? {
+      isRecurring,
+      recurrenceFrequency: (recurrenceFrequency || undefined) as any,
+      nextDate: nextDate || undefined,
+      parentId: parentVoucherId || undefined,
+    } : null);
+
+    const baseVoucherRow = { id: String(voucher.id), client_id: clientId, date: voucher.date || null, reference: voucher.reference || null, memo: voucher.memo || null };
+    const fullVoucherRow = unsupportedRecurringTables.has('journal_vouchers')
+      ? baseVoucherRow
+      : { ...baseVoucherRow, is_recurring: isRecurring, recurrence_frequency: recurrenceFrequency, next_date: nextDate, parent_voucher_id: parentVoucherId };
+    let { error: voucherError } = await supabase.from('journal_vouchers').upsert(fullVoucherRow, { onConflict: 'id' });
+    if (voucherError && !unsupportedRecurringTables.has('journal_vouchers') && isMissingRecurringColError(voucherError)) {
+      unsupportedRecurringTables.add('journal_vouchers');
+      const retry = await supabase.from('journal_vouchers').upsert(baseVoucherRow, { onConflict: 'id' });
+      voucherError = retry.error;
+    }
     if (voucherError) throw voucherError;
     const lineRows = (voucher.lines || []).map((l: any) => ({ id: String(l.id), client_id: clientId, journal_voucher_id: String(voucher.id), account_id: l.accountId || null, account_name: l.accountName || null, debit: Number(l.debit || 0), credit: Number(l.credit || 0) }));
     const { data: oldLines, error: oldLinesError } = await supabase.from('journal_voucher_lines').select('id').eq('client_id', clientId).eq('journal_voucher_id', String(voucher.id));
@@ -3197,7 +3326,32 @@ export function AccountingProvider({
     } else if (purchase._clearSplit || (Array.isArray(existingPurchase?.paymentEntries) && existingPurchase.paymentEntries.length > 1)) {
       row.payment_entries = null;
     }
-    const { error } = await supabase.from('purchases').upsert(row, { onConflict: 'id' });
+    const pIsRecurring = Boolean(purchase.isRecurring);
+    const pRecurrenceFrequency = pIsRecurring ? (purchase.recurrenceFrequency || 'Monthly') : null;
+    const pNextDate = pIsRecurring ? (purchase.nextDate || null) : null;
+    const pParentId = purchase.parentPurchaseId ? String(purchase.parentPurchaseId) : null;
+    writeRecurringMeta('purchase', currentClientId, String(id), pIsRecurring || pParentId ? {
+      isRecurring: pIsRecurring,
+      recurrenceFrequency: (pRecurrenceFrequency || undefined) as any,
+      nextDate: pNextDate || undefined,
+      parentId: pParentId || undefined,
+    } : null);
+    if (!unsupportedRecurringTables.has('purchases')) {
+      row.is_recurring = pIsRecurring;
+      row.recurrence_frequency = pRecurrenceFrequency;
+      row.next_date = pNextDate;
+      row.parent_purchase_id = pParentId;
+    }
+    let { error } = await supabase.from('purchases').upsert(row, { onConflict: 'id' });
+    if (error && !unsupportedRecurringTables.has('purchases') && isMissingRecurringColError(error)) {
+      unsupportedRecurringTables.add('purchases');
+      delete row.is_recurring;
+      delete row.recurrence_frequency;
+      delete row.next_date;
+      delete row.parent_purchase_id;
+      const retry = await supabase.from('purchases').upsert(row, { onConflict: 'id' });
+      error = retry.error;
+    }
     if (error) throw error;
     invalidateQueries('purchases', currentClientId).catch(() => {});
     await recordNormalizedMutation('purchases', currentClientId, 'put', row);

@@ -6,7 +6,8 @@ import { Modal } from './ui/Modal';
 import { Combobox } from './ui/Combobox';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS, getLocalTodayIso } from '../lib/utils';
-import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock } from 'lucide-react';
+import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw } from 'lucide-react';
+import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
 import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
@@ -204,6 +205,8 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
 
   // Track the edited record by its real ID instead of a fragile list index.
   const [editingPurchaseId, setEditingPurchaseId] = useState<string | null>(null);
+  const [isRecurring, setIsRecurring] = useState(false);
+  const [recurrenceFrequency, setRecurrenceFrequency] = useState<RecurrenceFrequency>('Monthly');
   const [saving, setSaving] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -460,6 +463,8 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     setTransactionDetails(p.transactionDetails || '');
     setAttachment(attachmentFromStored(p.attachment));
     setSequenceNumber(p.sequenceNumber || 1);
+    setIsRecurring(Boolean(p.isRecurring));
+    setRecurrenceFrequency((p.recurrenceFrequency as RecurrenceFrequency) || 'Monthly');
     setEditingPurchaseId(String(p.id));
   };
 
@@ -508,6 +513,8 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     setInputTax(0);
     setAttachment(null);
     setAttachmentBusy(false);
+    setIsRecurring(false);
+    setRecurrenceFrequency('Monthly');
     setSequenceNumber(periodPurchases.length + 1);
   };
 
@@ -893,6 +900,9 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       } : {}),
       inputTax: isOtherPayments ? 0 : inputTax,
       attachment,
+      ...(isRecurring
+        ? { isRecurring: true, recurrenceFrequency, nextDate: addIntervalISO(formattedDate, recurrenceFrequency) }
+        : { isRecurring: false, recurrenceFrequency: undefined, nextDate: undefined }),
     };
 
     const trimmedInvoice = String(invoiceNo || '').trim();
@@ -941,6 +951,50 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       } else {
         toast.error('Unable to save purchase entry. Please check your connection and try again.');
       }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleGenerateNextPurchase = async (row: any) => {
+    if (!canPurchaseAction('add')) {
+      showToast('Your profile does not have permission to add purchases.');
+      return;
+    }
+    if (!currentClient || !currentClientId || saving) return;
+    const freq: RecurrenceFrequency = (row.recurrenceFrequency as RecurrenceFrequency) || 'Monthly';
+    const nextRunDate = row.nextDate || addIntervalISO(String(row.date || getLocalTodayIso()).slice(0, 10), freq);
+    const [ny, nm] = String(nextRunDate).split('-').map(Number);
+    const nextDatMonthYear = ny && nm ? `${MONTHS[nm - 1] || MONTHS[0]} ${ny}` : (row.datMonthYear || '');
+    const newId = String(Date.now());
+    const generated = {
+      ...row,
+      id: newId,
+      date: nextRunDate,
+      datMonthYear: nextDatMonthYear,
+      // Avoid duplicate invoice conflict with the parent invoice
+      invoiceNo: row.invoiceNo ? `${row.invoiceNo}-${String(nextRunDate).slice(0, 7)}` : '',
+      isRecurring: false,
+      recurrenceFrequency: undefined,
+      nextDate: undefined,
+      parentPurchaseId: String(row.id),
+      attachment: null,
+    };
+    const updatedParent = {
+      ...row,
+      isRecurring: true,
+      recurrenceFrequency: freq,
+      nextDate: addIntervalISO(nextRunDate, freq),
+    };
+    setSaving(true);
+    try {
+      await savePurchase(String(updatedParent.id), updatedParent);
+      await savePurchase(newId, generated);
+      showToast(`Generated recurring expense for ${nextRunDate}`);
+      highlightTransactionMonth();
+    } catch (err) {
+      console.error('Recurring purchase generation failed:', err);
+      toast.error('Unable to generate next recurring expense.');
     } finally {
       setSaving(false);
     }
@@ -1598,6 +1652,42 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
               </div>
             )}
 
+            {/* Recurring Expense Toggle */}
+            {!(isOtherPayments && multipleEntries) && (
+              <div className="lg:col-span-3 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/40 px-4 py-2.5">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="w-4 h-4 rounded accent-amber-500"
+                    checked={isRecurring}
+                    onChange={e => setIsRecurring(e.target.checked)}
+                  />
+                  <span className="text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5">
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                    Recurring expense
+                  </span>
+                </label>
+                {isRecurring && (
+                  <>
+                    <select
+                      value={recurrenceFrequency}
+                      onChange={e => setRecurrenceFrequency(e.target.value as RecurrenceFrequency)}
+                      className="form-input !w-auto !py-1 !text-xs"
+                    >
+                      <option value="Monthly">Monthly</option>
+                      <option value="Quarterly">Quarterly</option>
+                      <option value="Annually">Annually</option>
+                    </select>
+                    {date && (
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Next scheduled: <span className="font-mono font-semibold">{addIntervalISO(date, recurrenceFrequency)}</span>
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
             {/* Form Action Bar */}
             <div className="lg:col-span-3 flex flex-wrap justify-between items-center gap-3 mt-1 border-t border-slate-200 dark:border-slate-700 pt-4">
               <div className="text-[11px] text-slate-400">
@@ -1730,6 +1820,15 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
                                 {String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'On Account (A/P)' : (row.paymentMethod || '—')}
                               </span>
+                              {row.isRecurring && (
+                                <span
+                                  title={row.nextDate ? `Next recurring expense: ${row.nextDate}` : 'Recurring expense'}
+                                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300"
+                                >
+                                  <RefreshCw className="w-2.5 h-2.5" />
+                                  {row.recurrenceFrequency || 'Monthly'}{row.nextDate ? ` · ${row.nextDate}` : ''}
+                                </span>
+                              )}
                             </div>
                           </td>
                           <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300 truncate max-w-[200px]">{row.accountTitle || '—'}</td>
@@ -1737,6 +1836,18 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                             ₱{formatPeso(rowGross)}
                           </td>
                           <td className="px-3 py-2.5 text-center">
+                            <div className="inline-flex items-center justify-center gap-1">
+                            {row.isRecurring && canPurchaseAction('add') && (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => void handleGenerateNextPurchase(row)}
+                                title={row.nextDate ? `Generate next recurring expense (${row.nextDate})` : 'Generate next recurring expense'}
+                                className="p-1.5 rounded-lg text-cyan-600 dark:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-950/30 cursor-pointer disabled:opacity-40"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             {canPurchaseAction('edit') && currentClient.booksMode !== 'cas' && (
                               <button
                                 type="button"
@@ -1755,6 +1866,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
                             )}
+                            </div>
                           </td>
                         </tr>
                       );

@@ -7,6 +7,10 @@ export interface TinEntry {
 
 export interface Purchase {
   id: number;
+  isRecurring?: boolean;
+  recurrenceFrequency?: 'Monthly' | 'Quarterly' | 'Annually';
+  nextDate?: string;
+  parentPurchaseId?: string;
   /** Database insert timestamp used to detect purchases encoded after RELIEF filing. */
   createdAt?: string;
   sequenceNumber?: number;
@@ -190,6 +194,10 @@ export interface JournalVoucher {
   reference: string;
   memo: string;
   lines: JournalVoucherLine[];
+  isRecurring?: boolean;
+  recurrenceFrequency?: 'Monthly' | 'Quarterly' | 'Annually';
+  nextDate?: string;
+  parentVoucherId?: string;
 }
 
 export type ClientIndustry = 'retail' | 'general-services' | 'manufacturing' | 'construction';

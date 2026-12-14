@@ -129,3 +129,17 @@ BEGIN
   RAISE EXCEPTION 'Posted % records cannot be modified in place (CAS / BIR Annex B compliance). Void the entry or issue a Credit/Debit Memo instead.', TG_TABLE_NAME;
 END;
 $$;
+
+-- 3. Add recurring metadata columns to `journal_vouchers` and `purchases`
+--    (100% additive & idempotent — preserves recurring schedules across reloads/devices)
+ALTER TABLE IF EXISTS public.journal_vouchers
+  ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS recurrence_frequency TEXT,
+  ADD COLUMN IF NOT EXISTS next_date DATE,
+  ADD COLUMN IF NOT EXISTS parent_voucher_id TEXT;
+
+ALTER TABLE IF EXISTS public.purchases
+  ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN NOT NULL DEFAULT FALSE,
+  ADD COLUMN IF NOT EXISTS recurrence_frequency TEXT,
+  ADD COLUMN IF NOT EXISTS next_date DATE,
+  ADD COLUMN IF NOT EXISTS parent_purchase_id TEXT;

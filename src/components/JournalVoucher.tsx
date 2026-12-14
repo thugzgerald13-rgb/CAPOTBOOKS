@@ -275,7 +275,7 @@ export function JournalVoucher() {
       reference: finalReference,
       memo,
       lines: finalLines,
-      ...(isRecurring ? { isRecurring: true, recurrenceFrequency, nextDate: addIntervalISO(date, recurrenceFrequency) } : {}),
+      ...(isRecurring ? { isRecurring: true, recurrenceFrequency, nextDate: addIntervalISO(date, recurrenceFrequency) } : { isRecurring: false, recurrenceFrequency: undefined, nextDate: undefined }),
       ...(attachments.length ? { attachments } : {}),
     } as unknown as JournalVoucherType;
 
@@ -432,18 +432,20 @@ export function JournalVoucher() {
   };
   const handleGenerateNext = (v: JournalVoucherType & { nextDate?: string; recurrenceFrequency?: RecurrenceFrequency }) => {
     if (!canJournalVoucherAction('add')) { showToast('Your profile does not have permission to generate journal vouchers.'); return; }
-    if (!v.nextDate || !v.recurrenceFrequency) return;
+    const freq = v.recurrenceFrequency || 'Monthly';
+    const nextRunDate = v.nextDate || addIntervalISO(v.date || today, freq);
     const generated: any = {
       ...v,
       id: crypto.randomUUID(),
       reference: nextSequentialJvRef,
-      date: v.nextDate,
+      date: nextRunDate,
+      lines: (v.lines || []).map(l => ({ ...l, id: crypto.randomUUID() })),
       isRecurring: false,
       nextDate: undefined,
       recurrenceFrequency: undefined,
       parentVoucherId: v.id,
     };
-    const updatedTemplate: any = { ...v, nextDate: addIntervalISO(v.nextDate, v.recurrenceFrequency) };
+    const updatedTemplate: any = { ...v, isRecurring: true, recurrenceFrequency: freq, nextDate: addIntervalISO(nextRunDate, freq) };
     Promise.all([
       saveJournalVoucher(currentClientId, updatedTemplate, buildGjEntries(updatedTemplate)),
       saveJournalVoucher(currentClientId, generated, buildGjEntries(generated)),
@@ -654,7 +656,8 @@ export function JournalVoucher() {
           const isExpanded = expandedId === v.id;
           const isCashPayment = isCashPaymentVoucher(v);
           const vAny = v as any;
-          const canGenerateNext = vAny.isRecurring && vAny.nextDate && vAny.nextDate <= today;
+          const canGenerateNext = Boolean(vAny.isRecurring);
+          const isDueNow = Boolean(vAny.isRecurring && vAny.nextDate && vAny.nextDate <= today);
           return (
             <div key={v.id} className="bg-white dark:bg-slate-900/20 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
               <div className="flex items-center justify-between px-4 py-3 cursor-pointer" onClick={() => setExpandedId(isExpanded ? null : v.id)}>
@@ -671,11 +674,24 @@ export function JournalVoucher() {
                 <div className="flex items-center gap-3">
                   <span className="text-xs font-black text-slate-700 dark:text-slate-300">₱{vTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
                   {canGenerateNext && canJournalVoucherAction('add') && (
-                    <button onClick={(e) => { e.stopPropagation(); handleGenerateNext(vAny); }} className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-700 dark:text-cyan-400 border border-cyan-200 dark:border-cyan-800 rounded-lg px-2 py-1 hover:bg-cyan-50 dark:hover:bg-cyan-950/20 transition">
+                    <button
+                      type="button"
+                      onClick={(e) => { e.stopPropagation(); handleGenerateNext(vAny); }}
+                      title={vAny.nextDate ? `Generate next recurring voucher for ${vAny.nextDate}` : 'Generate next recurring voucher'}
+                      className={`inline-flex items-center gap-1 text-[10px] font-bold rounded-lg px-2 py-1 border transition ${
+                        isDueNow
+                          ? 'bg-cyan-600 text-white border-cyan-600 hover:bg-cyan-700'
+                          : 'text-cyan-700 dark:text-cyan-400 border-cyan-200 dark:border-cyan-800 hover:bg-cyan-50 dark:hover:bg-cyan-950/20'
+                      }`}
+                    >
                       <RefreshCw className="w-3 h-3" /> Generate Next
                     </button>
                   )}
-                  {vAny.isRecurring && <span className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400">Recurring · {vAny.recurrenceFrequency}</span>}
+                  {vAny.isRecurring && (
+                    <span className="text-[10px] font-bold text-cyan-600 dark:text-cyan-400">
+                      Recurring · {vAny.recurrenceFrequency || 'Monthly'}{vAny.nextDate ? ` · Next ${vAny.nextDate}` : ''}
+                    </span>
+                  )}
                   {vAny.attachments?.length > 0 && <span className="text-[10px] text-slate-400 inline-flex items-center gap-0.5"><Paperclip className="w-3 h-3" />{vAny.attachments.length}</span>}
                   {!isCasMode && canJournalVoucherAction('edit') && (
                     <button
