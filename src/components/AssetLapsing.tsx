@@ -6,6 +6,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { getClientLegalDisplayName } from '../lib/accountingBalances';
 import { generateCSV, parseDateToISO } from '../lib/utils';
+import { categoryTitleKey } from '../lib/coaCategory';
 import {
   Wrench,
   Plus,
@@ -55,17 +56,62 @@ interface DetectedAssetPurchase {
   cost: number;
 }
 
-const PPE_TITLE_PATTERN =
-  /\b(equipment|machinery|furniture|fixture|vehicle|transportation|computer|laptop|printer|server|building|leasehold|improvement|tools?|property|plant|fixed asset|office asset|store equipment|kitchen equipment|medical equipment|delivery|truck|van|motorcycle|aircon|appliances?|land)\b/i;
+const PPE_ROOT_KEYS = new Set([
+  'propertyplantandequipment',
+  'propertyplantequipment',
+  'ppe',
+]);
 
-function isPpeAccountTitle(title: string, ppeAccountSet: Set<string>): boolean {
-  const clean = (title || '').trim();
-  if (!clean) return false;
-  if (/accumulated\s+depreciation|depreciation\s+expense|repair|maintenance|rent|lease\s+expense|supplies/i.test(clean)) {
-    return false;
+function isContraDepreciationAccount(name: string, normalSide?: string): boolean {
+  if (normalSide === 'credit') return true;
+  return /accumulated\s+depreciation|accum\.?\s+depr/i.test(name || '');
+}
+
+/**
+ * Strictly resolves the set of postable/child account names that sit inside the
+ * hierarchical "Property, Plant and Equipment(s)" (PPE) branch of the client's
+ * Chart of Accounts via `parentId` traversal. Purchases posted to any account
+ * outside this COA hierarchy (and contra-asset Accumulated Depreciation accounts)
+ * are strictly excluded.
+ */
+function buildHierarchicalPpeAccountSet(
+  accounts: Array<{ id: string; name?: string; title?: string; parentId?: string; normalSide?: string }> | undefined,
+): Set<string> {
+  const list = accounts || [];
+  if (list.length === 0) return new Set<string>();
+
+  const byId = new Map<string, { id: string; name: string; parentId?: string; normalSide?: string }>();
+  const ppeRootIds = new Set<string>();
+
+  for (const acc of list) {
+    const name = String(acc.name || acc.title || '').trim();
+    if (!acc.id || !name) continue;
+    byId.set(acc.id, { id: acc.id, name, parentId: acc.parentId, normalSide: acc.normalSide });
+    if (PPE_ROOT_KEYS.has(categoryTitleKey(name))) {
+      ppeRootIds.add(acc.id);
+    }
   }
-  if (ppeAccountSet.has(clean.toLowerCase())) return true;
-  return PPE_TITLE_PATTERN.test(clean);
+
+  if (ppeRootIds.size === 0) return new Set<string>();
+
+  const inPpeTree = (id: string): boolean => {
+    const visited = new Set<string>();
+    let curr: string | undefined = id;
+    while (curr && !visited.has(curr)) {
+      if (ppeRootIds.has(curr)) return true;
+      visited.add(curr);
+      curr = byId.get(curr)?.parentId;
+    }
+    return false;
+  };
+
+  const result = new Set<string>();
+  for (const acc of byId.values()) {
+    if (!inPpeTree(acc.id)) continue;
+    if (isContraDepreciationAccount(acc.name, acc.normalSide)) continue;
+    result.add(acc.name.toLowerCase());
+  }
+  return result;
 }
 
 function netCostFromPurchase(amount: number, vatType?: string): number {
@@ -323,21 +369,11 @@ export function AssetLapsing() {
     });
   }, [computedRows, searchQuery, statusFilter]);
 
-  // Identify PPE / Fixed Asset accounts from the client's Chart of Accounts + standard PPE keywords
-  const ppeAccountSet = useMemo(() => {
-    const set = new Set<string>();
-    for (const acc of currentClient.accounts || []) {
-      const cat = String((acc as any).subCategory || (acc as any).category || (acc as any).type || '').toLowerCase();
-      const title = String((acc as any).title || (acc as any).name || '').trim();
-      if (!title) continue;
-      if (cat.includes('non-current') || cat.includes('fixed') || cat.includes('property') || cat.includes('ppe')) {
-        if (!/accumulated\s+depreciation/i.test(title)) {
-          set.add(title.toLowerCase());
-        }
-      }
-    }
-    return set;
-  }, [currentClient.accounts]);
+  // Strictly identify accounts inside the hierarchical PPE branch of the Chart of Accounts
+  const ppeAccountSet = useMemo(
+    () => buildHierarchicalPpeAccountSet(currentClient.accounts),
+    [currentClient.accounts],
+  );
 
   // Extract purchased fixed assets from client.purchases (including split paymentEntries)
   const allDetectedAssetPurchases = useMemo<DetectedAssetPurchase[]>(() => {
@@ -354,7 +390,7 @@ export function AssetLapsing() {
 
       splits.forEach((entry, idx) => {
         const acct = (entry.accountTitle || '').trim();
-        if (!isPpeAccountTitle(acct, ppeAccountSet)) return;
+        if (!acct || !ppeAccountSet.has(acct.toLowerCase())) return;
         const cost = netCostFromPurchase(entry.amount, p.vatType);
         if (cost <= 0) return;
         list.push({
