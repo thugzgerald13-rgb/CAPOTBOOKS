@@ -30,6 +30,10 @@ import {
   Ship,
   Building2,
   Percent,
+  ClipboardList,
+  HardDrive,
+  Users,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { BirBookHeader } from './ui/BirBookHeader';
@@ -74,9 +78,24 @@ import {
   type CommercialBooksStore,
   type CommercialBookTab,
 } from '../lib/commercialBooks';
+import { StatutorySubledgersSection } from './StatutorySubledgersSection';
+import {
+  EMPTY_STATUTORY_STORE,
+  loadStatutorySubledgersStore,
+  saveStatutorySubledgersStore,
+  type StatutorySubledgersStore,
+  type StatutorySubledgerTab,
+} from '../lib/statutorySubledgers';
 
-type AnyBookTab = SpecializedBookTab | CommercialBookTab;
-type BookCategoryId = 'core' | 'accruals' | 'treasury' | 'erp' | 'tax-pfrs';
+type AnyBookTab = SpecializedBookTab | CommercialBookTab | StatutorySubledgerTab;
+type BookCategoryId = 'core' | 'statutory' | 'accruals' | 'treasury' | 'erp' | 'tax-pfrs';
+
+const STATUTORY_TAB_IDS = new Set<string>([
+  'stock-card',
+  'fixed-assets-ledger',
+  'payroll-register',
+  'tax-bir-registers',
+]);
 
 const COMMERCIAL_TAB_IDS = new Set<string>([
   'prepayments',
@@ -96,6 +115,7 @@ const COMMERCIAL_TAB_IDS = new Set<string>([
 
 const BOOK_CATEGORIES: Array<{ id: BookCategoryId; label: string }> = [
   { id: 'core', label: 'Core Auxiliary (7)' },
+  { id: 'statutory', label: 'Sub-Ledgers & BIR Tax (4)' },
   { id: 'accruals', label: 'Accruals & Deferrals (3)' },
   { id: 'treasury', label: 'Treasury & FX (3)' },
   { id: 'erp', label: 'Operational & ERP (4)' },
@@ -111,6 +131,11 @@ const BOOK_TABS: Array<{ id: AnyBookTab; category: BookCategoryId; label: string
   { id: 'check-voucher-register', category: 'core', label: 'Check & Voucher Register', shortTitle: 'Check & Voucher Register', birTitle: 'SEQUENTIAL CHECK & VOUCHER REGISTER (BIR CAS AUDIT)', icon: FileCheck2 },
   { id: 'project-ledger', category: 'core', label: 'Project / Cost Center', shortTitle: 'Project & Cost Center Ledger', birTitle: 'PROJECT & COST CENTER SUBSIDIARY LEDGER', icon: FolderKanban },
   { id: 'loan-equity', category: 'core', label: 'Loan & Equity Register', shortTitle: 'Loan & Equity Register', birTitle: 'LOAN AMORTIZATION & EQUITY / DIVIDEND REGISTER', icon: Scale },
+  // Wave 3: Statutory Sub-Ledgers & BIR Tax Registers (4)
+  { id: 'stock-card', category: 'statutory', label: 'Inventory Stock Card', shortTitle: 'Inventory Subsidiary Ledger (Stock Card)', birTitle: 'INVENTORY SUBSIDIARY LEDGER (PERPETUAL STOCK CARD)', icon: ClipboardList },
+  { id: 'fixed-assets-ledger', category: 'statutory', label: 'Fixed Assets Register', shortTitle: 'Fixed Assets Register / PPE Ledger', birTitle: 'FIXED ASSETS REGISTER & PPE SUBSIDIARY LEDGER', icon: HardDrive },
+  { id: 'payroll-register', category: 'statutory', label: 'Payroll Journal / Register', shortTitle: 'Payroll Journal & Register', birTitle: 'PAYROLL JOURNAL & EMPLOYEE COMPENSATION REGISTER', icon: Users },
+  { id: 'tax-bir-registers', category: 'statutory', label: 'Tax & BIR Registers', shortTitle: 'Tax & BIR Compliance Registers', birTitle: 'TAX & BIR COMPLIANCE REGISTERS (SLS, SLP, WHT & FILINGS)', icon: FileSpreadsheet },
   // Wave 2: Accruals & Deferrals (3)
   { id: 'prepayments', category: 'accruals', label: 'Prepaid Expenses', shortTitle: 'Prepaid Expenses & Amortization Book', birTitle: 'PREPAID EXPENSES & AMORTIZATION SCHEDULE LEDGER', icon: CalendarClock },
   { id: 'deferred-revenue', category: 'accruals', label: 'Deferred Revenue', shortTitle: 'Unearned / Deferred Revenue Ledger', birTitle: 'UNEARNED & DEFERRED REVENUE RECOGNITION LEDGER', icon: Clock },
@@ -161,6 +186,9 @@ export function SpecializedBooks() {
   );
   const [commercialStore, setCommercialStore] = useState<CommercialBooksStore>(() =>
     currentClientId ? loadCommercialBooksStore(currentClientId) : EMPTY_COMMERCIAL_STORE,
+  );
+  const [statutoryStore, setStatutoryStore] = useState<StatutorySubledgersStore>(() =>
+    currentClientId ? loadStatutorySubledgersStore(currentClientId) : EMPTY_STATUTORY_STORE,
   );
 
   // Selected Project filter
@@ -251,6 +279,7 @@ export function SpecializedBooks() {
     setProjectStore(loadProjectLedgerStore(currentClientId));
     setLoanEquity(loadLoanEquityStore(currentClientId));
     setCommercialStore(loadCommercialBooksStore(currentClientId));
+    setStatutoryStore(loadStatutorySubledgersStore(currentClientId));
     setSelectedCashAccount('ALL');
     setSelectedProjectId('ALL');
   }, [currentClientId]);
@@ -354,7 +383,14 @@ export function SpecializedBooks() {
     if (!res.ok) toast.warning(res.error || 'Could not persist Commercial Books data.');
   };
 
+  const persistStatutoryStore = (next: StatutorySubledgersStore) => {
+    setStatutoryStore(next);
+    const res = saveStatutorySubledgersStore(currentClientId, next);
+    if (!res.ok) toast.warning(res.error || 'Could not persist Statutory Sub-Ledgers data.');
+  };
+
   const isCommercialTab = COMMERCIAL_TAB_IDS.has(activeTab);
+  const isStatutoryTab = STATUTORY_TAB_IDS.has(activeTab);
   const visibleTabs = BOOK_TABS.filter((t) => t.category === activeCategory);
 
   const applyPreset = (range: 'this-month' | 'last-month' | 'this-quarter' | 'this-year') => {
@@ -716,9 +752,9 @@ export function SpecializedBooks() {
         actions={
           <div className="flex flex-wrap items-center gap-2 no-print">
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 px-2.5 py-1 text-[11px] font-black uppercase tracking-wider">
-              DEV ONLY · 20 BOOKS
+              DEV ONLY · 24 BOOKS
             </span>
-            {!isCommercialTab && (
+            {!isCommercialTab && !isStatutoryTab && (
               <button
                 type="button"
                 onClick={handleExportCsv}
@@ -1379,6 +1415,25 @@ export function SpecializedBooks() {
           clientId={currentClientId}
           store={commercialStore}
           onUpdateStore={persistCommercialStore}
+          periodFrom={periodFrom}
+          periodTo={periodTo}
+          searchTerm={searchTerm}
+          lockPeriodKey={lockPeriodKey}
+          canExport={canExport}
+          onPostJv={async (cid, voucher) => {
+            await saveJournalVoucher(cid, voucher);
+          }}
+        />
+      )}
+
+      {/* WAVE 3: 4 STATUTORY SUB-LEDGERS & BIR TAX COMPLIANCE REGISTERS */}
+      {isStatutoryTab && (
+        <StatutorySubledgersSection
+          activeTab={activeTab as StatutorySubledgerTab}
+          client={currentClient}
+          clientId={currentClientId}
+          store={statutoryStore}
+          onUpdateStore={persistStatutoryStore}
           periodFrom={periodFrom}
           periodTo={periodTo}
           searchTerm={searchTerm}
