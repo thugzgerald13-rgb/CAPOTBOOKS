@@ -9,6 +9,48 @@ import {
 } from '../lib/subusers';
 import type { TeamMember, AccountMembership } from '../types';
 import { buildDefaultUiPermissions } from '../lib/granularPermissions';
+import { resetEntitlements } from '../lib/subscription';
+
+// Registered by AccountingContext so AuthContext can synchronously wipe all
+// tenant-scoped IndexedDB/localStorage caches on sign-out without a circular import.
+let registeredTenantCacheCleaner: (() => void) | null = null;
+export function registerTenantCacheCleaner(fn: () => void) {
+  registeredTenantCacheCleaner = fn;
+}
+
+function purgeTenantCachesFallback() {
+  try {
+    registeredTenantCacheCleaner?.();
+  } catch { /* ignore */ }
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k === 'capot.lastClientId' ||
+        k === 'capot.lastAuthUserId' ||
+        k === 'billingPartialCache' ||
+        k === 'capot.billingPartialCache.v1' ||
+        k === 'clientProfileFlags' ||
+        k === 'capot.apiKeys' ||
+        k === 'capot.webhooks' ||
+        k === 'capot.paymentGateways' ||
+        k.startsWith('capot.branding.') ||
+        k.startsWith('capot.taxSetup.') ||
+        k.startsWith('capot.billingPartial.') ||
+        k.startsWith('capot.clientFlags.') ||
+        k.startsWith('capot.clientProfileFlags.') ||
+        k.startsWith('capot.apiKeys.') ||
+        k.startsWith('capot.webhooks.') ||
+        k.startsWith('capot.paymentGateways.')
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+  } catch { /* ignore storage errors */ }
+}
 
 interface AuthContextType {
   user: User | null;
@@ -119,6 +161,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     const clearAuthState = () => {
       if (!active) return;
+      purgeTenantCachesFallback();
+      resetEntitlements();
       setUser(null);
       setAccountReady(false);
       setUserRoleState(null);
@@ -131,11 +175,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
       setSubusersEnabled(false);
       setPendingApproval(false);
       syncedUserId.current = null;
+      gateForcedOpen.current = false;
     };
 
     const syncUser = async (usr: User) => {
       if (syncingUserId.current === usr.id) return;
       syncingUserId.current = usr.id;
+      let syncSucceeded = false;
       try {
         syncAccountSetupState(usr);
 
@@ -228,6 +274,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           setMembership(DEFAULT_MEMBERSHIP);
           setTeamMembers([]);
         }
+        syncSucceeded = true;
       } catch (error) {
         console.error('Auth sync error:', error);
         if (!active) return;
@@ -242,7 +289,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           accountReadyWatchdog.current = null;
         }
         if (syncingUserId.current === usr.id) syncingUserId.current = null;
-        syncedUserId.current = usr.id;
+        if (syncSucceeded) syncedUserId.current = usr.id;
         if (active) setAccountReady(true);
       }
     };
@@ -310,17 +357,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
         if (sessionUser) {
           // Do not block the auth gate on profile/RPC/database work.
-          // The authenticated user can render immediately while the
-          // application-specific profile and permissions sync in the
-          // background.
+          // deferUserSync() arms the single accountReadyWatchdog timer.
           deferUserSync(sessionUser);
-          // Fail-safe: if the background sync (profile upsert, RPC calls,
-          // subuser list) hangs and never settles, force accountReady open
-          // after 10s. syncUser() clears this timer in its own finally when
-          // it completes normally.
-          accountReadyWatchdog.current = window.setTimeout(() => {
-            if (active) setAccountReady(true);
-          }, 5000);
         } else if (!initialSessionHandled) {
           clearAuthState();
         }
@@ -448,13 +486,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const setUserRole = async (role: string | null) => {
     if (user) {
-      try {
-        await supabase.from('profiles').upsert(
-          { id: user.id, user_role: role, updated_at: new Date().toISOString() },
-          { onConflict: 'id' }
-        );
-      } catch (error) {
+      const { error } = await supabase.from('profiles').upsert(
+        { id: user.id, user_role: role, updated_at: new Date().toISOString() },
+        { onConflict: 'id' }
+      );
+      if (error) {
         console.error('Set role error:', error);
+        throw error;
       }
     }
     setUserRoleState(role);
@@ -462,7 +500,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const completeAccountSetup = async (password: string) => {
     if (!user) throw new Error('You must be signed in to complete account setup.');
-    if (password.length < 6) throw new Error('Password must be at least 6 characters.');
+    if (password.length < 10) throw new Error('Password must be at least 10 characters.');
     const { data, error } = await supabase.auth.updateUser({
       password,
       data: { ...user.user_metadata, account_password_set: true },
@@ -478,6 +516,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
   const signOut = async () => {
+    purgeTenantCachesFallback();
+    resetEntitlements();
     setPermissions({});
     setRolePermissions({});
     setActivePermissionClientId(null);

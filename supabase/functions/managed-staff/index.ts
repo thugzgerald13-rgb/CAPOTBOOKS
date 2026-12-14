@@ -13,18 +13,40 @@
 import { serve } from 'https://deno.land/std@0.224.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type, prefer, x-client-ref',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-  'Access-Control-Max-Age': '86400',
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://capotbooks.pages.dev',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:5173',
+];
 
-function json(body: unknown, status = 200) {
+function getCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin') || '';
+  const extra = (Deno.env.get('STAFF_ALLOWED_ORIGINS') || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowlist = new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]);
+  const allowedOrigin = allowlist.has(origin) ? origin : 'https://capotbooks.pages.dev';
+  return {
+    'Access-Control-Allow-Origin': allowedOrigin,
+    'Vary': 'Origin',
+    'Access-Control-Allow-Headers':
+      'authorization, x-client-info, apikey, content-type, prefer, x-client-ref',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Max-Age': '86400',
+  };
+}
+
+function httpError(message: string, status: number): Error & { status: number } {
+  return Object.assign(new Error(message), { status });
+}
+
+function json(req: Request, body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...getCorsHeaders(req), 'Content-Type': 'application/json' },
   });
 }
 
@@ -34,10 +56,10 @@ function normalizeLogin(value: unknown): string {
 
 async function getCaller(req: Request, admin: ReturnType<typeof createClient>) {
   const authHeader = req.headers.get('Authorization');
-  if (!authHeader?.startsWith('Bearer ')) throw new Error('Not authenticated');
+  if (!authHeader?.startsWith('Bearer ')) throw httpError('Not authenticated', 401);
   const token = authHeader.slice('Bearer '.length);
   const { data, error } = await admin.auth.getUser(token);
-  if (error || !data.user) throw new Error('Not authenticated');
+  if (error || !data.user) throw httpError('Not authenticated', 401);
   return data.user;
 }
 
@@ -45,14 +67,14 @@ serve(async (req) => {
   // CORS preflight — answer FIRST, before any env / auth / DB work, so the
   // browser never sees a non-200 on OPTIONS (which surfaces as a CORS error).
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { status: 200, headers: corsHeaders });
+    return new Response('ok', { status: 200, headers: getCorsHeaders(req) });
   }
-  if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  if (req.method !== 'POST') return json(req, { error: 'Method not allowed' }, 405);
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!supabaseUrl || !serviceRoleKey) {
-    return json({ error: 'Server configuration is incomplete' }, 500);
+    return json(req, { error: 'Server configuration is incomplete' }, 500);
   }
 
   const admin = createClient(supabaseUrl, serviceRoleKey, {
@@ -71,7 +93,7 @@ serve(async (req) => {
       .maybeSingle();
     if (profileError) throw profileError;
     if (profile?.blocked) {
-      throw new Error('Your account access is currently blocked');
+      throw httpError('Your account access is currently blocked', 403);
     }
 
     const isServerAdmin = profile?.role === 'admin';
@@ -81,7 +103,7 @@ serve(async (req) => {
         String(profile?.user_role ?? '').toLowerCase()
       )
     ) {
-      throw new Error('Only a Business Owner, Accountant, or Bookkeeper can manage staff');
+      throw httpError('Only a Business Owner, Accountant, or Bookkeeper can manage staff', 403);
     }
 
     // Security (H-06): Creating or resetting managed staff credentials requires an
@@ -104,7 +126,7 @@ serve(async (req) => {
         String(profile?.subscription_status || 'active') === 'active' &&
         (!profile?.subscription_expires_at || new Date(profile.subscription_expires_at).getTime() > Date.now());
       if (!teamMod && !trialActive && !legacyEnterprise) {
-        throw new Error('Managing staff logins requires an active Team & Payroll subscription.');
+        throw httpError('Managing staff logins requires an active Team & Payroll subscription.', 403);
       }
     }
 
@@ -115,11 +137,12 @@ serve(async (req) => {
       const displayName = String(body.displayName ?? '').trim() || null;
 
       if (!/^[a-z0-9._-]{3,32}$/.test(loginName)) {
-        throw new Error(
-          'Staff Login must be 3-32 characters using lowercase letters, numbers, dot, underscore, or hyphen'
+        throw httpError(
+          'Staff Login must be 3-32 characters using lowercase letters, numbers, dot, underscore, or hyphen',
+          400
         );
       }
-      if (password.length < 6) throw new Error('Staff password must be at least 6 characters');
+      if (password.length < 10) throw httpError('Staff password must be at least 10 characters', 400);
 
       const { count: ownerClientCount, error: clientsError } = await admin
         .from('clients')
@@ -127,7 +150,7 @@ serve(async (req) => {
         .eq('user_id', caller.id);
       if (clientsError) throw clientsError;
       if (!ownerClientCount) {
-        throw new Error('Create at least one client before creating managed staff logins');
+        throw httpError('Create at least one client before creating managed staff logins', 400);
       }
 
       const { data: existing, error: existingError } = await admin
@@ -139,14 +162,18 @@ serve(async (req) => {
 
       let authUserId: string;
       const syntheticEmailSuffix = existing?.auth_user_id ?? crypto.randomUUID();
-      const syntheticEmail = `staff+${syntheticEmailSuffix}@staff.capot.app`;
+      let memberEmail = `staff+${syntheticEmailSuffix}@staff.capot.app`;
 
       if (existing && existing.owner_user_id !== caller.id) {
-        throw new Error('That Staff Login is already in use. Choose another login.');
+        throw httpError('That Staff Login is already in use. Choose another login.', 409);
       }
 
       if (existing) {
         authUserId = existing.auth_user_id;
+        const { data: existingAuth } = await admin.auth.admin.getUserById(authUserId);
+        if (existingAuth?.user?.email) {
+          memberEmail = existingAuth.user.email;
+        }
         const { error } = await admin.auth.admin.updateUserById(authUserId, {
           password,
           ban_duration: 'none',
@@ -159,7 +186,7 @@ serve(async (req) => {
         if (error) throw error;
       } else {
         const { data: created, error } = await admin.auth.admin.createUser({
-          email: syntheticEmail,
+          email: memberEmail,
           password,
           email_confirm: true,
           user_metadata: {
@@ -179,7 +206,7 @@ serve(async (req) => {
           {
             owner_user_id: caller.id,
             member_user_id: authUserId,
-            member_email: syntheticEmail,
+            member_email: memberEmail,
             display_name: displayName,
             member_role: 'staff',
             member_kind: 'managed',
@@ -220,12 +247,12 @@ serve(async (req) => {
         );
       if (profileUpsertError) throw profileUpsertError;
 
-      return json({ loginName, displayName, memberRole: 'staff', managed: true });
+      return json(req, { loginName, displayName, memberRole: 'staff', managed: true });
     }
 
     // ---- reset / remove operate on an existing team member ---------------
     const userId = String(body.userId ?? '');
-    if (!userId) throw new Error('Staff member is required');
+    if (!userId) throw httpError('Staff member is required', 400);
 
     const { data: link, error: linkQueryError } = await admin
       .from('account_team_links')
@@ -234,16 +261,16 @@ serve(async (req) => {
       .eq('member_user_id', userId)
       .maybeSingle();
     if (linkQueryError) throw linkQueryError;
-    if (!link) throw new Error('Team member not found');
+    if (!link) throw httpError('Team member not found', 404);
 
     if (action === 'reset') {
       if (link.member_kind !== 'managed' || link.member_role !== 'staff') {
-        throw new Error('Only managed staff credentials can be reset here');
+        throw httpError('Only managed staff credentials can be reset here', 403);
       }
       const temporaryPassword = `${crypto.randomUUID().replaceAll('-', '').slice(0, 12)}Aa1!`;
       const { error } = await admin.auth.admin.updateUserById(userId, { password: temporaryPassword });
       if (error) throw error;
-      return json({ temporaryPassword });
+      return json(req, { temporaryPassword });
     }
 
     if (action === 'remove') {
@@ -263,14 +290,20 @@ serve(async (req) => {
       if (disableError) throw disableError;
       if (link.member_kind === 'managed') {
         // Revoke active sessions and prevent refresh token reuse for removed managed staff.
-        await admin.auth.admin.updateUserById(userId, { ban_duration: '876000h' });
+        const { error: banError } = await admin.auth.admin.updateUserById(userId, { ban_duration: '876000h' });
+        if (banError) throw banError;
       }
-      return json({ removed: true });
+      return json(req, { removed: true });
     }
 
-    throw new Error('Unsupported staff action');
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unexpected error';
-    return json({ error: message }, 400);
+    throw httpError('Unsupported staff action', 400);
+  } catch (error: any) {
+    const status = typeof error?.status === 'number' ? error.status : 500;
+    if (status >= 500) {
+      console.error('managed-staff error:', error);
+      return json(req, { error: 'Unable to complete staff management request. Please try again.' }, 500);
+    }
+    const message = error instanceof Error ? error.message : 'Request rejected';
+    return json(req, { error: message }, status);
   }
 });

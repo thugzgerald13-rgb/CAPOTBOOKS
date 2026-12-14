@@ -5,7 +5,7 @@ import { Client, BusinessProfile, DatSelection } from '../types';
 import { supabase } from '../lib/supabase';
 import { toast } from '../components/ui/Toast';
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import { useAuth } from './AuthContext';
+import { registerTenantCacheCleaner, useAuth } from './AuthContext';
 import {
   FREE_TIER_MAX_WORKSPACES,
   canCreateWorkspace,
@@ -647,12 +647,21 @@ export const clearAllLocalTenantCaches = () => {
       if (!k) continue;
       if (
         k === 'capot.lastClientId' ||
+        k === 'capot.lastAuthUserId' ||
         k === 'billingPartialCache' ||
+        k === 'capot.billingPartialCache.v1' ||
         k === 'clientProfileFlags' ||
+        k === 'capot.apiKeys' ||
+        k === 'capot.webhooks' ||
+        k === 'capot.paymentGateways' ||
         k.startsWith('capot.branding.') ||
         k.startsWith('capot.taxSetup.') ||
         k.startsWith('capot.billingPartial.') ||
-        k.startsWith('capot.clientFlags.')
+        k.startsWith('capot.clientFlags.') ||
+        k.startsWith('capot.clientProfileFlags.') ||
+        k.startsWith('capot.apiKeys.') ||
+        k.startsWith('capot.webhooks.') ||
+        k.startsWith('capot.paymentGateways.')
       ) {
         keysToRemove.push(k);
       }
@@ -660,6 +669,7 @@ export const clearAllLocalTenantCaches = () => {
     keysToRemove.forEach(k => localStorage.removeItem(k));
   } catch { /* ignore storage errors */ }
 };
+registerTenantCacheCleaner(clearAllLocalTenantCaches);
 
 const mapPurchaseRow = (r: any, fallbackCreatedAt?: string) => ({
   id: Number(r.id) || r.id,
@@ -1407,14 +1417,23 @@ export function AccountingProvider({
   }, [isSidebarCollapsed, user, isReady, cloudPrefsLoaded]);
 
   // Clear all tenant-scoped caches when signing out or switching authenticated users
+  // (also detects cross-reload user switches via persisted capot.lastAuthUserId).
   const lastAuthUserIdRef = useRef<string | null>(null);
   useEffect(() => {
     const nextUid = user?.id ?? null;
-    if (lastAuthUserIdRef.current && lastAuthUserIdRef.current !== nextUid) {
+    let persistedUid: string | null = null;
+    try {
+      persistedUid = localStorage.getItem('capot.lastAuthUserId');
+    } catch { /* ignore */ }
+    const prevUid = lastAuthUserIdRef.current || persistedUid;
+    if (prevUid && prevUid !== nextUid) {
       clearAllLocalTenantCaches();
       setClients({});
       setCurrentClientId(null);
       setBusinessProfile(null);
+    }
+    if (nextUid) {
+      try { localStorage.setItem('capot.lastAuthUserId', nextUid); } catch { /* ignore */ }
     }
     lastAuthUserIdRef.current = nextUid;
   }, [user?.id]);

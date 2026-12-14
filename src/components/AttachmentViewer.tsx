@@ -73,8 +73,8 @@ export function AttachmentViewer({ file, onClose }: AttachmentViewerProps) {
 
   if (!file) return null;
 
-  const mime = resolved?.mimeType || file.originalType || file.type || '';
-  const isImage = mime.startsWith('image/');
+  const mime = (resolved?.mimeType || file.originalType || file.type || '').split(';')[0].trim().toLowerCase();
+  const isImage = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(mime);
   const isPdf = mime === 'application/pdf';
   const canPreview = status === 'ready' && (isImage || isPdf);
 
@@ -89,7 +89,7 @@ export function AttachmentViewer({ file, onClose }: AttachmentViewerProps) {
           </div>
           <div className="flex items-center gap-1 shrink-0">
             {resolved && (
-              <a href={resolved.url} target="_blank" rel="noreferrer" className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" title="Open in new tab">
+              <a href={resolved.url} target="_blank" rel="noopener noreferrer" className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors" title="Open in new tab">
                 <ExternalLink className="w-4 h-4" />
               </a>
             )}
@@ -127,7 +127,7 @@ export function AttachmentViewer({ file, onClose }: AttachmentViewerProps) {
               <p className="text-sm font-medium text-slate-600 dark:text-slate-300">No inline preview for this file type</p>
               <p className="text-xs text-slate-400">{mime || 'Unknown type'}</p>
               <div className="flex items-center gap-2 mt-2 flex-wrap justify-center">
-                <a href={resolved!.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
+                <a href={resolved!.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-600 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors">
                   <ExternalLink className="w-4 h-4" /> Open in new tab
                 </a>
                 <button onClick={handleDownload} className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors">

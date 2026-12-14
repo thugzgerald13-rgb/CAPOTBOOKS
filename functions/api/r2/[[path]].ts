@@ -21,6 +21,7 @@ export interface Env {
   FILES: R2Bucket;
   SUPABASE_JWT_SECRET?: string;
   R2_SIGNING_SECRET?: string;
+  R2_ALLOWED_ORIGINS?: string;
   SUPABASE_URL?: string;
   SUPABASE_ANON_KEY?: string;
   VITE_SUPABASE_URL?: string;
@@ -52,17 +53,40 @@ const SAFE_INLINE_MIMES = new Set([
   'application/pdf',
 ]);
 
-// Fallback per-isolate signing secret when SUPABASE_JWT_SECRET / R2_SIGNING_SECRET is not set.
-let ephemeralSigningSecret: Uint8Array | null = null;
-function getSigningSecretBytes(env: Env): Uint8Array {
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://capotbooks.pages.dev',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:5173',
+];
+
+function getCorsHeaders(request: Request, env: Env): Record<string, string> {
+  const origin = request.headers.get('Origin') || '';
+  if (!origin) return {};
+  const extra = (env.R2_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const allowlist = new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]);
+  if (!allowlist.has(origin)) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Vary': 'Origin',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-R2-Action, X-Upsert, Range',
+    'Access-Control-Allow-Methods': 'GET, HEAD, PUT, POST, DELETE, OPTIONS',
+    'Access-Control-Max-Age': '86400',
+  };
+}
+
+// Fail closed if neither R2_SIGNING_SECRET nor SUPABASE_JWT_SECRET is configured
+// (never fall back to a per-isolate ephemeral secret that breaks across edge isolates).
+function getSigningSecretBytes(env: Env): Uint8Array | null {
   const configured = env.R2_SIGNING_SECRET || env.SUPABASE_JWT_SECRET;
   if (configured && configured.length >= 16) {
     return new TextEncoder().encode(`capot-r2-url-v1:${configured}`);
   }
-  if (!ephemeralSigningSecret) {
-    ephemeralSigningSecret = crypto.getRandomValues(new Uint8Array(32));
-  }
-  return ephemeralSigningSecret;
+  return null;
 }
 
 function json(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -87,10 +111,12 @@ function b64urlEncode(bytes: Uint8Array): string {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function signObjectDownload(r2Key: string, expUnix: number, env: Env): Promise<string> {
+async function signObjectDownload(r2Key: string, expUnix: number, env: Env): Promise<string | null> {
+  const secretBytes = getSigningSecretBytes(env);
+  if (!secretBytes) return null;
   const key = await crypto.subtle.importKey(
     'raw',
-    getSigningSecretBytes(env),
+    secretBytes,
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign'],
@@ -102,6 +128,8 @@ async function signObjectDownload(r2Key: string, expUnix: number, env: Env): Pro
 
 async function verifyObjectDownloadSig(r2Key: string, expRaw: string | null, sigRaw: string | null, env: Env): Promise<boolean> {
   if (!expRaw || !sigRaw || !/^\d+$/.test(expRaw)) return false;
+  const secretBytes = getSigningSecretBytes(env);
+  if (!secretBytes) return false;
   const expUnix = Number(expRaw);
   const nowSec = Math.floor(Date.now() / 1000);
   if (!Number.isFinite(expUnix) || expUnix < nowSec || expUnix > nowSec + MAX_SIGN_TTL_SEC + 60) {
@@ -110,7 +138,7 @@ async function verifyObjectDownloadSig(r2Key: string, expRaw: string | null, sig
   try {
     const key = await crypto.subtle.importKey(
       'raw',
-      getSigningSecretBytes(env),
+      secretBytes,
       { name: 'HMAC', hash: 'SHA-256' },
       false,
       ['verify'],
@@ -201,13 +229,18 @@ async function fetchCallerEntitlements(caller: AuthCaller, env: Env): Promise<an
 async function isCallerBlocked(caller: AuthCaller, env: Env): Promise<boolean> {
   const cfg = getSupabaseRestConfig(env);
   if (!cfg) return true;
-  const res = await fetch(
-    `${cfg.baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.sub)}&select=blocked`,
-    { headers: { apikey: cfg.anonKey, Authorization: `Bearer ${caller.token}` } },
-  );
-  if (!res.ok) return false;
-  const rows: any[] = await res.json().catch(() => []);
-  return Array.isArray(rows) && rows[0]?.blocked === true;
+  try {
+    const res = await fetch(
+      `${cfg.baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.sub)}&select=blocked`,
+      { headers: { apikey: cfg.anonKey, Authorization: `Bearer ${caller.token}` } },
+    );
+    // Fail closed if profile status cannot be verified
+    if (!res.ok) return true;
+    const rows: any[] = await res.json().catch(() => []);
+    return Array.isArray(rows) && rows[0]?.blocked === true;
+  } catch {
+    return true;
+  }
 }
 
 async function isCallerServerAdmin(caller: AuthCaller, env: Env): Promise<boolean> {
@@ -216,12 +249,14 @@ async function isCallerServerAdmin(caller: AuthCaller, env: Env): Promise<boolea
   const cfg = getSupabaseRestConfig(env);
   if (!cfg) return false;
   const res = await fetch(
-    `${cfg.baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.sub)}&select=role,blocked`,
+    `${cfg.baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.sub)}&select=role,user_role,blocked`,
     { headers: { apikey: cfg.anonKey, Authorization: `Bearer ${caller.token}` } },
   );
   if (!res.ok) return false;
   const rows: any[] = await res.json().catch(() => []);
-  return Array.isArray(rows) && rows[0]?.role === 'admin' && rows[0]?.blocked !== true;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || row.blocked === true) return false;
+  return row.role === 'admin' || row.user_role === 'admin';
 }
 
 async function canCallerAccessClient(
@@ -403,23 +438,32 @@ function sanitizeFilename(key: string): string {
   return base.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'download';
 }
 
-function parseRange(range: string): R2Range {
-  const m = /bytes=(\d*)-(\d*)/.exec(range);
-  if (!m) return { offset: 0 };
+function parseRange(range: string): R2Range | null {
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
+  if (!m) return null;
   const start = m[1] ? parseInt(m[1], 10) : undefined;
   const end = m[2] ? parseInt(m[2], 10) : undefined;
-  if (start === undefined && end !== undefined) return { suffix: end };
-  if (start === undefined) return { offset: 0 };
+  if (start === undefined && end === undefined) return null;
+  if (start === undefined && end !== undefined) {
+    return end > 0 ? { suffix: end } : null;
+  }
+  if (start === undefined) return null;
   if (end === undefined) return { offset: start };
-  return { offset: start, length: Math.max(1, end - start + 1) };
+  if (end < start) return null;
+  return { offset: start, length: end - start + 1 };
 }
 
 export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env, params } = context;
   const url = new URL(request.url);
+  const corsHeaders = getCorsHeaders(request, env);
+
+  if (request.method.toUpperCase() === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
 
   if (!env.FILES) {
-    return json({ error: 'R2 bucket binding "FILES" is not configured.' }, 503);
+    return json({ error: 'R2 bucket binding "FILES" is not configured.' }, 503, corsHeaders);
   }
 
   const rawPathJoined = Array.isArray(params.path) ? params.path.join('/') : String(params.path || '');
@@ -470,8 +514,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const ttl = Math.max(30, Math.min(MAX_SIGN_TTL_SEC, Number(body?.expiresIn) || 600));
       const exp = Math.floor(Date.now() / 1000) + ttl;
       const sig = await signObjectDownload(r2Key, exp, env);
+      if (!sig) {
+        return json({ error: 'Signed URL secret is not configured on this server.' }, 503, corsHeaders);
+      }
       const signedPath = `${url.pathname}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
-      return json({ signedUrl: signedPath, expiresAt: exp });
+      return json({ signedUrl: signedPath, expiresAt: exp }, 200, corsHeaders);
     }
 
     const op: 'read' | 'write' | 'delete' =
@@ -505,21 +552,17 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         .trim()
         .toLowerCase();
 
+      let receiptIsAdmin = false;
+      let receiptExisting = false;
       if (bucket === 'receipts') {
         if (!SAFE_INLINE_MIMES.has(rawContentType)) {
-          return json({ error: 'Payment receipts must be a JPEG, PNG, WebP, GIF, or PDF file.' }, 415);
+          return json({ error: 'Payment receipts must be a JPEG, PNG, WebP, GIF, or PDF file.' }, 415, corsHeaders);
         }
         const existing = await env.FILES.head(r2Key);
-        const isAdmin = await isCallerServerAdmin(caller, env);
-        if (existing) {
-          if (!isAdmin || request.headers.get('X-Upsert') !== 'true') {
-            return json({ error: 'Receipt already exists and cannot be overwritten.' }, 409);
-          }
-        } else if (!isAdmin) {
-          const usage = await computePrefixUsage(env.FILES, `receipts/${caller.sub}/`);
-          if (usage.count >= MAX_RECEIPTS_PER_USER || usage.bytes + declaredLen > MAX_RECEIPTS_TOTAL_BYTES) {
-            return json({ error: 'Payment receipt storage quota reached. Contact support if you need additional uploads.' }, 413);
-          }
+        receiptExisting = Boolean(existing);
+        receiptIsAdmin = await isCallerServerAdmin(caller, env);
+        if (receiptExisting && (!receiptIsAdmin || request.headers.get('X-Upsert') !== 'true')) {
+          return json({ error: 'Receipt already exists and cannot be overwritten.' }, 409, corsHeaders);
         }
       }
 
@@ -528,7 +571,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         return json(
           { error: bucket === 'receipts' ? 'Payment receipt exceeds 5 MB upload limit.' : 'File exceeds 25 MB upload limit.' },
           413,
+          corsHeaders,
         );
+      }
+
+      if (bucket === 'receipts' && !receiptExisting && !receiptIsAdmin) {
+        const usage = await computePrefixUsage(env.FILES, `receipts/${caller.sub}/`);
+        if (usage.count >= MAX_RECEIPTS_PER_USER || usage.bytes + bytes.byteLength > MAX_RECEIPTS_TOTAL_BYTES) {
+          return json({ error: 'Payment receipt storage quota reached. Contact support if you need additional uploads.' }, 413, corsHeaders);
+        }
       }
 
       if (bucket === 'client-files') {
@@ -564,12 +615,19 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   // ---- Download (GET / HEAD) with anti-XSS security headers ----
   if (method === 'GET' || method === 'HEAD') {
     const rangeHeader = request.headers.get('Range');
-    const obj = rangeHeader
-      ? await env.FILES.get(r2Key, { range: parseRange(rangeHeader) })
+    let parsedRange: R2Range | null = null;
+    if (rangeHeader) {
+      parsedRange = parseRange(rangeHeader);
+      if (!parsedRange) {
+        return json({ error: 'Invalid Range header.' }, 416, corsHeaders);
+      }
+    }
+    const obj = parsedRange
+      ? await env.FILES.get(r2Key, { range: parsedRange })
       : await env.FILES.get(r2Key);
-    if (!obj) return json({ error: 'Object not found.' }, 404);
+    if (!obj) return json({ error: 'Object not found.' }, 404, corsHeaders);
 
-    const headers = new Headers();
+    const headers = new Headers(corsHeaders);
     const rawMime = (obj.httpMetadata?.contentType || 'application/octet-stream')
       .split(';')[0]
       .trim()
@@ -584,17 +642,34 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     );
     headers.set('X-Content-Type-Options', 'nosniff');
     headers.set('X-Frame-Options', 'SAMEORIGIN');
+    // Omit `sandbox` for inline PDF so built-in browser PDF viewers render inside <iframe>.
     headers.set(
       'Content-Security-Policy',
-      "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+      rawMime === 'application/pdf'
+        ? "default-src 'none'; frame-ancestors 'self'"
+        : "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
     );
     headers.set('Cache-Control', 'private, max-age=300');
     headers.set('etag', obj.httpEtag);
 
     if (rangeHeader && obj.range) {
-      const off = obj.range.offset ?? 0;
-      const len = obj.range.length ?? (obj.size - off);
-      headers.set('Content-Range', `bytes ${off}-${off + len - 1}/${obj.size}`);
+      let off: number;
+      let len: number;
+      if ('suffix' in obj.range && typeof obj.range.suffix === 'number') {
+        len = Math.min(obj.range.suffix, obj.size);
+        off = Math.max(0, obj.size - len);
+      } else {
+        off = ('offset' in obj.range && typeof obj.range.offset === 'number') ? obj.range.offset : 0;
+        len = ('length' in obj.range && typeof obj.range.length === 'number') ? obj.range.length : Math.max(0, obj.size - off);
+      }
+      if (obj.size === 0 || off >= obj.size || len <= 0) {
+        return new Response(null, {
+          status: 416,
+          headers: { ...corsHeaders, 'Content-Range': `bytes */${obj.size}` },
+        });
+      }
+      const endByte = Math.min(obj.size - 1, off + len - 1);
+      headers.set('Content-Range', `bytes ${off}-${endByte}/${obj.size}`);
       return new Response(method === 'HEAD' ? null : obj.body, { status: 206, headers });
     }
     return new Response(method === 'HEAD' ? null : obj.body, { status: 200, headers });

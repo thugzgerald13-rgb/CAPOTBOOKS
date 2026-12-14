@@ -467,7 +467,7 @@ export function orderFromStoragePack(cycle: BillingCycle): PaymentOrder {
   const total = cycle === 'annual' ? STORAGE_ADDON_PACK.monthly * ANNUAL_MONTHS_CHARGED : STORAGE_ADDON_PACK.monthly;
   return {
     label: STORAGE_ADDON_PACK.label,
-    modules: ['accounting_books'],
+    modules: [],
     cycle,
     amount: total,
     bundleId: STORAGE_ADDON_PACK.id,
@@ -516,7 +516,7 @@ const ROUTE_MODULES: [RegExp, ModuleId][] = [
 
 /** Module that gates `path`, or null when the route is Core. */
 export function moduleForRoute(path: string): ModuleId | null {
-  const clean = path.replace(/^#/, '').split('?')[0];
+  const clean = path.replace(/^#/, '').split(/[?#]/)[0].replace(/\/+$/, '') || '/';
   for (const [re, id] of ROUTE_MODULES) if (re.test(clean)) return id;
   return null;
 }
@@ -533,7 +533,7 @@ const ANNUAL_ONLY_ROUTES: RegExp[] = [
 
 /** True if `path` requires an Annual entitlement on its gating module. */
 export function routeRequiresAnnual(path: string): boolean {
-  const clean = path.replace(/^#/, '').split('?')[0];
+  const clean = path.replace(/^#/, '').split(/[?#]/)[0].replace(/\/+$/, '') || '/';
   return ANNUAL_ONLY_ROUTES.some((re) => re.test(clean));
 }
 

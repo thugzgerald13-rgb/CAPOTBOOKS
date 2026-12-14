@@ -18,6 +18,7 @@ import {
   DEFAULT_PAID_STORAGE_GB,
   FREE_TIER_MONTHLY_TX_LIMIT,
   isAccountantRole,
+  isModuleAvailableForRole,
   isModuleId,
   type ModuleId,
   type ModuleKey,
@@ -324,9 +325,15 @@ export function assertPaidExportAllowed(
   return true;
 }
 
-export function isModuleUnlocked(s: EntitlementState, id: ModuleKey, isAdmin = false): boolean {
+export function isModuleUnlocked(
+  s: EntitlementState,
+  id: ModuleKey,
+  isAdmin = false,
+  userRole?: string | null,
+): boolean {
   if (id === 'core' || isAdmin || clientAdminOverride || s.isServerAdmin) return true;
   if (s.status !== 'ready') return false;
+  if (userRole !== undefined && !isModuleAvailableForRole(id, userRole, false)) return false;
   return isTrialActive(s) || isPaidActive(s, id);
 }
 /** True while the first server answer is still pending. */
@@ -351,7 +358,11 @@ function parse(userId: string, raw: any): EntitlementState {
     if (!isModuleId(row?.module)) continue;
     const expires = row.expires_at ? String(row.expires_at) : null;
     const prev = paid[row.module];
-    if (!prev || (expires && prev.expiresAt && new Date(expires) > new Date(prev.expiresAt))) {
+    const shouldReplace =
+      !prev ||
+      (expires === null && prev.expiresAt !== null) ||
+      (expires !== null && prev.expiresAt !== null && new Date(expires) > new Date(prev.expiresAt));
+    if (shouldReplace) {
       paid[row.module] = {
         expiresAt: expires,
         source: String(row.source || 'purchase'),
@@ -416,5 +427,6 @@ export function invalidateEntitlements() { lastFetchAt = 0; }
 export function resetEntitlements() {
   lastFetchAt = 0;
   inflight = null;
+  clientAdminOverride = false;
   if (state !== EMPTY) setState(EMPTY);
 }

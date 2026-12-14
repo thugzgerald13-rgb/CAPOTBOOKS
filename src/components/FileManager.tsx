@@ -198,7 +198,7 @@ export function FileManager() {
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     const blob = new Blob([bytes], { type: 'image/jpeg' });
     const { error: uploadError } = await storageBucket('client-files').upload(storagePath, blob, {
-      contentType: 'image/jpeg', cacheControl: 'public, max-age=31536000, immutable', upsert: false,
+      contentType: 'image/jpeg', cacheControl: 'private, max-age=31536000, immutable', upsert: false,
     });
     if (uploadError) {
       console.error(uploadError);
@@ -432,11 +432,38 @@ export function FileManager() {
   };
 
   // File processing supporting image compression, Base64 conversion and staging
+  const SAFE_UPLOAD_MIME_ALLOWLIST = new Set([
+    'image/jpeg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'application/pdf',
+    'text/csv',
+    'text/plain',
+    'application/vnd.ms-excel',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ]);
+  const BLOCKED_UPLOAD_EXT_RE = /\.(html?|svg|xml|xhtml|js|mjs|cjs|ts|php|exe|bat|cmd|sh|ps1|msi|dll|jar|vbs)$/i;
+  const ALLOWED_UPLOAD_EXT_RE = /\.(jpe?g|png|webp|gif|pdf|csv|txt|xlsx?|docx?)$/i;
+
   const processFiles = async (fileList: FileList) => {
     const validFiles: File[] = [];
     let sizeError = false;
+    let typeError = false;
 
     for (const originalFile of Array.from(fileList)) {
+      const mimeLower = (originalFile.type || '').split(';')[0].trim().toLowerCase();
+      const nameLower = originalFile.name || '';
+      const isBlockedExt = BLOCKED_UPLOAD_EXT_RE.test(nameLower);
+      const isAllowedType = mimeLower
+        ? SAFE_UPLOAD_MIME_ALLOWLIST.has(mimeLower)
+        : ALLOWED_UPLOAD_EXT_RE.test(nameLower);
+      if (isBlockedExt || !isAllowedType) {
+        typeError = true;
+        continue;
+      }
       let file = originalFile;
 
       // Compress browser-supported images before storing them. This keeps
@@ -463,6 +490,9 @@ export function FileManager() {
       }
     }
 
+    if (typeError) {
+      showToast('Unsupported or unsafe file type skipped (allowed: PDF, JPG, PNG, WebP, GIF, CSV, Excel, Word, TXT)');
+    }
     if (sizeError) {
       showToast('Some files skipped (Max limit 800KB per file for database sync)');
     }
@@ -513,6 +543,13 @@ export function FileManager() {
     if (!canAddFiles) { showToast('You do not have permission to upload files.'); return; }
     if (stagedFiles.length === 0) return;
 
+    // Enforce storage quota BEFORE uploading objects to R2 so failed batches never leave orphans.
+    const batchBytes = stagedFiles.reduce((s, f) => s + (Number(f.size) || 0), 0);
+    if (storageLimitBytes !== null && (storageLimitBytes <= 0 || usedStorageBytes + batchBytes > storageLimitBytes)) {
+      showToast('Upload exceeds your plan storage quota. Upgrade or add a +10 GB Storage Pack in Plan & Billing.');
+      return;
+    }
+
     let targetFolderId: string;
     try {
       targetFolderId = await ensureActiveFolder();
@@ -523,42 +560,44 @@ export function FileManager() {
     }
 
     const newFiles: AppFile[] = [];
-    for (const sf of stagedFiles) {
-      const id = 'file_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
-      const name = sf.name.trim() || sf.originalName;
-      const safeName = name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      // Immutable versioned path + long-lived CDN cache headers.
-      // Never reuse a path (would force a short TTL); timestamp makes each
-      // upload cacheable at the edge for a full year.
-      const storagePath = `${currentClient.id}/${id}/${Date.now().toString(36)}-${safeName}`;
-      const comma = sf.content.indexOf(',');
-      const base64 = comma >= 0 ? sf.content.slice(comma + 1) : sf.content;
-      const binary = atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      const blob = new Blob([bytes], { type: sf.type || 'application/octet-stream' });
-      const { error: uploadError } = await storageBucket('client-files').upload(storagePath, blob, {
-        contentType: sf.type || 'application/octet-stream',
-        cacheControl: 'public, max-age=31536000, immutable',
-        upsert: false,
-      });
-      if (uploadError) throw uploadError;
-      newFiles.push({
-        id, name, type: sf.type, size: sf.size, uploadedAt: new Date().toISOString(),
-        folderId: targetFolderId, storagePath, description: sf.description.trim() || undefined
-      });
-    }
+    const uploadedPaths: string[] = [];
+    try {
+      for (const sf of stagedFiles) {
+        const id = 'file_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5);
+        const name = sf.name.trim() || sf.originalName;
+        const safeName = name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const storagePath = `${currentClient.id}/${id}/${Date.now().toString(36)}-${safeName}`;
+        const comma = sf.content.indexOf(',');
+        const base64 = comma >= 0 ? sf.content.slice(comma + 1) : sf.content;
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const blob = new Blob([bytes], { type: sf.type || 'application/octet-stream' });
+        const { error: uploadError } = await storageBucket('client-files').upload(storagePath, blob, {
+          contentType: sf.type || 'application/octet-stream',
+          cacheControl: 'private, max-age=31536000, immutable',
+          upsert: false,
+        });
+        if (uploadError) throw uploadError;
+        uploadedPaths.push(storagePath);
+        newFiles.push({
+          id, name, type: sf.type, size: sf.size, uploadedAt: new Date().toISOString(),
+          folderId: targetFolderId, storagePath, description: sf.description.trim() || undefined
+        });
+      }
 
-    const batchBytes = newFiles.reduce((s, f) => s + (Number(f.size) || 0), 0);
-    if (storageLimitBytes !== null && usedStorageBytes + batchBytes > storageLimitBytes) {
-      showToast('Upload exceeds your plan storage quota. Add a +10 GB Storage Pack in Plan & Billing.');
-      return;
+      for (const file of newFiles) {
+        await saveFile(file);
+      }
+      setStagedFiles([]);
+      showToast(`Successfully uploaded ${newFiles.length} file(s)`);
+    } catch (err) {
+      console.error('File upload failed, rolling back R2 objects:', err);
+      if (uploadedPaths.length > 0) {
+        await storageBucket('client-files').remove(uploadedPaths).catch(() => {});
+      }
+      showToast(err instanceof Error ? err.message : 'Upload failed. Please try again.');
     }
-    for (const file of newFiles) {
-      await saveFile(file);
-    }
-    setStagedFiles([]);
-    showToast(`Successfully uploaded ${newFiles.length} file(s)`);
   };
 
   const handleCancelStaging = () => {
@@ -625,10 +664,10 @@ export function FileManager() {
   };
 
   const formatBytes = (bytes: number) => {
-    if (bytes === 0) return '0 Bytes';
+    if (!Number.isFinite(bytes) || bytes <= 0) return '0 Bytes';
     const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
@@ -679,7 +718,7 @@ export function FileManager() {
           </div>
         }
       />
-      <input ref={headerFileRef} type="file" multiple onChange={handleFileChange} className="hidden" />
+      <input ref={headerFileRef} type="file" multiple accept=".jpg,.jpeg,.png,.webp,.gif,.pdf,.csv,.txt,.xls,.xlsx,.doc,.docx" onChange={handleFileChange} className="hidden" />
       {freeTierOnly && (
         <div className="mx-4 md:mx-6 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-3">
           <div className="flex items-center gap-2.5 text-xs text-amber-900 dark:text-amber-200">

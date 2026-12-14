@@ -182,15 +182,16 @@ async function authorizeCallerForEis(
   const callerId = authData.user.id;
 
   // Resolve entitlement owner(s) if caller is an active team member
-  let ownerId = callerId;
   const { data: links } = await admin
     .from('account_team_links')
     .select('owner_user_id')
     .eq('member_user_id', callerId)
     .eq('status', 'active')
     .limit(10);
-  const linkedOwnerIds = (links || []).map((l: any) => String(l.owner_user_id)).filter(Boolean);
-  if (linkedOwnerIds.length > 0) ownerId = linkedOwnerIds[0];
+  const linkedOwnerIds = Array.from(
+    new Set((links || []).map((l: any) => String(l.owner_user_id)).filter(Boolean)),
+  );
+  const ownerId = linkedOwnerIds.length > 0 ? linkedOwnerIds[0] : callerId;
 
   const { data: callerProfile } = await admin
     .from('profiles')
@@ -202,50 +203,68 @@ async function authorizeCallerForEis(
   }
   const isAdmin = callerProfile?.role === 'admin';
 
-  const { data: ownerProfile } = await admin
-    .from('profiles')
-    .select('role, user_role, trial_ends_at, subscription_plan, subscription_status, subscription_expires_at')
-    .eq('id', ownerId)
-    .maybeSingle();
-
-  const ownerRole = String(ownerProfile?.user_role || '').toLowerCase();
-  if (!isAdmin && !['accountant', 'bookkeeper', 'accounting_firm'].includes(ownerRole)) {
-    throw Object.assign(
-      new Error('BIR EIS transmission is restricted to Accounting Firm, Accountant, and Bookkeeper accounts.'),
-      { status: 403 },
-    );
-  }
-
+  // Evaluate every candidate owner individually so a multi-owner staff member
+  // cannot inherit EIS entitlement from Owner A to transmit on Owner B's clients.
+  const candidateOwnerIds = linkedOwnerIds.length > 0 ? linkedOwnerIds : [callerId];
   const nowIso = new Date().toISOString();
-  const { data: compMod } = await admin
-    .from('account_modules')
-    .select('module, expires_at')
-    .eq('user_id', ownerId)
-    .eq('module', 'compliance')
-    .gt('expires_at', nowIso)
-    .maybeSingle();
+  const eligibleOwnerIds: string[] = [];
 
-  const legacyPaid =
-    ['pro', 'enterprise'].includes(String(ownerProfile?.subscription_plan || '')) &&
-    String(ownerProfile?.subscription_status || 'active') === 'active' &&
-    (!ownerProfile?.subscription_expires_at || new Date(ownerProfile.subscription_expires_at).getTime() > Date.now());
+  if (isAdmin) {
+    eligibleOwnerIds.push(...candidateOwnerIds);
+  } else {
+    const [{ data: ownerProfiles }, { data: compMods }] = await Promise.all([
+      admin
+        .from('profiles')
+        .select('id, role, user_role, blocked, trial_ends_at, subscription_plan, subscription_status, subscription_expires_at')
+        .in('id', candidateOwnerIds),
+      admin
+        .from('account_modules')
+        .select('user_id, module, expires_at')
+        .in('user_id', candidateOwnerIds)
+        .eq('module', 'compliance')
+        .gt('expires_at', nowIso),
+    ]);
+    const compOwnerSet = new Set((compMods || []).map((m: any) => String(m.user_id)));
+    let sawEligibleRole = false;
+    let sawPaidCompliance = false;
 
-  const hasPaidCompliance = isAdmin || Boolean(compMod) || legacyPaid;
-  const trialActive =
-    Boolean(ownerProfile?.trial_ends_at) &&
-    new Date(ownerProfile.trial_ends_at).getTime() > Date.now();
+    for (const op of ownerProfiles || []) {
+      if (op.blocked) continue;
+      const role = String(op.user_role || '').toLowerCase();
+      if (!['accountant', 'bookkeeper', 'accounting_firm'].includes(role)) continue;
+      sawEligibleRole = true;
+      const legacyPaid =
+        ['pro', 'enterprise'].includes(String(op.subscription_plan || '')) &&
+        String(op.subscription_status || 'active') === 'active' &&
+        (!op.subscription_expires_at || new Date(op.subscription_expires_at).getTime() > Date.now());
+      const hasPaidCompliance = compOwnerSet.has(String(op.id)) || legacyPaid;
+      const trialActive =
+        Boolean(op.trial_ends_at) &&
+        new Date(op.trial_ends_at).getTime() > Date.now();
+      if (hasPaidCompliance) sawPaidCompliance = true;
+      if (targetEnv === 'production' ? hasPaidCompliance : (hasPaidCompliance || trialActive)) {
+        eligibleOwnerIds.push(String(op.id));
+      }
+    }
 
-  if (targetEnv === 'production' && !hasPaidCompliance) {
-    throw Object.assign(
-      new Error('Live production BIR EIS transmission requires an active paid Tax & Compliance subscription.'),
-      { status: 403 },
-    );
-  }
-  if (!hasPaidCompliance && !trialActive) {
-    throw Object.assign(
-      new Error('Active Tax & Compliance entitlement required to use BIR EIS.'),
-      { status: 403 },
-    );
+    if (!sawEligibleRole) {
+      throw Object.assign(
+        new Error('BIR EIS transmission is restricted to Accounting Firm, Accountant, and Bookkeeper accounts.'),
+        { status: 403 },
+      );
+    }
+    if (eligibleOwnerIds.length === 0) {
+      if (targetEnv === 'production' && !sawPaidCompliance) {
+        throw Object.assign(
+          new Error('Live production BIR EIS transmission requires an active paid Tax & Compliance subscription.'),
+          { status: 403 },
+        );
+      }
+      throw Object.assign(
+        new Error('Active Tax & Compliance entitlement required to use BIR EIS.'),
+        { status: 403 },
+      );
+    }
   }
 
   // Load allowed 9-digit TINs separately for submit (edit_transactions) and inquiry (read).
@@ -263,7 +282,7 @@ async function authorizeCallerForEis(
         allowedReadTins.add(t);
       }
     }
-  } else {
+  } else if (eligibleOwnerIds.length > 0) {
     const { data: permClients } = await admin
       .from('account_team_client_permissions')
       .select('client_id, permissions')
@@ -278,7 +297,7 @@ async function authorizeCallerForEis(
       const { data: sharedRows } = await admin
         .from('clients')
         .select('id, tin')
-        .in('user_id', linkedOwnerIds.length > 0 ? linkedOwnerIds : [ownerId])
+        .in('user_id', eligibleOwnerIds)
         .in('id', readableIds);
       const editableSet = new Set(editableIds);
       for (const c of sharedRows || []) {
@@ -373,7 +392,7 @@ serve(async (req) => {
     const privateJwkRaw = Deno.env.get('EIS_SIGNING_PRIVATE_JWK');
     const birJwkRaw = Deno.env.get('EIS_BIR_PUBLIC_JWK');
     if (!appKey || !privateJwkRaw || !birJwkRaw) {
-      return json(req, { error: 'EIS secrets not configured (EIS_APP_KEY, EIS_SIGNING_PRIVATE_JWK, EIS_BIR_PUBLIC_JWK)' }, 500);
+      return json(req, { error: 'BIR EIS credentials are not configured on this server.' }, 503);
     }
     const privateJwk = JSON.parse(privateJwkRaw);
     const birJwk = JSON.parse(birJwkRaw);
@@ -415,6 +434,9 @@ serve(async (req) => {
       }
       result = await handleInquiry(env, ids, { appKey, birJwk });
     } else if (body.action === 'auth-test') {
+      if (!authz.isAdmin && authz.callerId !== authz.ownerId) {
+        return json(req, { error: 'Forbidden: only account owners or admins may run EIS authentication tests.' }, 403);
+      }
       await authenticateEis(env, appKey, birJwk);
       result = { ok: true, message: 'Authenticated to EIS ' + env };
     } else {
@@ -424,6 +446,8 @@ serve(async (req) => {
     return json(req, result, 200);
   } catch (e: any) {
     const status = typeof e?.status === 'number' ? e.status : 500;
-    return json(req, { error: e?.message || String(e) }, status);
+    const safeMessage = status >= 500 ? 'EIS transmission failed. Please try again later.' : (e?.message || 'Request rejected.');
+    if (status >= 500) console.error('eis-transmit error:', e);
+    return json(req, { error: safeMessage }, status);
   }
 });

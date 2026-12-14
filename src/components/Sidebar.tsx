@@ -7,7 +7,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded } from '../lib/subscription';
 import type { Permission } from '../lib/accessControl';
-import { featureAllows } from '../lib/pagePermissions';
+import { ADMIN_ONLY_PAGE_IDS, featureAllows } from '../lib/pagePermissions';
 import { useFeatureVisibility } from '../lib/featureVisibility';
 import {
   isFeatureVisibleForClient,
@@ -35,7 +35,7 @@ interface SidebarProps {
 }
 
 /** Pages hidden from everyone except the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_PAGES = new Set<string>(['reports', 'bir-inventory-compliance', 'financial-forecasting']);
+const ADMIN_ONLY_PAGES = ADMIN_ONLY_PAGE_IDS;
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   useFeatureVisibility();

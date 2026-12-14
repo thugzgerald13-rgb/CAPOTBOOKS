@@ -89,6 +89,8 @@ export const ROUTE_PERMISSIONS: Record<string, Permission> = {
   '/afs-financial-position': 'view_reports',
   '/afs-income-statements': 'view_reports',
   '/afs-equity-retained-earnings': 'view_reports',
+  '/afs-cash-flows': 'view_reports',
+  '/afs-notes': 'view_reports',
   '/afs-ppe': 'view_reports',
 };
 
@@ -98,6 +100,8 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   '/developertools/diagnostics',
   '/diagnostics',
   '/admin/payments',
+  // Legacy generic Reports route: developer-only (replaced by specific FS/BIR pages).
+  '/reports',
   // Pharmacy POS pilot: developer account only until it is enabled for users
   // through the feature-access rules (never added to FEATURE_ALLOWED_PAGE_IDS).
   '/pos',
@@ -108,6 +112,18 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   '/financial-forecasting',
 ]);
 
+/** Canonical page IDs restricted to the developer account (shared by Sidebar & CommandPalette). */
+export const ADMIN_ONLY_PAGE_IDS: ReadonlySet<string> = new Set(
+  Array.from(ADMIN_ONLY_ROUTES, (route) => route.replace(/^\/+/, '')),
+);
+
+/** Normalize a route pathname by stripping query/hash and trailing slashes. */
+function normalizeRoutePath(pathname: string): string {
+  const base = String(pathname || '/').trim().replace(/^#/, '').split(/[?#]/)[0];
+  const withSlash = base.startsWith('/') ? base : `/${base}`;
+  return withSlash.replace(/\/+$/, '') || '/';
+}
+
 /**
  * Permission required to open `pathname`.
  *  - open self-service routes → null (no permission needed)
@@ -116,15 +132,16 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
  *    so an unmapped route bounces an invited user back to the dashboard.
  */
 export function routeRequiresPermission(pathname: string): Permission | null {
-  if (OPEN_ROUTES.has(pathname)) return null;
-  if (pathname in ROUTE_PERMISSIONS) return ROUTE_PERMISSIONS[pathname];
-  if (ADMIN_ONLY_ROUTES.has(pathname)) return null; // handled by routeIsAdminOnly
+  const norm = normalizeRoutePath(pathname);
+  if (OPEN_ROUTES.has(norm)) return null;
+  if (norm in ROUTE_PERMISSIONS) return ROUTE_PERMISSIONS[norm];
+  if (ADMIN_ONLY_ROUTES.has(norm)) return null; // handled by routeIsAdminOnly
   return 'manage_users';
 }
 
 /** True if `pathname` is restricted to the developer account. */
 export function routeIsAdminOnly(pathname: string): boolean {
-  return ADMIN_ONLY_ROUTES.has(pathname);
+  return ADMIN_ONLY_ROUTES.has(normalizeRoutePath(pathname));
 }
 
 
@@ -177,10 +194,11 @@ const FEATURE_ALLOWED_PAGE_IDS: ReadonlySet<string> = new Set([
   'balancesheet',
   'cashflow',
   'assetlapsing',
-  'reports',
   'afs-financial-position',
   'afs-income-statements',
   'afs-equity-retained-earnings',
+  'afs-cash-flows',
+  'afs-notes',
   'afs-ppe',
   // Paid Module 3: Billing & Invoicing ('billing')
   'billing',
@@ -205,7 +223,12 @@ const FEATURE_ALLOWED_PAGE_IDS: ReadonlySet<string> = new Set([
  */
 export function featureAllows(pageIdOrPath: string | null): boolean {
   if (pageIdOrPath == null) return true;
-  const norm = String(pageIdOrPath).trim().replace(/^\/+/, '').split(/[?#]/)[0];
+  const norm = String(pageIdOrPath)
+    .trim()
+    .replace(/^#/, '')
+    .split(/[?#]/)[0]
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
   if (norm === '') return true; // dashboard
   if (ADMIN_ONLY_ROUTES.has(`/${norm}`)) return false;
   const featureId = norm === 'purchases' || norm.startsWith('purchases/') || norm === 'ap-workspace'
@@ -214,8 +237,6 @@ export function featureAllows(pageIdOrPath: string | null): boolean {
       ? 'files'
       : norm === 'payroll/settings'
         ? 'payroll'
-      : norm.startsWith('bir-') && !FEATURE_ALLOWED_PAGE_IDS.has(norm)
-        ? 'bir-forms'
         : norm;
   return FEATURE_ALLOWED_PAGE_IDS.has(featureId) && isFeatureVisible(featureId);
 }

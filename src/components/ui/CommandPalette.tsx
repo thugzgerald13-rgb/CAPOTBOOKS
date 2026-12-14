@@ -3,7 +3,7 @@ import { Search, CornerDownLeft, FileText, Receipt, ShoppingCart, FileSignature,
 import { cn } from '@/lib/utils';
 import { useAccounting } from '@/context/AccountingContext';
 import { useAuth } from '@/context/AuthContext';
-import { routeRequiresPermission, featureAllows } from '@/lib/pagePermissions';
+import { ADMIN_ONLY_PAGE_IDS, routeRequiresPermission, featureAllows } from '@/lib/pagePermissions';
 import {
   isPageApplicableForWorkspace,
   isStrictSwitchedClientMode,
@@ -42,7 +42,7 @@ const COMMAND_ROUTE: Record<string, string> = {
 };
 
 /** Commands visible only to the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_COMMANDS = new Set(['pos']);
+const ADMIN_ONLY_COMMANDS = ADMIN_ONLY_PAGE_IDS;
 
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const { navigateToPage, setHistoryTab, currentClient, currentClientId, ownerClientId, clients, businessProfile } = useAccounting();

@@ -124,7 +124,7 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
   // remain locked for Business Owners even during a Free Trial (`H-05`).
   const moduleId = moduleForRoute(path);
   const roleRestricted = !isAdmin && !isSubuser && moduleId !== null && !isModuleAvailableForRole(moduleId, userRole, isAdmin);
-  const moduleLocked = moduleId !== null && (roleRestricted || !isModuleUnlocked(ent, moduleId, isAdmin));
+  const moduleLocked = moduleId !== null && (roleRestricted || !isModuleUnlocked(ent, moduleId, isAdmin, isSubuser ? undefined : userRole));
   const annualLocked = !isAdmin && moduleId !== null && !moduleLocked && routeRequiresAnnual(path) && !hasAnnualEntitlement(ent, moduleId, isAdmin);
 
   useEffect(() => {
@@ -446,7 +446,7 @@ function AppLayout() {
  * kept only in this mounted app instance and is reset by reload/sign-out.
  */
 function SubuserPasswordGate({ children }: { children: React.ReactNode }) {
-  const { user, isSubuser, signOut } = useAuth();
+  const { user, accountReady, isSubuser, needsAccountSetup, signOut } = useAuth();
   const [verifiedUserId, setVerifiedUserId] = useState<string | null>(null);
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -458,7 +458,15 @@ function SubuserPasswordGate({ children }: { children: React.ReactNode }) {
     setError('');
   }, [user?.id]);
 
+  if (user && !accountReady) {
+    return (
+      <div className="min-h-screen grid place-items-center bg-slate-50 dark:bg-slate-950 p-6">
+        <div className="text-sm font-medium text-slate-500 dark:text-slate-400">Verifying workspace access…</div>
+      </div>
+    );
+  }
   if (!isSubuser) return <>{children}</>;
+  if (needsAccountSetup) return <>{children}</>;
   if (!user?.id || !user.email) {
     return <div className="min-h-screen grid place-items-center bg-slate-50 dark:bg-slate-900 p-6"><div className="max-w-md text-center text-slate-600 dark:text-slate-300">This user profile requires password verification. Please sign in again.</div></div>;
   }
