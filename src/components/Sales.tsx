@@ -13,7 +13,7 @@ import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
 import { SalesExcelImportModal } from './SalesExcelImportModal';
-import { getRevenueCoaAccounts } from '../lib/glPosting';
+import { getRevenueCoaAccounts, findVatSeparatedRevenueAccounts, resolveVatAwareRevenueAccount } from '../lib/glPosting';
 
 type SaleAttachment = {
   name: string;
@@ -143,6 +143,10 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     .filter((option): option is (typeof allSaleVatOptions)[number] => Boolean(option))
     .filter((option) => canSalesDropdown('vat_type', option.permission));
   const coaRevenueAccounts = useMemo(() => getRevenueCoaAccounts(currentClient), [currentClient]);
+  const vatSplitAccounts = useMemo(
+    () => findVatSeparatedRevenueAccounts(coaRevenueAccounts),
+    [coaRevenueAccounts],
+  );
   const coaRevenueNames = useMemo(
     () => new Set(coaRevenueAccounts.map((a) => a.name)),
     [coaRevenueAccounts],
@@ -230,12 +234,20 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   }, [vatType, vatTypeOptions, editSale]);
   const [amount, setAmount] = useState('');
   const [incomeType, setIncomeType] = useState('');
+  const vatMatchedRevenueAccount = useMemo(
+    () => resolveVatAwareRevenueAccount(vatType, coaRevenueAccounts, incomeType),
+    [vatType, coaRevenueAccounts, incomeType],
+  );
   useEffect(() => {
     if (editSale) return;
+    if (vatMatchedRevenueAccount && incomeType !== vatMatchedRevenueAccount.name) {
+      setIncomeType(vatMatchedRevenueAccount.name);
+      return;
+    }
     if (!incomeType && incomeTypeOptions.length > 0) {
       setIncomeType(incomeTypeOptions[0].value);
     }
-  }, [incomeTypeOptions, incomeType, editSale]);
+  }, [vatMatchedRevenueAccount, incomeTypeOptions, incomeType, editSale]);
   const [desc, setDesc] = useState('');
   const [autoLoadMsg, setAutoLoadMsg] = useState('');
   const [creditNote, setCreditNote] = useState(false);
@@ -381,11 +393,16 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     if (!paymentPermission || !canSalesDropdown('payment_type', paymentPermission) || !vatPermission || !canSalesDropdown('vat_type', vatPermission)) {
       showToast('The selected payment or VAT option is not permitted for your profile.'); return;
     }
+    // When the COA already separates VATable and VAT-Exempt/Non-VAT revenue into
+    // distinct account titles, the matching VAT-separated account title prevails.
+    const prevailingIncomeType =
+      resolveVatAwareRevenueAccount(vatType, coaRevenueAccounts, incomeType)?.name || incomeType;
+
     if (
-      incomeType &&
-      !coaRevenueNames.has(incomeType) &&
-      (incomeType === 'Service Income' || incomeType === 'Sale of Goods') &&
-      !canSalesDropdown('income_type', incomeType === 'Service Income' ? 'services' : 'goods')
+      prevailingIncomeType &&
+      !coaRevenueNames.has(prevailingIncomeType) &&
+      (prevailingIncomeType === 'Service Income' || prevailingIncomeType === 'Sale of Goods') &&
+      !canSalesDropdown('income_type', prevailingIncomeType === 'Service Income' ? 'services' : 'goods')
     ) {
       showToast('The selected account title is not permitted for your profile.'); return;
     }
@@ -423,7 +440,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       amount: creditNote ? -grossAmount : grossAmount,
       netOfVat: creditNote ? -netOfVat : netOfVat,
       outputTax: creditNote ? -outputTax : outputTax,
-      incomeType,
+      incomeType: prevailingIncomeType,
       desc: creditNote ? `Credit Note: ${desc || ref}` : desc,
       exemptAmount: (() => { const v = parseFloat(String(exemptAmount).replace(/,/g, '')) || 0; return creditNote ? -Math.abs(v) : v; })(),
       zeroRatedAmount: (() => { const v = parseFloat(String(zeroRatedAmount).replace(/,/g, '')) || 0; return creditNote ? -Math.abs(v) : v; })(),
@@ -601,7 +618,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         </div>
         <div>
           <label className="form-label">VAT / Exempt / 0-Rated</label>
-          <select value={vatType} onChange={e => { const next = e.target.value; setVatType(next); if (next !== 'VAT Exempt' && next !== 'Non-VAT') setExemptAmount(''); if (next !== 'Zero-Rated') setZeroRatedAmount(''); }} className="form-input" disabled={vatTypeOptions.length === 0}>
+          <select value={vatType} onChange={e => { const next = e.target.value; setVatType(next); if (next !== 'VAT Exempt' && next !== 'Non-VAT') setExemptAmount(''); if (next !== 'Zero-Rated') setZeroRatedAmount(''); const matched = resolveVatAwareRevenueAccount(next, coaRevenueAccounts, incomeType); if (matched) setIncomeType(matched.name); }} className="form-input" disabled={vatTypeOptions.length === 0}>
             {vatTypeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </div>
@@ -658,6 +675,11 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
             )}
             {incomeTypeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
+          {vatSplitAccounts.hasSplit && vatMatchedRevenueAccount && (
+            <p className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1">
+              Auto-matched to {vatType} COA account ({vatMatchedRevenueAccount.name})
+            </p>
+          )}
         </div>
         <div className="lg:col-span-4">
           <label className="form-label">Description</label>

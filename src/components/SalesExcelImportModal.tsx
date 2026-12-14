@@ -16,7 +16,7 @@ import { Modal } from './ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useAccounting } from '../context/AccountingContext';
 import { supabase } from '../lib/supabase';
-import { getRevenueCoaAccounts, matchRevenueCoaAccount } from '../lib/glPosting';
+import { getRevenueCoaAccounts, matchRevenueCoaAccount, findVatSeparatedRevenueAccounts, resolveVatAwareRevenueAccount } from '../lib/glPosting';
 import {
   parseSalesExcelWorkbook,
   buildSalePayloadsForSheet,
@@ -91,11 +91,28 @@ export function SalesExcelImportModal({
   const stopRequestedRef = useRef(false);
 
   const coaRevenueAccounts = useMemo(() => getRevenueCoaAccounts(currentClient), [currentClient]);
+  const vatSplitAccounts = useMemo(
+    () => findVatSeparatedRevenueAccounts(coaRevenueAccounts),
+    [coaRevenueAccounts],
+  );
 
   const resolveSheetAccountTitle = (sh: ParsedExcelSheet): string => {
     const perSheet = sheetAccountOverrides[sh.sheetName];
     if (perSheet) return perSheet;
     if (incomeTypeOverride) return incomeTypeOverride;
+    if (vatSplitAccounts.hasSplit) {
+      const hasVatable = sh.totalVatable > 0 || sh.rows.some((r) => r.vatType === 'VATable');
+      const hasExempt = sh.totalExempt > 0 || sh.rows.some((r) => r.vatType === 'VAT Exempt' || r.vatType === 'Non-VAT');
+      if (hasVatable && hasExempt) {
+        return 'VATable / Exempt (COA split)';
+      }
+      if (hasExempt) {
+        return resolveVatAwareRevenueAccount('VAT Exempt', coaRevenueAccounts, sh.detectedIncomeType)?.name || sh.detectedIncomeType;
+      }
+      if (hasVatable) {
+        return resolveVatAwareRevenueAccount('VATable', coaRevenueAccounts, sh.detectedIncomeType)?.name || sh.detectedIncomeType;
+      }
+    }
     const matched = matchRevenueCoaAccount(sh.detectedIncomeType, coaRevenueAccounts);
     return matched?.name || sh.detectedIncomeType;
   };
@@ -204,10 +221,13 @@ export function SalesExcelImportModal({
       for (const sh of sheetsToPost) {
         if (stopRequestedRef.current) break;
 
+        const sheetHint = sheetAccountOverrides[sh.sheetName] || incomeTypeOverride || sh.detectedIncomeType;
         const { payloads, skippedExisting } = buildSalePayloadsForSheet(sh, {
           clientId: currentClientId,
           paymentType,
           incomeTypeOverride: resolveSheetAccountTitle(sh),
+          resolveRowIncomeType: (row) =>
+            resolveVatAwareRevenueAccount(row.vatType, coaRevenueAccounts, sheetHint)?.name,
           existingRefsLower,
           skipExistingRefs,
         });

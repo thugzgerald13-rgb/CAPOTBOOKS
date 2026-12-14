@@ -164,10 +164,122 @@ export function matchRevenueCoaAccount(
   return nonContra || revenueAccounts[0];
 }
 
+export interface VatSeparatedRevenueAccounts {
+  hasSplit: boolean;
+  vatableAccounts: CoaAccount[];
+  exemptAccounts: CoaAccount[];
+  zeroRatedAccounts: CoaAccount[];
+}
+
+const EXEMPT_OR_NONVAT_ACCOUNT_RE = /\b(vat[\s\-_]*exempt|exempt|non[\s\-_]*vat|nonvat)\b/i;
+const ZERO_RATED_ACCOUNT_RE = /\b(zero[\s\-_]*rated|0[\s\-_]*rated|zero[\s\-_]*rate)\b/i;
+const VATABLE_ACCOUNT_RE = /\b(vatable|vat[\s\-_]*sales|sales[\s\-_]*vat|vat)\b/i;
+const CONTRA_REVENUE_RE = /\b(return|returns|discount|discounts|allowance|allowances)\b/i;
+
+/**
+ * Detects whether the client's Chart of Accounts has separate Revenue/Income
+ * account titles for VATable vs. VAT-Exempt / Non-VAT sales (and optionally Zero-Rated).
+ */
+export function findVatSeparatedRevenueAccounts(
+  revenueAccounts: CoaAccount[],
+): VatSeparatedRevenueAccounts {
+  const nonContra = (revenueAccounts || []).filter((a) => !CONTRA_REVENUE_RE.test(a.name || ''));
+  const exemptAccounts: CoaAccount[] = [];
+  const zeroRatedAccounts: CoaAccount[] = [];
+  const vatableAccounts: CoaAccount[] = [];
+
+  for (const acct of nonContra) {
+    const name = String(acct.name || '');
+    if (ZERO_RATED_ACCOUNT_RE.test(name)) {
+      zeroRatedAccounts.push(acct);
+    } else if (EXEMPT_OR_NONVAT_ACCOUNT_RE.test(name)) {
+      exemptAccounts.push(acct);
+    } else if (VATABLE_ACCOUNT_RE.test(name)) {
+      vatableAccounts.push(acct);
+    }
+  }
+
+  return {
+    hasSplit: vatableAccounts.length > 0 && exemptAccounts.length > 0,
+    vatableAccounts,
+    exemptAccounts,
+    zeroRatedAccounts,
+  };
+}
+
+function pickBestFromBucket(
+  bucket: CoaAccount[],
+  hint?: string | null,
+  preferNonVat?: boolean,
+): CoaAccount | undefined {
+  if (!bucket || bucket.length === 0) return undefined;
+  if (bucket.length === 1) return bucket[0];
+  const raw = String(hint || '').trim();
+  if (raw) {
+    const normHint = normalize(raw);
+    const exact = bucket.find((a) => normalize(a.name) === normHint);
+    if (exact) return exact;
+    const isServiceHint = /service|clinic|consult|medical|professional|fee|lab/i.test(raw);
+    const isGoodsHint = /goods|sales|retail|merchandise|pharmacy|drug|product|trading/i.test(raw);
+    if (isServiceHint) {
+      const m = bucket.find((a) => /service|clinic|consult|medical|professional|fee|lab/i.test(a.name));
+      if (m) return m;
+    }
+    if (isGoodsHint) {
+      const m = bucket.find((a) => /sales|goods|retail|merchandise|pharmacy|drug|product/i.test(a.name));
+      if (m) return m;
+    }
+  }
+  if (preferNonVat !== undefined) {
+    const nonVatMatch = bucket.find((a) => /\b(non[\s\-_]*vat|nonvat)\b/i.test(a.name));
+    const exemptMatch = bucket.find((a) => /\b(vat[\s\-_]*exempt|exempt)\b/i.test(a.name));
+    if (preferNonVat && nonVatMatch) return nonVatMatch;
+    if (!preferNonVat && exemptMatch) return exemptMatch;
+  }
+  return bucket[0];
+}
+
+/**
+ * When the Chart of Accounts separates VATable and VAT-Exempt / Non-VAT revenue
+ * into distinct account titles, resolves the prevailing COA revenue account for
+ * the given `vatType`. Returns `undefined` when no VAT-separated split exists.
+ */
+export function resolveVatAwareRevenueAccount(
+  vatType: string | null | undefined,
+  revenueAccounts: CoaAccount[],
+  hint?: string | null,
+): CoaAccount | undefined {
+  const split = findVatSeparatedRevenueAccounts(revenueAccounts);
+  const vt = normalize(String(vatType || ''));
+  if (!vt || vt === 'advances') return undefined;
+
+  const isZeroRated = vt === 'zero rated' || vt === '0 rated' || vt === 'zero-rated' || vt === 'zero_rated';
+  if (isZeroRated && split.zeroRatedAccounts.length > 0) {
+    return pickBestFromBucket(split.zeroRatedAccounts, hint);
+  }
+
+  if (!split.hasSplit) return undefined;
+
+  const isNonVat = vt === 'non vat' || vt === 'non-vat' || vt === 'nonvat';
+  const isExempt = vt === 'vat exempt' || vt === 'vat-exempt' || vt === 'vat_exempt' || vt === 'exempt';
+  if (isNonVat || isExempt) {
+    return pickBestFromBucket(split.exemptAccounts, hint, isNonVat);
+  }
+
+  const isVatable = vt === 'vatable' || vt === 'vat' || vt === 'vatable sales';
+  if (isVatable) {
+    return pickBestFromBucket(split.vatableAccounts, hint);
+  }
+
+  return undefined;
+}
+
 /**
  * Checks whether a posted sale's `incomeType` already matches an active Revenue/Income
  * account title in the client's Chart of Accounts; if not, resolves the best matching
  * COA revenue account title so legacy/generic categories are auto-corrected.
+ * When the COA has separate VATable and VAT-Exempt/Non-VAT revenue account titles,
+ * the VAT-matching COA account title always prevails.
  */
 export function resolveCoaIncomeCategory(
   sale: { incomeType?: string | null; income_type?: string | null; desc?: string | null; description?: string | null; vatType?: string | null; vat_type?: string | null },
@@ -176,6 +288,20 @@ export function resolveCoaIncomeCategory(
   const current = String(sale?.incomeType ?? sale?.income_type ?? '').trim();
   if (!revenueAccounts || revenueAccounts.length === 0) {
     return { changed: false, accountTitle: current, accountId: null };
+  }
+
+  const rawVatType = String(sale?.vatType ?? sale?.vat_type ?? '').trim();
+  const vatPrevailing = resolveVatAwareRevenueAccount(
+    rawVatType,
+    revenueAccounts,
+    current || String(sale?.desc ?? sale?.description ?? '').trim(),
+  );
+  if (vatPrevailing) {
+    return {
+      changed: vatPrevailing.name !== current,
+      accountTitle: vatPrevailing.name,
+      accountId: vatPrevailing.id,
+    };
   }
 
   if (current) {
@@ -193,7 +319,7 @@ export function resolveCoaIncomeCategory(
   const hintParts = [
     current,
     String(sale?.desc ?? sale?.description ?? '').trim(),
-    String(sale?.vatType ?? sale?.vat_type ?? '').trim(),
+    rawVatType,
   ].filter(Boolean);
   const matched = matchRevenueCoaAccount(hintParts.join(' '), revenueAccounts);
   if (!matched) {

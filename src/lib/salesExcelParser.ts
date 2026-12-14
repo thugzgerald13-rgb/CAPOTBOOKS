@@ -568,6 +568,7 @@ export function buildSalePayloadsForSheet(
     clientId: string;
     paymentType: string;
     incomeTypeOverride?: string;
+    resolveRowIncomeType?: (row: ParsedExcelSaleRow) => string | undefined;
     existingRefsLower?: Set<string>;
     skipExistingRefs?: boolean;
   }
@@ -600,7 +601,7 @@ export function buildSalePayloadsForSheet(
       amount: row.amount,
       netOfVat: row.netOfVat,
       outputTax: row.outputTax,
-      incomeType: options.incomeTypeOverride || row.incomeType,
+      incomeType: options.resolveRowIncomeType?.(row) || options.incomeTypeOverride || row.incomeType,
       desc: row.desc,
       exemptAmount: row.exemptAmount,
       zeroRatedAmount: row.zeroRatedAmount,
