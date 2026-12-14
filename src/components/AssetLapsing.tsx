@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { PageHeader } from './ui/PageHeader';
 import { Modal } from './ui/Modal';
 import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { getClientLegalDisplayName } from '../lib/accountingBalances';
-import { generateCSV } from '../lib/utils';
+import { generateCSV, parseDateToISO } from '../lib/utils';
 import {
   Wrench,
   Plus,
@@ -18,8 +18,13 @@ import {
   RotateCcw,
   Search,
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Layers,
+  List,
+  Download,
 } from 'lucide-react';
-import type { AssetLapsingEntry } from '../types';
+import type { AssetLapsingEntry, Purchase } from '../types';
 import {
   DEPRECIATION_METHODS,
   buildDepreciationJE,
@@ -36,6 +41,40 @@ interface AssetLocalMeta {
   disposed?: boolean;
   disposalDate?: string;
   disposalProceeds?: number;
+  itemDetail?: string;
+  supplierName?: string;
+}
+
+interface DetectedAssetPurchase {
+  key: string;
+  datePurchased: string;
+  invoiceNo: string;
+  assetDescription: string;
+  itemDetail: string;
+  supplierName: string;
+  cost: number;
+}
+
+const PPE_TITLE_PATTERN =
+  /\b(equipment|machinery|furniture|fixture|vehicle|transportation|computer|laptop|printer|server|building|leasehold|improvement|tools?|property|plant|fixed asset|office asset|store equipment|kitchen equipment|medical equipment|delivery|truck|van|motorcycle|aircon|appliances?|land)\b/i;
+
+function isPpeAccountTitle(title: string, ppeAccountSet: Set<string>): boolean {
+  const clean = (title || '').trim();
+  if (!clean) return false;
+  if (/accumulated\s+depreciation|depreciation\s+expense|repair|maintenance|rent|lease\s+expense|supplies/i.test(clean)) {
+    return false;
+  }
+  if (ppeAccountSet.has(clean.toLowerCase())) return true;
+  return PPE_TITLE_PATTERN.test(clean);
+}
+
+function netCostFromPurchase(amount: number, vatType?: string): number {
+  const gross = Math.max(0, Number(amount) || 0);
+  const vt = String(vatType || '').toLowerCase();
+  if (vt === 'vat' || vt === 'vatable') {
+    return Math.round((gross / 1.12) * 100) / 100;
+  }
+  return Math.round(gross * 100) / 100;
 }
 
 const META_STORAGE_PREFIX = 'capot_asset_lapsing_meta_v1_';
@@ -54,13 +93,15 @@ function loadLocalMeta(clientId: string): Record<string, AssetLocalMeta> {
 function saveLocalMeta(clientId: string, entries: AssetLapsingEntry[]) {
   try {
     const map: Record<string, AssetLocalMeta> = {};
-    for (const e of entries) {
-      if (e.method || e.disposed || e.disposalDate || e.disposalProceeds !== undefined) {
+    for (const e of entries as Array<AssetLapsingEntry & { itemDetail?: string; supplierName?: string }>) {
+      if (e.method || e.disposed || e.disposalDate || e.disposalProceeds !== undefined || e.itemDetail || e.supplierName) {
         map[e.id] = {
           method: e.method,
           disposed: e.disposed,
           disposalDate: e.disposalDate,
           disposalProceeds: e.disposalProceeds,
+          itemDetail: e.itemDetail,
+          supplierName: e.supplierName,
         };
       }
     }
@@ -81,7 +122,9 @@ function mergeWithLocalMeta(clientId: string, entries: AssetLapsingEntry[]): Ass
       disposed: e.disposed ?? m.disposed,
       disposalDate: e.disposalDate ?? m.disposalDate,
       disposalProceeds: e.disposalProceeds ?? m.disposalProceeds,
-    };
+      ...(m.itemDetail ? { itemDetail: m.itemDetail } : {}),
+      ...(m.supplierName ? { supplierName: m.supplierName } : {}),
+    } as AssetLapsingEntry;
   });
 }
 
@@ -101,6 +144,8 @@ export function AssetLapsing() {
   const [showJE, setShowJE] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disposed'>('all');
+  const [groupByDescription, setGroupByDescription] = useState<boolean>(true);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
 
   // Modals (replaces native prompt() and unconfirmed deletes)
   const [disposeTarget, setDisposeTarget] = useState<AssetLapsingEntry | null>(null);
@@ -172,13 +217,13 @@ export function AssetLapsing() {
     }, 600);
   };
 
-  const handleAddRow = () => {
+  const handleAddRow = (presetDescription = '') => {
     if (!canEdit) return;
     const newEntry: AssetLapsingEntry = {
       id: crypto.randomUUID(),
       datePurchased: asOfDate,
       invoiceNo: '',
-      description: '',
+      description: presetDescription,
       cost: 0,
       usefulLifeYears: 5,
       salvageValue: 0,
@@ -277,6 +322,191 @@ export function AssetLapsing() {
         .includes(q);
     });
   }, [computedRows, searchQuery, statusFilter]);
+
+  // Identify PPE / Fixed Asset accounts from the client's Chart of Accounts + standard PPE keywords
+  const ppeAccountSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const acc of currentClient.accounts || []) {
+      const cat = String((acc as any).subCategory || (acc as any).category || (acc as any).type || '').toLowerCase();
+      const title = String((acc as any).title || (acc as any).name || '').trim();
+      if (!title) continue;
+      if (cat.includes('non-current') || cat.includes('fixed') || cat.includes('property') || cat.includes('ppe')) {
+        if (!/accumulated\s+depreciation/i.test(title)) {
+          set.add(title.toLowerCase());
+        }
+      }
+    }
+    return set;
+  }, [currentClient.accounts]);
+
+  // Extract purchased fixed assets from client.purchases (including split paymentEntries)
+  const allDetectedAssetPurchases = useMemo<DetectedAssetPurchase[]>(() => {
+    const list: DetectedAssetPurchase[] = [];
+    const purchases: Purchase[] = currentClient.purchases || [];
+    for (const p of purchases) {
+      const isoDate = parseDateToISO(p.date) || p.date || '';
+      const inv = (p.invoiceNo || '').trim();
+      const supplier = (p.supplierName || '').trim();
+      const detail = (p.transactionDetails || '').trim();
+      const splits = Array.isArray(p.paymentEntries) && p.paymentEntries.length > 0
+        ? p.paymentEntries
+        : [{ accountTitle: p.accountTitle || '', amount: Number(p.amount) || 0 }];
+
+      splits.forEach((entry, idx) => {
+        const acct = (entry.accountTitle || '').trim();
+        if (!isPpeAccountTitle(acct, ppeAccountSet)) return;
+        const cost = netCostFromPurchase(entry.amount, p.vatType);
+        if (cost <= 0) return;
+        list.push({
+          key: `${p.id}-${idx}`,
+          datePurchased: isoDate,
+          invoiceNo: inv,
+          assetDescription: acct,
+          itemDetail: detail || `${acct}${supplier ? ` — ${supplier}` : ''}`,
+          supplierName: supplier,
+          cost,
+        });
+      });
+    }
+    return list;
+  }, [currentClient.purchases, ppeAccountSet]);
+
+  // Map invoiceNo -> detected purchase metadata so existing schedule rows also display purchased item/supplier details
+  const purchaseMetaByInvoice = useMemo(() => {
+    const map = new Map<string, DetectedAssetPurchase>();
+    for (const p of allDetectedAssetPurchases) {
+      if (p.invoiceNo) {
+        map.set(`${p.invoiceNo.toLowerCase()}|${p.assetDescription.toLowerCase()}`, p);
+        if (!map.has(p.invoiceNo.toLowerCase())) {
+          map.set(p.invoiceNo.toLowerCase(), p);
+        }
+      }
+    }
+    return map;
+  }, [allDetectedAssetPurchases]);
+
+  // Purchased assets from Purchases not yet added to assetLapsingSchedule
+  const unlinkedAssetPurchases = useMemo(() => {
+    const existingKeys = new Set(
+      schedule.map((r) => `${(r.invoiceNo || '').trim().toLowerCase()}|${(r.datePurchased || '').trim()}|${Math.round((Number(r.cost) || 0) * 100)}`),
+    );
+    const existingInvDesc = new Set(
+      schedule
+        .filter((r) => (r.invoiceNo || '').trim())
+        .map((r) => `${(r.invoiceNo || '').trim().toLowerCase()}|${(r.description || '').trim().toLowerCase()}`),
+    );
+    return allDetectedAssetPurchases.filter((p) => {
+      const k1 = `${p.invoiceNo.toLowerCase()}|${p.datePurchased}|${Math.round(p.cost * 100)}`;
+      const k2 = `${p.invoiceNo.toLowerCase()}|${p.assetDescription.toLowerCase()}`;
+      if (existingKeys.has(k1)) return false;
+      if (p.invoiceNo && existingInvDesc.has(k2)) return false;
+      return true;
+    });
+  }, [allDetectedAssetPurchases, schedule]);
+
+  const handleImportPurchaseAsset = (p: DetectedAssetPurchase) => {
+    if (!canEdit) return;
+    const newEntry = {
+      id: crypto.randomUUID(),
+      datePurchased: p.datePurchased || asOfDate,
+      invoiceNo: p.invoiceNo,
+      description: p.assetDescription,
+      cost: p.cost,
+      usefulLifeYears: 5,
+      salvageValue: 0,
+      method: 'straight-line' as DepreciationMethod,
+      itemDetail: p.itemDetail,
+      supplierName: p.supplierName,
+    } as AssetLapsingEntry;
+    commitSchedule([...schedule, newEntry], true);
+    showToast(`Added "${p.itemDetail}" under ${p.assetDescription}.`);
+  };
+
+  const handleSyncAllPurchases = () => {
+    if (!canEdit || unlinkedAssetPurchases.length === 0) return;
+    const added: AssetLapsingEntry[] = unlinkedAssetPurchases.map((p) => ({
+      id: crypto.randomUUID(),
+      datePurchased: p.datePurchased || asOfDate,
+      invoiceNo: p.invoiceNo,
+      description: p.assetDescription,
+      cost: p.cost,
+      usefulLifeYears: 5,
+      salvageValue: 0,
+      method: 'straight-line' as DepreciationMethod,
+      itemDetail: p.itemDetail,
+      supplierName: p.supplierName,
+    } as AssetLapsingEntry));
+    commitSchedule([...schedule, ...added], true);
+    showToast(`Synced ${added.length} purchased asset${added.length === 1 ? '' : 's'} into the Lapsing Schedule.`);
+  };
+
+  // Group filtered schedule rows AND unlinked purchased assets under each Asset Description
+  const groupedSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const groups = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        rows: typeof filteredRows;
+        unlinkedPurchases: DetectedAssetPurchase[];
+        activeCost: number;
+        priorAccumulated: number;
+        currentYearDepreciation: number;
+        endingAccumulated: number;
+        netCarryingValue: number;
+      }
+    >();
+
+    const ensureGroup = (rawDesc: string) => {
+      const label = (rawDesc || '').trim() || 'Uncategorized Assets';
+      const key = label.toLowerCase();
+      let g = groups.get(key);
+      if (!g) {
+        g = {
+          key,
+          label,
+          rows: [],
+          unlinkedPurchases: [],
+          activeCost: 0,
+          priorAccumulated: 0,
+          currentYearDepreciation: 0,
+          endingAccumulated: 0,
+          netCarryingValue: 0,
+        };
+        groups.set(key, g);
+      }
+      return g;
+    };
+
+    for (const item of filteredRows) {
+      const g = ensureGroup(item.row.description);
+      g.rows.push(item);
+      if (!item.calc.isDisposedAsOf) {
+        g.activeCost += Number(item.row.cost) || 0;
+      }
+      g.priorAccumulated += item.calc.priorAccumulated;
+      g.currentYearDepreciation += item.calc.currentYearDepreciation;
+      g.endingAccumulated += item.calc.endingAccumulated;
+      g.netCarryingValue += item.calc.netCarryingValue;
+    }
+
+    if (statusFilter !== 'disposed') {
+      for (const p of unlinkedAssetPurchases) {
+        if (q && !`${p.assetDescription} ${p.itemDetail} ${p.supplierName} ${p.invoiceNo} ${p.datePurchased}`.toLowerCase().includes(q)) {
+          continue;
+        }
+        const g = ensureGroup(p.assetDescription);
+        g.unlinkedPurchases.push(p);
+      }
+    }
+
+    return Array.from(groups.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [filteredRows, unlinkedAssetPurchases, searchQuery, statusFilter]);
+
+  const toggleGroup = (key: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const totals = useMemo(() => {
     return computedRows.reduce(
@@ -535,6 +765,30 @@ export function AssetLapsing() {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={() => setGroupByDescription((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
+                groupByDescription
+                  ? 'bg-orange-500 text-white border-orange-500'
+                  : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800'
+              }`}
+              title="Group purchased assets under each Asset Description"
+            >
+              {groupByDescription ? <Layers className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}
+              {groupByDescription ? 'Grouped by Asset' : 'Flat List'}
+            </button>
+            {canEdit && unlinkedAssetPurchases.length > 0 && (
+              <button
+                type="button"
+                onClick={handleSyncAllPurchases}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white transition-colors"
+                title="Import detected Fixed Asset / PPE purchases into the Lapsing Schedule"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Sync Purchases ({unlinkedAssetPurchases.length})
+              </button>
+            )}
+            <button
+              type="button"
               onClick={() => setShowJE((v) => !v)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
                 showJE
@@ -614,7 +868,7 @@ export function AssetLapsing() {
               <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider font-bold text-[10px]">
                 <th className="px-3 py-3 text-left">Date Purchased</th>
                 <th className="px-3 py-3 text-left">Invoice #</th>
-                <th className="px-3 py-3 text-left">Asset Description</th>
+                <th className="px-3 py-3 text-left">Asset Description / Purchased Asset</th>
                 <th className="px-3 py-3 text-left">Method</th>
                 <th className="px-3 py-3 text-right">Cost</th>
                 <th className="px-3 py-3 text-right">Life (yr)</th>
@@ -627,16 +881,280 @@ export function AssetLapsing() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredRows.length === 0 && (
+              {((groupByDescription && groupedSections.length === 0) || (!groupByDescription && filteredRows.length === 0)) && (
                 <tr>
                   <td colSpan={12} className="text-center py-14 text-slate-400">
-                    {schedule.length === 0
+                    {schedule.length === 0 && unlinkedAssetPurchases.length === 0
                       ? 'No assets yet. Click "Add Asset" below to start the lapsing schedule.'
                       : 'No assets match the current filter.'}
                   </td>
                 </tr>
               )}
-              {filteredRows.map(({ row, calc, salvageExceedsCost }) => {
+              {groupByDescription ? (
+                groupedSections.map((group) => {
+                  const isCollapsed = Boolean(collapsedGroups[group.key]);
+                  const totalAssetCount = group.rows.length + group.unlinkedPurchases.length;
+                  return (
+                    <Fragment key={`grp-frag-${group.key}`}>
+                      {/* Asset Description Group Header with Subtotals */}
+                      <tr
+                        key={`grp-${group.key}`}
+                        className="bg-orange-50/70 dark:bg-orange-950/25 border-t-2 border-orange-200/70 dark:border-orange-900/50"
+                      >
+                        <td colSpan={4} className="px-3 py-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleGroup(group.key)}
+                              className="inline-flex items-center gap-1.5 text-left font-black text-slate-900 dark:text-white hover:text-orange-600 dark:hover:text-orange-400"
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight className="w-4 h-4 text-orange-500 shrink-0 no-print" />
+                              ) : (
+                                <ChevronDown className="w-4 h-4 text-orange-500 shrink-0 no-print" />
+                              )}
+                              <span>{group.label}</span>
+                              <span className="ml-1 rounded-full bg-orange-100 dark:bg-orange-900/50 text-orange-800 dark:text-orange-300 px-2 py-0.5 text-[10px] font-bold">
+                                {totalAssetCount} purchased {totalAssetCount === 1 ? 'asset' : 'assets'}
+                              </span>
+                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                onClick={() => handleAddRow(group.label === 'Uncategorized Assets' ? '' : group.label)}
+                                className="no-print inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-900/40"
+                                title={`Add purchased asset under ${group.label}`}
+                              >
+                                <Plus className="w-3 h-3" /> Add Asset
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                          {formatCurrency(group.activeCost)}
+                        </td>
+                        <td></td>
+                        <td></td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300">
+                          {formatCurrency(group.priorAccumulated)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-bold text-blue-700 dark:text-blue-400">
+                          {formatCurrency(group.currentYearDepreciation)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200">
+                          {formatCurrency(group.endingAccumulated)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400">
+                          {formatCurrency(group.netCarryingValue)}
+                        </td>
+                        <td className="no-print"></td>
+                      </tr>
+
+                      {/* Purchased Assets nested under this Asset Description */}
+                      {!isCollapsed &&
+                        group.rows.map(({ row, calc, salvageExceedsCost }) => {
+                          const locked = !canEdit || calc.isDisposedAsOf;
+                          const matchedPurchase =
+                            purchaseMetaByInvoice.get(`${(row.invoiceNo || '').trim().toLowerCase()}|${(row.description || '').trim().toLowerCase()}`) ||
+                            ((row.invoiceNo || '').trim() ? purchaseMetaByInvoice.get((row.invoiceNo || '').trim().toLowerCase()) : undefined);
+                          const extraDetail = (row as any).itemDetail || matchedPurchase?.itemDetail || '';
+                          const extraSupplier = (row as any).supplierName || matchedPurchase?.supplierName || '';
+                          return (
+                            <tr
+                              key={row.id}
+                              className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors ${
+                                calc.isDisposedAsOf ? 'bg-slate-50/60 dark:bg-slate-900/50 text-slate-500' : ''
+                              }`}
+                            >
+                              <td className="pl-5 pr-1 py-1 border-l-2 border-orange-300/70 dark:border-orange-800/60">
+                                <input
+                                  type="date"
+                                  disabled={locked}
+                                  value={row.datePurchased}
+                                  onChange={(e) => handleUpdateRow(row.id, 'datePurchased', e.target.value)}
+                                  className="w-full bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                />
+                              </td>
+                              <td className="px-1 py-1">
+                                <input
+                                  type="text"
+                                  disabled={locked}
+                                  value={row.invoiceNo}
+                                  onChange={(e) => handleUpdateRow(row.id, 'invoiceNo', e.target.value)}
+                                  placeholder="INV-001"
+                                  className="w-24 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                />
+                              </td>
+                              <td className="px-1 py-1">
+                                <div className="flex flex-col">
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      disabled={locked}
+                                      value={row.description}
+                                      onChange={(e) => handleUpdateRow(row.id, 'description', e.target.value)}
+                                      placeholder="Asset description"
+                                      className="w-44 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1 outline-none disabled:opacity-70 font-medium"
+                                    />
+                                    {calc.isFullyDepreciated && (
+                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-500">
+                                        Fully Depr.
+                                      </span>
+                                    )}
+                                  </div>
+                                  {(extraDetail || extraSupplier) && (
+                                    <div className="px-2 text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]" title={`${extraDetail}${extraSupplier ? ` · ${extraSupplier}` : ''}`}>
+                                      {extraDetail}
+                                      {extraSupplier && !extraDetail.includes(extraSupplier) ? ` · ${extraSupplier}` : ''}
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-1 py-1">
+                                <select
+                                  disabled={locked}
+                                  value={row.method || 'straight-line'}
+                                  onChange={(e) => handleUpdateRow(row.id, 'method', e.target.value as DepreciationMethod)}
+                                  className="bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none text-xs disabled:opacity-70"
+                                >
+                                  {DEPRECIATION_METHODS.map((m) => (
+                                    <option key={m.value} value={m.value}>
+                                      {m.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="px-1 py-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  disabled={locked}
+                                  value={row.cost || ''}
+                                  onChange={(e) => handleUpdateRow(row.id, 'cost', parseFloat(e.target.value) || 0)}
+                                  placeholder="0.00"
+                                  className="w-28 text-right font-mono tabular-nums bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                />
+                              </td>
+                              <td className="px-1 py-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="1"
+                                  disabled={locked}
+                                  value={row.usefulLifeYears || ''}
+                                  onChange={(e) => handleUpdateRow(row.id, 'usefulLifeYears', parseFloat(e.target.value) || 0)}
+                                  placeholder="5"
+                                  className="w-14 text-right font-mono tabular-nums bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                />
+                              </td>
+                              <td className="px-1 py-1">
+                                <div className="flex items-center justify-end gap-1">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    disabled={locked}
+                                    value={row.salvageValue || ''}
+                                    onChange={(e) => handleUpdateRow(row.id, 'salvageValue', parseFloat(e.target.value) || 0)}
+                                    placeholder="0.00"
+                                    className={`w-24 text-right font-mono tabular-nums bg-transparent border rounded-lg px-2 py-1.5 outline-none disabled:opacity-70 ${
+                                      salvageExceedsCost
+                                        ? 'border-amber-400 text-amber-700 dark:text-amber-300'
+                                        : 'border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500'
+                                    }`}
+                                  />
+                                  {salvageExceedsCost && (
+                                    <span className="no-print text-amber-500" title="Salvage value exceeds cost; depreciation is clamped to 0.">
+                                      <AlertTriangle className="w-3.5 h-3.5" />
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {formatCurrency(calc.priorAccumulated)}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums font-semibold text-blue-600 dark:text-blue-400">
+                                {formatCurrency(calc.currentYearDepreciation)}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                                {formatCurrency(calc.endingAccumulated)}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono tabular-nums font-bold text-slate-800 dark:text-slate-100">
+                                {formatCurrency(calc.netCarryingValue)}
+                                {calc.isDisposedAsOf && (
+                                  <div className={`text-[10px] font-semibold ${calc.disposalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
+                                    Disposed {row.disposalDate ? `(${row.disposalDate})` : ''} · {calc.disposalGain >= 0 ? 'Gain' : 'Loss'} ₱{formatCurrency(Math.abs(calc.disposalGain))}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="no-print px-2 py-1.5 text-center whitespace-nowrap">
+                                {!calc.isDisposedAsOf ? (
+                                  <button type="button" onClick={() => openDisposeModal(row)} disabled={!canEdit} className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed" title={canEdit ? 'Dispose asset' : 'Edit Transactions permission required'}>
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                ) : (
+                                  <button type="button" onClick={() => handleRestoreAsset(row)} disabled={!canEdit} className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed" title={canEdit ? 'Undo disposal / restore asset' : 'Edit Transactions permission required'}>
+                                    <RotateCcw className="w-4 h-4" />
+                                  </button>
+                                )}
+                                <button type="button" onClick={() => setDeleteTarget(row)} disabled={!canDelete} title={canDelete ? 'Delete asset row' : 'Delete Transactions permission not granted'} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed">
+                                  <X className="w-4 h-4" />
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+
+                      {/* Unlinked Purchased Assets detected from Purchases under this Asset Description */}
+                      {!isCollapsed &&
+                        group.unlinkedPurchases.map((p) => (
+                          <tr
+                            key={`purch-${p.key}`}
+                            className="bg-cyan-50/40 dark:bg-cyan-950/20 hover:bg-cyan-50/80 dark:hover:bg-cyan-950/35 transition-colors"
+                          >
+                            <td className="pl-5 pr-3 py-2 font-mono text-slate-600 dark:text-slate-300 border-l-2 border-cyan-400">
+                              {p.datePurchased || '—'}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-slate-700 dark:text-slate-200">
+                              {p.invoiceNo || '—'}
+                            </td>
+                            <td className="px-3 py-2">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-semibold text-slate-800 dark:text-slate-100">{p.itemDetail}</span>
+                                <span className="rounded-full bg-cyan-100 dark:bg-cyan-900/50 text-cyan-800 dark:text-cyan-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
+                                  From Purchases
+                                </span>
+                              </div>
+                              {p.supplierName && (
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">Supplier: {p.supplierName}</div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 text-slate-400 italic">Not scheduled</td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-cyan-800 dark:text-cyan-300">
+                              {formatCurrency(p.cost)}
+                            </td>
+                            <td colSpan={6} className="px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              Detected in Purchases under <span className="font-semibold">{p.assetDescription}</span> — add to schedule to compute depreciation.
+                            </td>
+                            <td className="no-print px-2 py-2 text-center">
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleImportPurchaseAsset(p)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white px-2 py-1 text-[10px] font-bold"
+                                  title="Add this purchased asset to the lapsing schedule"
+                                >
+                                  <Plus className="w-3 h-3" /> Add
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                    </Fragment>
+                  );
+                })
+              ) : filteredRows.map(({ row, calc, salvageExceedsCost }) => {
                 const locked = !canEdit || calc.isDisposedAsOf;
                 return (
                   <tr
@@ -836,7 +1354,7 @@ export function AssetLapsing() {
         {canEdit && (
           <button
             type="button"
-            onClick={handleAddRow}
+            onClick={() => handleAddRow()}
             className="no-print mt-4 inline-flex items-center gap-1.5 px-4 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold rounded-xl transition shadow-sm shadow-orange-500/20"
           >
             <Plus className="w-4 h-4" />
