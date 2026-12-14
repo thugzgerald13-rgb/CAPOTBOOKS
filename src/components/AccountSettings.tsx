@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { UserCircle, CheckCircle2, Shield, Bell, Download, Smartphone, Trash2, AlertTriangle, Headphones, Mail, Copy } from 'lucide-react';
+import { UserCircle, CheckCircle2, Shield, Bell, Download, Trash2, AlertTriangle, Headphones, Mail, Copy } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
@@ -27,14 +27,12 @@ export function AccountSettings() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
-  // ---- T021: 2FA stub + notif prefs + plan + data export ----
-  const [twoFaEnabled, setTwoFaEnabled] = useState(false);
+  // ---- Notification preferences & data export ----
   const [prefs, setPrefs] = useState<NotifPrefs>(DEFAULT_PREFS);
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('capot.notifPrefs') || 'null');
       if (saved) setPrefs({ ...DEFAULT_PREFS, ...saved });
-      setTwoFaEnabled(localStorage.getItem('capot.2fa') === '1');
     } catch { /* ignore */ }
   }, []);
   const togglePref = (k: keyof NotifPrefs) => {
@@ -42,12 +40,6 @@ export function AccountSettings() {
     setPrefs(next);
     try { localStorage.setItem('capot.notifPrefs', JSON.stringify(next)); } catch { /* ignore */ }
     showToast('Notification preferences saved');
-  };
-  const toggle2fa = () => {
-    const next = !twoFaEnabled;
-    setTwoFaEnabled(next);
-    try { localStorage.setItem('capot.2fa', next ? '1' : '0'); } catch { /* ignore */ }
-    showToast(next ? 'Two-factor authentication enabled (stub)' : 'Two-factor authentication disabled');
   };
   const handleExportData = () => {
     if (!assertPaidExportAllowed('Workspace JSON data backups', { isAdmin })) return;
@@ -143,20 +135,21 @@ export function AccountSettings() {
         </div>
       ))}
 
-      {/* Security: password + 2FA — developer-only; hidden from all regular users. */}
-      {isAdmin && section(<Shield className="w-4 h-4" />, 'Security', 'Password & two-factor authentication.', (
+      {/* Security: password management available to all authenticated users */}
+      {section(<Shield className="w-4 h-4" />, 'Security', 'Manage your CAPOTBOOKS login password.', (
         <div className="space-y-4">
-          <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
-            <div className="flex items-center gap-3"><Smartphone className="w-4 h-4 text-slate-400" /><div><div className="text-sm font-bold text-slate-700 dark:text-slate-200">Two-Factor Authentication</div><div className="text-[11px] text-slate-400">Add an extra layer of security (stub — TOTP coming soon).</div></div></div>
-            <button type="button" onClick={toggle2fa} className={`relative w-11 h-6 rounded-full transition-colors ${twoFaEnabled ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600'}`}>
-              <span className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${twoFaEnabled ? 'left-[22px]' : 'left-0.5'}`} />
-            </button>
-          </div>
-            <form onSubmit={saveCredentials} className="space-y-4 pt-2 border-t border-slate-200 dark:border-slate-700">
-              <div className="pt-3"><div className="text-sm font-bold text-slate-800 dark:text-slate-100">CAPOT Login Credentials</div><p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Update the password used for CAPOT email/password login.</p></div>
-              <div className="grid md:grid-cols-2 gap-4"><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} autoComplete="new-password" className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm" placeholder="New password" /><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required minLength={6} autoComplete="new-password" className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm" placeholder="Confirm password" /></div>
-              <button type="submit" disabled={loading} className="px-6 py-2.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl font-bold text-sm disabled:opacity-50">{loading ? 'Saving...' : needsAccountSetup ? 'Create Password' : 'Update Password'}</button>
-            </form>
+          <form onSubmit={saveCredentials} className="space-y-4">
+            <div>
+              <div className="text-sm font-bold text-slate-800 dark:text-slate-100">CAPOT Login Credentials</div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {isGoogleUser && needsAccountSetup
+                  ? 'Set a password so you can also sign in with email and password.'
+                  : 'Update the password used for CAPOT email/password login.'}
+              </p>
+            </div>
+            <div className="grid md:grid-cols-2 gap-4"><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={6} autoComplete="new-password" className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm" placeholder="New password" /><input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required minLength={6} autoComplete="new-password" className="w-full px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm" placeholder="Confirm password" /></div>
+            <button type="submit" disabled={loading} className="px-6 py-2.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl font-bold text-sm disabled:opacity-50">{loading ? 'Saving...' : needsAccountSetup ? 'Create Password' : 'Update Password'}</button>
+          </form>
         </div>
       ))}
 

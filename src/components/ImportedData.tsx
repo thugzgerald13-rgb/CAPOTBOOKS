@@ -13,6 +13,8 @@ import {
   changedCells, exportImportedYear, extractRows, getExtension, hasChanges, parseNumber,
 } from '../utils/fileParser';
 import { formatAccountAmount } from '../lib/accountingBalances';
+import { Modal } from './ui/Modal';
+import { toast } from './ui/Toast';
 
 export interface YearStore {
   importedAt: string;
@@ -46,7 +48,7 @@ export function useImportedData(storageKey: string) {
   useEffect(() => { reload(); setSelectedYear(null); }, [storageKey, reload]);
 
   const persist = (next: Record<string, YearStore>) => {
-    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* quota */ }
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { toast.warning('Browser storage limit reached — recent imported edits could not be persisted locally. Export your changes soon.'); }
     setStore(next);
   };
 
@@ -295,6 +297,7 @@ const MAX_GRID_ROWS = 500;
 export function ImportedDataTable({ api, pageType }: { api: ImportedApi; pageType: PageType }) {
   const canEdit = usePermission('edit_transactions');
   const canExport = usePermission('export_data');
+  const [confirmRemoveYear, setConfirmRemoveYear] = useState<number | null>(null);
 
   const year = api.selectedYear;
   const entry = year !== null ? api.store[String(year)] : undefined;
@@ -333,7 +336,7 @@ export function ImportedDataTable({ api, pageType }: { api: ImportedApi; pageTyp
             <RotateCcw className="w-3.5 h-3.5" /> Reset
           </button>
           <button type="button" aria-label="Remove imported year" disabled={!canEdit}
-            onClick={() => { if (window.confirm(`Remove imported ${year} data?`)) api.removeYear(year); }}
+            onClick={() => setConfirmRemoveYear(year)}
             className="inline-flex items-center px-2 py-1.5 text-xs text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed"
             title={canEdit ? 'Remove imported year' : 'Edit Transactions permission not granted'}>
             <Trash2 className="w-3.5 h-3.5" />
@@ -436,6 +439,37 @@ export function ImportedDataTable({ api, pageType }: { api: ImportedApi; pageTyp
           {grid.length > MAX_GRID_ROWS && ` · showing first ${MAX_GRID_ROWS} rows (the export includes all rows)`}
         </p>
       </details>
+      <Modal
+        open={confirmRemoveYear !== null}
+        onClose={() => setConfirmRemoveYear(null)}
+        title="Remove Imported Data"
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmRemoveYear(null)}
+              className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (confirmRemoveYear !== null) api.removeYear(confirmRemoveYear);
+                setConfirmRemoveYear(null);
+              }}
+              className="px-4 py-2 text-xs font-bold rounded-xl bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              Remove Year
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Remove imported {confirmRemoveYear} data? This removes the locally saved snapshot for that year.
+        </p>
+      </Modal>
     </section>
   );
 }

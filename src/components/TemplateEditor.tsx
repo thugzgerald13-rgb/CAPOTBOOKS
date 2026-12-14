@@ -4,6 +4,7 @@
 // supplementary stamp support.
 import React, { useEffect, useState } from 'react';
 import { Modal, Field, Input, Select, Textarea, Button } from './ui';
+import { toast } from './ui/Toast';
 import { Trash2, Upload, Eye, QrCode, PenTool } from 'lucide-react';
 import type { InvoiceTemplate, TemplateDocType } from '../types';
 import { blankTemplate } from '../lib/invoiceTemplates';
@@ -36,15 +37,39 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
   const isBuiltin = !!tpl.builtin;
   const layout = tpl.layoutStyle || 'modern';
 
-  const readImageFile = (
+  const readImageFile = async (
     e: React.ChangeEvent<HTMLInputElement>,
     onLoaded: (dataUrl: string) => void
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const allowed = new Set(['image/png', 'image/jpeg', 'image/webp']);
+    if (!allowed.has(file.type)) {
+      toast.error('Please upload a PNG, JPG, or WEBP image.');
+      e.target.value = '';
+      return;
+    }
+    let processed: File | Blob = file;
+    try {
+      if (file.size > 150 * 1024) {
+        const imageCompression = (await import('browser-image-compression')).default;
+        processed = await imageCompression(file, {
+          maxSizeMB: 0.15,
+          maxWidthOrHeight: 1200,
+          useWebWorker: true,
+        });
+      }
+    } catch {
+      // fall back to size check on original
+    }
+    if (processed.size > 250 * 1024) {
+      toast.error('Image is still larger than 250 KB after compression. Please use a smaller image.');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => onLoaded(String(reader.result));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(processed);
   };
 
   const fontStack = FONT_CSS[tpl.fontFamily || 'helvetica'] || FONT_CSS.helvetica;

@@ -19,6 +19,7 @@ import {
   Check, X, FileText, Download, Plus, File, AlertTriangle, Eye, Camera, Lock 
 } from 'lucide-react';
 import { AttachmentViewer } from './AttachmentViewer';
+import { Modal } from './ui/Modal';
 
 export interface StagedFile {
   id: string;
@@ -393,17 +394,22 @@ export function FileManager() {
     showToast('Folder renamed successfully');
   };
 
-  const handleDeleteFolder = async (folder: AppFolder) => {
+  const [pendingDeleteFolder, setPendingDeleteFolder] = useState<{ folder: AppFolder; fileCount: number } | null>(null);
+
+  const handleDeleteFolder = (folder: AppFolder) => {
     if (!canDelete) { showToast('You do not have permission to delete folders.'); return; }
     if (isSystemDefaultFolder(folder)) {
       showToast('Default folders cannot be deleted');
       return;
     }
     const fileCount = files.filter(f => f.folderId === folder.id).length;
-    const confirmMsg = fileCount > 0
-      ? `Delete folder "${folder.name}" and its ${fileCount} file(s)? This cannot be undone.`
-      : `Delete folder "${folder.name}"?`;
-    if (!window.confirm(confirmMsg)) return;
+    setPendingDeleteFolder({ folder, fileCount });
+  };
+
+  const confirmDeleteFolder = async () => {
+    if (!pendingDeleteFolder) return;
+    const { folder } = pendingDeleteFolder;
+    setPendingDeleteFolder(null);
 
     // Delete normalized folder metadata. app_files.folder_id uses ON DELETE SET NULL;
     // remove the associated files explicitly below so the UI semantics stay unchanged.
@@ -1172,6 +1178,38 @@ export function FileManager() {
         </div>
       </div>
       </div>
+      <Modal
+        open={Boolean(pendingDeleteFolder)}
+        onClose={() => setPendingDeleteFolder(null)}
+        title="Delete Folder"
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingDeleteFolder(null)}
+              className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={confirmDeleteFolder}
+              className="px-4 py-2 text-xs font-bold rounded-xl bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              Delete Folder
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          {pendingDeleteFolder && pendingDeleteFolder.fileCount > 0
+            ? `Delete folder "${pendingDeleteFolder.folder.name}" and its ${pendingDeleteFolder.fileCount} file(s)? This cannot be undone.`
+            : pendingDeleteFolder
+              ? `Delete folder "${pendingDeleteFolder.folder.name}"?`
+              : ''}
+        </p>
+      </Modal>
       {/* Live camera capture modal — opens automatically when the header
           Take Photo button is clicked (getUserMedia). Auto-uploads on capture. */}
       {cameraOpen && (

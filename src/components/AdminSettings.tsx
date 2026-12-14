@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle, Printer, FileText } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
+import { Modal } from './ui/Modal';
+import { toast } from './ui/Toast';
 import { useAccounting } from '../context/AccountingContext';
 import { getEgressMetrics } from '../db/localDb';
 import { Client } from '../types';
@@ -16,6 +18,8 @@ import packageJson from '../../package.json';
 import { AccountHealthMonitor } from './AccountHealthMonitor';
 import { computeBusinessTax, computeIncomeTaxByRegime, resolveBusinessWorkflow } from '../lib/taxEngine';
 import { getDefaultAccountsForIndustry } from '../lib/journalDefaults';
+
+const DEV_ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || 'thugz.gerald13@gmail.com').trim().toLowerCase();
 
 interface UserProfile {
   uid: string;
@@ -734,7 +738,7 @@ export function AdminSettings() {
     const next = { ...featureVisibility, [id]: featureVisibility[id] === false };
     setFeatureVisibilitySaving(true);
     try { await saveFeatureVisibility(next); setFeatureVisibility(next); }
-    catch (error) { alert(`Could not save feature visibility: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) { toast.error(`Could not save feature visibility: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setFeatureVisibilitySaving(false); }
   };
   useEffect(() => {
@@ -782,7 +786,7 @@ export function AdminSettings() {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setFeatureAccessRulesError(message);
-      alert(`Could not save targeted feature access: ${message}`);
+      toast.error(`Could not save targeted feature access: ${message}`);
     } finally {
       setFeatureAccessRulesSaving(false);
     }
@@ -880,7 +884,7 @@ export function AdminSettings() {
       });
     } catch (err) {
       console.error('Unable to load taxpayer profiles:', err);
-      alert(`Unable to load taxpayer profiles. Apply scripts/developer_taxpayer_controls.sql first. ${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`Unable to load taxpayer profiles. Apply scripts/developer_taxpayer_controls.sql first. ${err instanceof Error ? err.message : String(err)}`);
     } finally { setTaxpayerLoading(false); }
   };
 
@@ -906,11 +910,11 @@ export function AdminSettings() {
         p_industry: taxpayerDraft.industry,
       });
       if (error) throw error;
-      alert('Taxpayer profile updated successfully.');
+      toast.success('Taxpayer profile updated successfully.');
       await fetchTaxpayerProfiles();
     } catch (err) {
       console.error('Taxpayer profile update failed:', err);
-      alert(`Failed to update taxpayer profile: ${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`Failed to update taxpayer profile: ${err instanceof Error ? err.message : String(err)}`);
     } finally { setTaxpayerSaving(false); }
   };
 
@@ -954,7 +958,7 @@ export function AdminSettings() {
     } catch (err) {
       console.error('Approval toggle failed:', err);
       const message = getErrorMessage(err);
-      alert(`Failed to ${approve ? 'approve' : 'revoke'} user: ${message}`);
+      toast.error(`Failed to ${approve ? 'approve' : 'revoke'} user: ${message}`);
     } finally {
       setActionUserId(null);
     }
@@ -972,17 +976,22 @@ export function AdminSettings() {
     } catch (err) {
       console.error('Block toggle failed:', err);
       const message = getErrorMessage(err);
-      alert(`Failed to ${blocked ? 'block' : 'unblock'} user: ${message}`);
+      toast.error(`Failed to ${blocked ? 'block' : 'unblock'} user: ${message}`);
     } finally {
       setActionUserId(null);
     }
   };
 
-  const handleDeleteUser = async (user: UserProfile) => {
-    const confirmed = window.confirm(
-      `Delete ${user.email}?\n\nThis permanently deletes the webapp account and its associated CAPOT data. This cannot be undone.`
-    );
-    if (!confirmed) return;
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<UserProfile | null>(null);
+
+  const handleDeleteUser = (user: UserProfile) => {
+    setPendingDeleteUser(user);
+  };
+
+  const confirmDeleteUser = async () => {
+    if (!pendingDeleteUser) return;
+    const user = pendingDeleteUser;
+    setPendingDeleteUser(null);
 
     setActionUserId(user.uid);
     try {
@@ -1000,7 +1009,7 @@ export function AdminSettings() {
     } catch (err) {
       console.error('User deletion failed:', err);
       const message = getErrorMessage(err);
-      alert(`Failed to delete user: ${message}`);
+      toast.error(`Failed to delete user: ${message}`);
     } finally {
       setActionUserId(null);
     }
@@ -1071,7 +1080,7 @@ export function AdminSettings() {
         
         <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 mb-8">
           <p className="text-sm text-emerald-800 dark:text-emerald-300 font-medium mb-4">
-            Authorized Developer: thugz.gerald13@gmail.com
+            Authorized Developer: {DEV_ADMIN_EMAIL}
           </p>
           
           <div className="flex items-center gap-4">
@@ -1241,14 +1250,14 @@ export function AdminSettings() {
             </div>
             {/* Account-specific system health audit */}
             <div className="mb-6">
-              {users.find(u => u.email?.toLowerCase() === 'thugz.gerald13@gmail.com') ? (
+              {users.find(u => u.email?.toLowerCase() === DEV_ADMIN_EMAIL) ? (
                 <AccountHealthMonitor
-                  userId={users.find(u => u.email?.toLowerCase() === 'thugz.gerald13@gmail.com')!.uid}
-                  email="thugz.gerald13@gmail.com"
+                  userId={users.find(u => u.email?.toLowerCase() === DEV_ADMIN_EMAIL)!.uid}
+                  email={DEV_ADMIN_EMAIL}
                 />
               ) : (
                 <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-4 text-xs text-amber-800 dark:text-amber-300">
-                  Account Health Monitor is configured for thugz.gerald13@gmail.com. Refresh the user directory and confirm that the profile is available to enable account-scoped checks.
+                  Account Health Monitor is configured for {DEV_ADMIN_EMAIL}. Refresh the user directory and confirm that the profile is available to enable account-scoped checks.
                 </div>
               )}
             </div>
@@ -1378,10 +1387,17 @@ export function AdminSettings() {
                 <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Data Backup & Restore</div>
                 <button onClick={handleFullBackup} className="w-full mb-2 px-3 py-2 text-xs font-bold rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:opacity-90">Download Full Backup (.json)</button>
                 <label className="block w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 text-center cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
-                  Restore from Backup…
+                  Validate Backup File (.json)…
                   <input type="file" accept=".json" className="hidden" onChange={e => {
                     const f = e.target.files?.[0]; if (!f) return;
-                    const r = new FileReader(); r.onload = () => { const d = parseBackup(String(r.result || '')); if (d) alert('Backup parsed — restore logic pending review.'); else alert('Invalid backup file.'); }; r.readAsText(f);
+                    const r = new FileReader();
+                    r.onload = () => {
+                      const d = parseBackup(String(r.result || ''));
+                      if (d) toast.info('Backup file is valid JSON. Automated full-database restore is coming soon.');
+                      else toast.error('Invalid backup file.');
+                    };
+                    r.readAsText(f);
+                    e.target.value = '';
                   }} />
                 </label>
                 <div className="text-[10px] text-slate-400 mt-2">Backup includes users + all capot.* localStorage settings.</div>
@@ -1403,7 +1419,7 @@ export function AdminSettings() {
                       <div className="flex flex-col">
                         <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                           {u.displayName || 'Anonymous'}
-                          {u.email === 'thugz.gerald13@gmail.com' && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
+                          {u.email?.toLowerCase() === DEV_ADMIN_EMAIL && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
                         </span>
                         <span className="text-xs text-slate-400 flex items-center gap-1">
                           <Mail className="w-3 h-3" /> {u.email}
@@ -1422,7 +1438,7 @@ export function AdminSettings() {
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {u.email?.toLowerCase() === 'thugz.gerald13@gmail.com' ? (
+                      {u.email?.toLowerCase() === DEV_ADMIN_EMAIL ? (
                         <span className="text-[10px] px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wide">Developer</span>
                       ) : (
                         <div className="flex items-center justify-end gap-2 flex-wrap">
@@ -1533,6 +1549,34 @@ export function AdminSettings() {
         )}
       </div>
           </div>
+      <Modal
+        open={Boolean(pendingDeleteUser)}
+        onClose={() => setPendingDeleteUser(null)}
+        title="Delete User Account"
+        size="sm"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setPendingDeleteUser(null)}
+              className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={confirmDeleteUser}
+              className="px-4 py-2 text-xs font-bold rounded-xl bg-rose-600 hover:bg-rose-700 text-white"
+            >
+              Permanently Delete
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Delete <span className="font-bold text-slate-900 dark:text-white">{pendingDeleteUser?.email}</span>? This permanently deletes the webapp account and its associated CAPOT data. This cannot be undone.
+        </p>
+      </Modal>
     </div>
   );
 }

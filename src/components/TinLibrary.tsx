@@ -187,7 +187,7 @@ export function TinLibrary() {
           showToast('Unable to save uploaded TIN records');
         }
       } else if (newRecords.length === 0) {
-        alert('No valid records found in the file. Ensure TIN and Company Name are visible.');
+        showToast('No valid records found in the file. Ensure TIN and Company Name are visible.', 'error');
       } else {
         showToast('All records in the file already exist in the registry.');
       }
@@ -203,11 +203,11 @@ export function TinLibrary() {
     if (!canAdd) { showToast('You do not have permission to add TIN records.'); return; }
     if (!currentClient || !currentClientId) return;
     if (!tin || !name) {
-      alert('TIN and Name are required');
+      showToast('TIN and Name are required', 'error');
       return;
     }
     if (tin.length !== 11) {
-      alert('TIN must be 9 digits format (XXX-XXX-XXX)');
+      showToast('TIN must be 9 digits format (XXX-XXX-XXX)', 'error');
       return;
     }
 

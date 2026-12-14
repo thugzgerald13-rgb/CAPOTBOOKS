@@ -4,6 +4,7 @@ import { Modal } from './ui/Modal';
 import { toast } from './ui/Toast';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../lib/supabase';
+import { storageBucket } from '../lib/r2Storage';
 import { getModule, peso, type PaymentOrder } from '../lib/modules';
 
 // Your GCash QR — only this image is shown to the payer. No account number,
@@ -97,12 +98,19 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
         }
       } catch { /* keep original */ }
 
-      const ext = (receiptFile.name.split('.').pop() || 'png').toLowerCase();
+      const ALLOWED_RECEIPT_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp', 'pdf']);
+      const ext = (receiptFile.name.split('.').pop() || '').toLowerCase();
+      if (!ALLOWED_RECEIPT_EXTS.has(ext)) {
+        throw new Error('Unsupported receipt format. Please upload a PNG, JPG, WEBP, or PDF file.');
+      }
       const filePath = `${user.id}/${Date.now()}.${ext}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('receipts')
-        .upload(filePath, toUpload, { cacheControl: '3600', upsert: false });
+      const { error: uploadError } = await storageBucket('receipts')
+        .upload(filePath, toUpload, {
+          contentType: toUpload.type || (ext === 'pdf' ? 'application/pdf' : `image/${ext === 'jpg' ? 'jpeg' : ext}`),
+          cacheControl: '3600',
+          upsert: false,
+        });
       if (uploadError) throw uploadError;
 
       const { error: insertError } = await supabase.from('payment_requests').insert({
@@ -179,11 +187,15 @@ export function PaymentInstructions({ order, onClose, onSubmitted }: PaymentInst
               You are unlocking · {cycleLabel}
             </div>
             <div className="flex flex-wrap gap-1.5">
-              {order.modules.map((m) => (
+              {order.modules.length > 0 ? order.modules.map((m) => (
                 <span key={m} className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300">
                   {getModule(m).label}
                 </span>
-              ))}
+              )) : (
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                  {order.label}
+                </span>
+              )}
             </div>
           </div>
         )}

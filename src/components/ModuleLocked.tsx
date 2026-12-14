@@ -12,7 +12,7 @@ export function ModuleLocked({ moduleId, annualOnly = false }: { moduleId: Modul
   const { isSubuser, userRole, isAdmin } = useAuth();
   const ent = useEntitlements();
   const mod = getModule(moduleId);
-  const trialEnded = hasTrialEnded(ent);
+  const trialEnded = hasTrialEnded(ent, isAdmin);
   const availableForRole = isModuleAvailableForRole(moduleId, userRole, isAdmin);
 
   const goToBilling = () => { window.location.hash = `#/plan-billing?buy=${moduleId}${annualOnly ? '&cycle=annual' : ''}`; };

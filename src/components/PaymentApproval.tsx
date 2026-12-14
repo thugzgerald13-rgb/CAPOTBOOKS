@@ -31,6 +31,7 @@ interface PaymentRequestRow {
   billing_cycle: string | null;
   amount: number;
   receipt_url: string | null; // storage path in 'receipts' bucket
+  gcash_reference_no?: string | null;
   status: RequestStatus;
   admin_notes: string | null;
   created_at: string;
@@ -44,24 +45,33 @@ const FILTERS: Array<{ id: RequestStatus | 'all'; label: string }> = [
   { id: 'all', label: 'All' },
 ];
 
-function computeExpectedCatalogAmount(planRaw: string | null | undefined, modules: ModuleId[], cycle: BillingCycle): number | null {
+function computeExpectedCatalogRange(
+  planRaw: string | null | undefined,
+  modules: ModuleId[],
+  cycle: BillingCycle,
+): { min: number; max: number } | null {
   const plan = String(planRaw || '').trim().toLowerCase();
   const mult = cycle === 'annual' ? ANNUAL_MONTHS_CHARGED : 1;
   if (plan === STORAGE_ADDON_PACK.id) {
-    return STORAGE_ADDON_PACK.monthly * mult;
+    const exact = STORAGE_ADDON_PACK.monthly * mult;
+    return { min: exact, max: exact };
   }
   const matchedBundle = BUNDLES.find((b) => b.id === plan || (plan === 'practice' && b.id === 'practice_starter'));
-  // Business pricing varies by taxpayer category (server decides); use the lowest tier as the floor
-  // so only genuinely under-priced requests are flagged.
+  // Business pricing varies by taxpayer category (0.8x–1.0x); accept the full valid range so
+  // standard 1.0x business-owner payments do not trigger false-positive mismatch warnings.
   if (matchedBundle) {
     const extraModules = modules.filter((m) => !matchedBundle.modules.includes(m));
     const extraMonthly = extraModules.reduce((sum, m) => sum + getModule(m).monthly, 0);
-    const floor = matchedBundle.audience === 'owner' ? MIN_TAXPAYER_PRICE_MULTIPLIER : 1;
-    return Math.round((matchedBundle.monthly + extraMonthly) * floor) * mult;
+    const baseMonthly = matchedBundle.monthly + extraMonthly;
+    const min = Math.round(baseMonthly * (matchedBundle.audience === 'owner' ? MIN_TAXPAYER_PRICE_MULTIPLIER : 1)) * mult;
+    const max = Math.round(baseMonthly) * mult;
+    return { min, max };
   }
   if (modules.length > 0) {
     const roleHint = modules.includes('compliance') ? 'accountant' : 'owner';
-    return quote(modules, cycle, roleHint, MIN_TAXPAYER_PRICE_MULTIPLIER).total;
+    const min = quote(modules, cycle, roleHint, roleHint === 'owner' ? MIN_TAXPAYER_PRICE_MULTIPLIER : 1).total;
+    const max = quote(modules, cycle, roleHint, 1).total;
+    return { min, max };
   }
   return null;
 }
@@ -134,8 +144,9 @@ function RequestCard({
   const isStorageOrder = String(req.plan || '').toLowerCase() === STORAGE_ADDON_PACK.id;
   const isModuleOrder = isStorageOrder || reqModules.length > 0;
   const planLabel = resolveOrderLabel(req.plan, reqModules);
-  const expected = computeExpectedCatalogAmount(req.plan, reqModules, cycle);
-  const amountMismatch = expected === null || Math.round(Number(req.amount)) !== expected;
+  const expectedRange = computeExpectedCatalogRange(req.plan, reqModules, cycle);
+  const paidRounded = Math.round(Number(req.amount));
+  const amountMismatch = expectedRange === null || paidRounded < expectedRange.min || paidRounded > expectedRange.max;
 
   const handleApprove = async () => {
     setActionBusy('approve');
@@ -188,7 +199,10 @@ function RequestCard({
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400 space-y-0.5">
             <div><span className="font-bold text-slate-600 dark:text-slate-300">{isStorageOrder ? 'Add-on:' : isModuleOrder ? 'Order:' : 'Plan:'}</span> {planLabel}{isModuleOrder && <> · <span className="font-bold text-slate-600 dark:text-slate-300">Term:</span> {cycle === 'annual' ? '12 months' : '30 days'}</>}</div>
-            <div><span className="font-bold text-slate-600 dark:text-slate-300">Amount paid:</span> {peso(Number(req.amount))}{expected !== null && <> · <span className="font-bold text-slate-600 dark:text-slate-300">Catalog price:</span> {peso(expected)}</>}</div>
+            <div><span className="font-bold text-slate-600 dark:text-slate-300">Amount paid:</span> {peso(Number(req.amount))}{expectedRange !== null && <> · <span className="font-bold text-slate-600 dark:text-slate-300">Catalog price:</span> {expectedRange.min === expectedRange.max ? peso(expectedRange.max) : `${peso(expectedRange.min)}–${peso(expectedRange.max)}`}</>}</div>
+            {req.gcash_reference_no && (
+              <div><span className="font-bold text-slate-600 dark:text-slate-300">GCash Ref #:</span> <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{req.gcash_reference_no}</span></div>
+            )}
             {amountMismatch && (
               <div className="inline-flex items-center gap-1.5 mt-1 px-2 py-1 rounded-lg bg-amber-100 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 font-bold">
                 <ShieldAlert className="w-3.5 h-3.5" /> Amount or legacy plan differs from current catalog price — verify receipt in GCash before approving.

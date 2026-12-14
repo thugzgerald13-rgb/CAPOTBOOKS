@@ -22,7 +22,10 @@ import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility
 import { TaxpayerComplianceBlueprintCard } from './TaxpayerComplianceBlueprintCard';
 import { saveShowAllPages } from '../lib/workspaceVisibility';
 import { getOptionalAdditionalBirFormOptions, OPTIONAL_ADDITIONAL_BIR_FORMS, downloadEBirProfileXml, getApplicableEBirForms } from '../lib/eBirForms';
-import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
+import { useEntitlements, hasPaidOnlyFeature, getStorageLimitBytes } from '../lib/subscription';
+import { resolveTaxpayerComplianceBlueprint } from '../lib/taxpayerComplianceMatrix';
+import { Modal } from './ui/Modal';
+import imageCompression from 'browser-image-compression';
 
 export function Extras() {
   useFeatureVisibility();
@@ -102,6 +105,33 @@ export function Extras() {
   const [editingBusiness, setEditingBusiness] = useState<BusinessProfile | null>(null);
   const [newBusinessName, setNewBusinessName] = useState('');
   const [isBusinessLocked, setIsBusinessLocked] = useState(false);
+  const [pendingIndustrySwitch, setPendingIndustrySwitch] = useState<{ target: 'client' | 'business'; industry: ClientIndustry } | null>(null);
+
+  const validateTaxpayerProfile = (profile: Partial<Client & BusinessProfile>, requireTin: boolean): string | null => {
+    const rawTin = String(profile.tin || '').trim();
+    if (requireTin && !rawTin) return 'TIN is required.';
+    if (rawTin) {
+      const parts = rawTin.split('-').map(p => p.trim()).filter((_, idx, arr) => idx < 3 || arr[idx] !== '');
+      if (rawTin.includes('-')) {
+        const mainOk = parts.length >= 3 && /^\d{3}$/.test(parts[0]) && /^\d{3}$/.test(parts[1]) && /^\d{3}$/.test(parts[2]);
+        const branchOk = parts.length <= 3 || /^\d{3}(\d{2})?$/.test(parts[3]);
+        if (!mainOk || !branchOk) {
+          return 'Invalid TIN format. Use 9 digits (XXX-XXX-XXX) with an optional 3- or 5-digit BIR branch code (e.g., 123-456-789-000).';
+        }
+      } else {
+        const digits = rawTin.replace(/\D/g, '');
+        if (![9, 12, 14].includes(digits.length)) {
+          return 'Invalid TIN format. Enter 9 digits (plus optional 3- or 5-digit branch code).';
+        }
+      }
+    }
+    const blueprint = resolveTaxpayerComplianceBlueprint(profile);
+    const blockingErrors = blueprint.guardrails.filter(g => g.severity === 'error');
+    if (blockingErrors.length > 0) {
+      return `Compliance conflict: ${blockingErrors[0].title} — ${blockingErrors[0].detail}`;
+    }
+    return null;
+  };
 
   // Onboarding gate: TIN, Taxpayer Classification, Trade Name, Address (any
   // address line) and RDO Code are required before the user can start.
@@ -213,12 +243,44 @@ export function Extras() {
   };
 
   const uploadBirCorAttachment = async (clientId: string, file: File, folderId?: string) => {
+    const ALLOWED_COR_EXTS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp']);
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!ALLOWED_COR_EXTS.has(ext)) {
+      throw new Error('COR / 2303 must be a PDF, PNG, JPG, or WEBP file.');
+    }
+    let fileToUpload: File = file;
+    if (file.type.startsWith('image/') && file.size > 250 * 1024) {
+      try {
+        fileToUpload = await imageCompression(file, {
+          maxSizeMB: 0.25,
+          maxWidthOrHeight: 1600,
+          useWebWorker: true,
+        });
+      } catch {
+        // fallback to original size check
+      }
+    }
+    const MAX_COR_BYTES = 800 * 1024;
+    if (fileToUpload.size > MAX_COR_BYTES) {
+      throw new Error('COR / 2303 file exceeds the 800 KB upload limit.');
+    }
+    const storageLimitBytes = getStorageLimitBytes(entitlements, isAdmin);
+    if (storageLimitBytes !== null) {
+      const usedStorageBytes = clients.reduce(
+        (total, c) => total + (c.files || []).reduce((sum, f) => sum + (Number(f.size) || 0), 0),
+        0,
+      );
+      if (storageLimitBytes <= 0 || usedStorageBytes + fileToUpload.size > storageLimitBytes) {
+        throw new Error('Account storage quota reached. Upgrade your plan or add a +10 GB Storage Pack to attach files.');
+      }
+    }
+
     const id = 'file_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-    const safeName = (file.name.trim() || 'BIR-COR-2303').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeName = (fileToUpload.name.trim() || 'BIR-COR-2303').replace(/[^a-zA-Z0-9._-]/g, '_');
     const storagePath = `${clientId}/registration/${id}/${safeName}`;
 
-    const { error: uploadError } = await storageBucket('client-files').upload(storagePath, file, {
-      contentType: file.type || 'application/octet-stream',
+    const { error: uploadError } = await storageBucket('client-files').upload(storagePath, fileToUpload, {
+      contentType: fileToUpload.type || (ext === 'pdf' ? 'application/pdf' : 'application/octet-stream'),
       cacheControl: 'public, max-age=31536000, immutable',
       upsert: false,
     });
@@ -227,9 +289,9 @@ export function Extras() {
     try {
       await saveFile({
         id,
-        name: file.name,
-        type: file.type || 'application/octet-stream',
-        size: file.size,
+        name: fileToUpload.name,
+        type: fileToUpload.type || 'application/octet-stream',
+        size: fileToUpload.size,
         uploadedAt: new Date().toISOString(),
         folderId: folderId || '',
         storagePath,
@@ -243,6 +305,11 @@ export function Extras() {
 
   const handleSaveProfile = async () => {
     if (!editingClient) return;
+    const validationErr = validateTaxpayerProfile(editingClient, false);
+    if (validationErr) {
+      showToast(validationErr, 'error');
+      return;
+    }
     const wasNewClient = isNewClient;
     const fileToAttach = birCorFile;
     try {
@@ -284,6 +351,11 @@ export function Extras() {
     const missing = missingBusinessFields(editingBusiness);
     if (missing.length > 0) {
       showToast(`Please complete required fields first: ${missing.join(', ')}.`);
+      return;
+    }
+    const validationErr = validateTaxpayerProfile(editingBusiness, true);
+    if (validationErr) {
+      showToast(validationErr, 'error');
       return;
     }
     const wasAlreadySetup = Boolean(
@@ -809,17 +881,13 @@ export function Extras() {
                     const hadCustomPl = Boolean(editingClient.plData?.layout?.customized);
                     const hadCustomBs = Boolean(editingClient.bsData?.layout?.customized);
                     const hadCustomLayout = hadCustomPl || hadCustomBs;
-                    const resetCustomLayout =
-                      !isNewClient && hadCustomLayout
-                        ? window.confirm(
-                            `Switch this client's financial statement format(s) to the ${INDUSTRY_FORMAT_LABELS[industry]} default? Click Cancel to keep their customized format(s).`
-                          )
-                        : true;
+                    if (!isNewClient && hadCustomLayout) {
+                      setPendingIndustrySwitch({ target: 'client', industry });
+                      return;
+                    }
                     setEditingClient(current => {
                       if (!current) return current;
                       const next = { ...current, industry };
-                      // During creation the selected industry determines the starter COA,
-                      // default Income Statement format, and default Balance Sheet format.
                       if (isNewClient) {
                         next.accounts = getDefaultAccountsForIndustry(
                           industry,
@@ -829,12 +897,9 @@ export function Extras() {
                             vatRegistrationType: next.vatRegistrationType,
                           }
                         );
-                        next.plData = buildSeededPlData(next, { existing: current.plData, forceReset: true });
-                        next.bsData = buildSeededBsData(next, { existing: current.bsData, forceReset: true });
-                      } else if (resetCustomLayout) {
-                        next.plData = buildSeededPlData(next, { existing: current.plData, forceReset: true });
-                        next.bsData = buildSeededBsData(next, { existing: current.bsData, forceReset: true });
                       }
+                      next.plData = buildSeededPlData(next, { existing: current.plData, forceReset: true });
+                      next.bsData = buildSeededBsData(next, { existing: current.bsData, forceReset: true });
                       return next;
                     });
                   }}
@@ -1378,7 +1443,22 @@ export function Extras() {
                   <label className="form-label">Industry / Business Type:</label>
                   <select
                     value={editingBusiness.industry || DEFAULT_INDUSTRY}
-                    onChange={e => setEditingBusiness({ ...editingBusiness, industry: e.target.value as ClientIndustry })}
+                    onChange={e => {
+                      const industry = e.target.value as ClientIndustry;
+                      const ownerClient = clients.find(c => c.id === ownerClientId) || currentClient;
+                      const hadCustomLayout = Boolean(ownerClient?.plData?.layout?.customized || ownerClient?.bsData?.layout?.customized);
+                      if (hadCustomLayout) {
+                        setPendingIndustrySwitch({ target: 'business', industry });
+                        return;
+                      }
+                      setEditingBusiness(current => current ? { ...current, industry } : current);
+                      if (ownerClient) {
+                        const updatedClient = { ...ownerClient, industry };
+                        updatedClient.plData = buildSeededPlData(updatedClient, { existing: ownerClient.plData, forceReset: true });
+                        updatedClient.bsData = buildSeededBsData(updatedClient, { existing: ownerClient.bsData, forceReset: true });
+                        saveClientProfile(ownerClient.id, updatedClient).catch(() => {});
+                      }
+                    }}
                     className="form-input"
                   >
                     {INDUSTRY_OPTIONS.map(option => (
@@ -3175,6 +3255,67 @@ export function Extras() {
       </div>
         </div>
       )}
+      <Modal
+        open={Boolean(pendingIndustrySwitch)}
+        onClose={() => setPendingIndustrySwitch(null)}
+        title="Switch Financial Statement Format?"
+        size="sm"
+        footer={
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (!pendingIndustrySwitch) return;
+                const { target, industry } = pendingIndustrySwitch;
+                if (target === 'client') {
+                  setEditingClient(current => current ? { ...current, industry } : current);
+                } else {
+                  setEditingBusiness(current => current ? { ...current, industry } : current);
+                }
+                setPendingIndustrySwitch(null);
+              }}
+              className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              Keep Customized Format(s)
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!pendingIndustrySwitch) return;
+                const { target, industry } = pendingIndustrySwitch;
+                if (target === 'client') {
+                  setEditingClient(current => {
+                    if (!current) return current;
+                    const next = { ...current, industry };
+                    next.plData = buildSeededPlData(next, { existing: current.plData, forceReset: true });
+                    next.bsData = buildSeededBsData(next, { existing: current.bsData, forceReset: true });
+                    return next;
+                  });
+                } else {
+                  setEditingBusiness(current => current ? { ...current, industry } : current);
+                  const ownerClient = clients.find(c => c.id === ownerClientId) || currentClient;
+                  if (ownerClient) {
+                    const updatedClient = { ...ownerClient, industry };
+                    updatedClient.plData = buildSeededPlData(updatedClient, { existing: ownerClient.plData, forceReset: true });
+                    updatedClient.bsData = buildSeededBsData(updatedClient, { existing: ownerClient.bsData, forceReset: true });
+                    saveClientProfile(ownerClient.id, updatedClient).catch(() => {});
+                  }
+                }
+                setPendingIndustrySwitch(null);
+              }}
+              className="px-4 py-2 text-xs font-bold rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white"
+            >
+              Reset to Industry Default
+            </button>
+          </div>
+        }
+      >
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          {pendingIndustrySwitch
+            ? `Switch this entity's financial statement format(s) to the ${INDUSTRY_FORMAT_LABELS[pendingIndustrySwitch.industry]} default, or keep your customized Income Statement / Balance Sheet layout(s)?`
+            : ''}
+        </p>
+      </Modal>
     </>
   );
 }

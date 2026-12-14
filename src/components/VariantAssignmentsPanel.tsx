@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { toast } from './ui/Toast';
 import {
   ACCOUNTING_FIRM_SUITE_PRESET,
   SWAPPABLE_SLOTS,
@@ -65,7 +66,7 @@ export function VariantAssignmentsPanel({ users, planOptions }: PanelProps) {
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
-      alert(`Could not save UI variant: ${message}`);
+      toast.error(`Could not save UI variant: ${message}`);
     } finally {
       setSaving(false);
     }
@@ -91,7 +92,7 @@ export function VariantAssignmentsPanel({ users, planOptions }: PanelProps) {
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       setError(message);
-      alert(`Could not apply preset: ${message}`);
+      toast.error(`Could not apply preset: ${message}`);
     } finally {
       setSaving(false);
     }
