@@ -6,6 +6,8 @@ import { downloadBir2316Pdf, printBir2316Html } from '../lib/birCertificatePdf';
 import { parseIsoDateParts } from '../lib/accountingBalances';
 import { getLocalTodayIso } from '../lib/utils';
 import { assertPaidExportAllowed } from '../lib/subscription';
+import { toast } from '../components/ui/Toast';
+import { computeAnnualBirTax } from './data/statutoryRules';
 import { buildPayrollJournalVoucher } from './services/payrollGlPosting';
 import './PayrollHub.css';
 import {
@@ -704,19 +706,26 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
     const from = currentPayroll.from || todayIso;
     const to = currentPayroll.to || from;
     const isSecondHalf = Number(to.slice(8, 10)) >= 16;
-    const days = Math.max(1, Math.round((new Date(`${to}T00:00:00`).getTime() - new Date(`${from}T00:00:00`).getTime()) / 86400000) + 1);
+    const fromParts = parseIsoDateParts(from);
+    const toParts = parseIsoDateParts(to);
+    const days = fromParts && toParts
+      ? Math.max(1, Math.round((Date.UTC(toParts.year, toParts.month - 1, toParts.day) - Date.UTC(fromParts.year, fromParts.month - 1, fromParts.day)) / 86400000) + 1)
+      : 1;
+    const freq = (currentPayroll?.frequency || 'Semi-Monthly') as 'Daily' | 'Weekly' | 'Semi-Monthly' | 'Monthly';
+    const deductStatutory = freq === 'Monthly' || isSecondHalf;
     return {
       payrollId: currentPayroll?.id || 'PR-CUSTOM',
       periodName: `${from} to ${to}`,
-      periodType: currentPayroll?.frequency === 'Monthly' ? 'Monthly' : (isSecondHalf ? '2nd Half' : '1st Half'),
+      payrollFrequency: freq,
+      periodType: freq === 'Monthly' ? 'Monthly' : (isSecondHalf ? '2nd Half' : '1st Half'),
       cutoffStartDate: from,
       cutoffEndDate: to,
       payDate: currentPayroll?.payDate || to,
       statutoryVersionId: 'SSS-2025-V1',
-      taxTableVersion: 'TAX-TRAIN-SM-T1',
-      deductSss: isSecondHalf,
-      deductPhilHealth: isSecondHalf,
-      deductPagIbig: isSecondHalf,
+      taxTableVersion: freq === 'Monthly' ? 'TAX-TRAIN-M-T1' : freq === 'Weekly' ? 'TAX-TRAIN-W-T1' : freq === 'Daily' ? 'TAX-TRAIN-D-T1' : 'TAX-TRAIN-SM-T1',
+      deductSss: deductStatutory,
+      deductPhilHealth: deductStatutory,
+      deductPagIbig: deductStatutory,
       status: 'Draft',
       lockedTimestamp: '',
       lockedBy: '',
@@ -742,44 +751,61 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
       if (end < start) end += 24 * 60;
       return Math.max(0, (end - start - Math.max(0, Number(item.breakMin) || 0)) / 60);
     });
-    const explicitOvertime = rows.reduce((sum, item) => sum + Math.max(0, Number(item.ot) || 0), 0);
-    const inferredOvertime = workedHoursByRow.reduce((sum, hours) => sum + Math.max(0, hours - Math.max(1, Number(settings.hoursPerDay) || 8)), 0);
-    const overtimeHours = explicitOvertime > 0 ? explicitOvertime : inferredOvertime;
+    const hoursPerDay = Math.max(1, Number(settings.hoursPerDay) || 8);
+    // Compute OT per-row so explicit OT on one day never wipes out inferred OT on other days
+    const overtimeHours = rows.reduce((sum, item, idx) => {
+      const explicitRowOt = Math.max(0, Number(item.ot) || 0);
+      const inferredRowOt = Math.max(0, (workedHoursByRow[idx] || 0) - hoursPerDay);
+      return sum + (explicitRowOt > 0 ? explicitRowOt : inferredRowOt);
+    }, 0);
     const nightDiffHours = rows.reduce((sum, item) => sum + Math.max(0, Number(item.nd) || 0), 0);
     const paidLeaveHours = rows.reduce((sum, item) => sum + Math.max(0, Number(item.leaveHours) || 0), 0);
-    const hoursPerDay = Math.max(1, Number(settings.hoursPerDay) || 8);
     const daysWorked = new Set(rows.filter((item, index) => workedHoursByRow[index] > 0).map((item) => item.date)).size;
     const totalWorkedHours = workedHoursByRow.reduce((sum, h) => sum + Math.min(h, hoursPerDay), 0);
+    const undertimeHours = rows.reduce((sum, _item, idx) => {
+      const h = workedHoursByRow[idx] || 0;
+      return h > 0 && h < hoursPerDay ? sum + (hoursPerDay - h) : sum;
+    }, 0);
+    const restDayHours = rows.reduce((sum, item, idx) => sum + (item.rest ? Math.min(workedHoursByRow[idx] || 0, hoursPerDay) : 0), 0);
+    const regularHolidayHours = rows.reduce((sum, item, idx) => sum + (String(item.holiday || '').toLowerCase().includes('regular') ? Math.min(workedHoursByRow[idx] || 0, hoursPerDay) : 0), 0);
+    const specialHolidayHours = rows.reduce((sum, item, idx) => sum + (item.holiday && !String(item.holiday).toLowerCase().includes('regular') ? Math.min(workedHoursByRow[idx] || 0, hoursPerDay) : 0), 0);
     const hourlyRate = Math.round((base.dailyRate / hoursPerDay) * 100) / 100;
+    const undertimeDeduction = Math.round(undertimeHours * hourlyRate * 100) / 100;
     const paidLeaveDays = paidLeaveHours / hoursPerDay;
     const scheduledDays = Math.max(0, Number(period.totalWorkingDays) || 0);
     const unpaidAbsenceDays = Math.max(0, scheduledDays - daysWorked - paidLeaveDays);
     const isMonthlyPaid = emp.payType === 'Monthly';
     const regularPay = isMonthlyPaid
-      ? Math.max(0, Math.round((base.basicPay - unpaidAbsenceDays * base.dailyRate) * 100) / 100)
+      ? Math.max(0, Math.round((base.basicPay - unpaidAbsenceDays * base.dailyRate - undertimeDeduction) * 100) / 100)
       : emp.payType === 'Hourly'
         ? Math.round(totalWorkedHours * hourlyRate * 100) / 100
-        : Math.round(daysWorked * base.dailyRate * 100) / 100;
+        : Math.max(0, Math.round((daysWorked * base.dailyRate - undertimeDeduction) * 100) / 100);
     // Monthly-paid employees already have paid leave included in regularPay; only daily/hourly add paidLeavePay separately.
     const paidLeavePay = isMonthlyPaid ? 0 : Math.round(paidLeaveDays * base.dailyRate * 100) / 100;
     const overtimePay = Math.round(overtimeHours * hourlyRate * (Number(settings.otRate) || 1.25) * 100) / 100;
     const nightDiffPay = Math.round(nightDiffHours * hourlyRate * (Number(settings.ndRate) || 0.10) * 100) / 100;
-    const grossPay = Math.round((regularPay + overtimePay + nightDiffPay + base.restDayPay + base.holidayPay + paidLeavePay + base.taxableEarningsInput + base.nonTaxableEarningsInput) * 100) / 100;
+    const restDayPay = Math.round((base.restDayPay + restDayHours * hourlyRate * 0.30) * 100) / 100;
+    const holidayPay = Math.round((base.holidayPay + regularHolidayHours * hourlyRate * 1.0 + specialHolidayHours * hourlyRate * 0.30) * 100) / 100;
+    const grossPay = Math.round((regularPay + overtimePay + nightDiffPay + restDayPay + holidayPay + paidLeavePay + base.taxableEarningsInput + base.nonTaxableEarningsInput) * 100) / 100;
     const taxableCompensation = Math.max(0, Math.round((grossPay - base.nonTaxableEarningsInput - base.totalStatutoryEe) * 100) / 100);
     const periodFreq = (period.payrollFrequency || 'Semi-Monthly') as 'Monthly' | 'Semi-Monthly' | 'Weekly' | 'Daily';
     const withholdingTax = computeBirWithholdingTax(taxableCompensation, periodFreq, base.isMwe).computedTax;
     const totalDeductions = Math.round((base.totalStatutoryEe + withholdingTax + base.loanDeductions + base.cashAdvanceDeductions + base.otherDeductions) * 100) / 100;
-    const netPay = Math.max(0, Math.round((grossPay - totalDeductions) * 100) / 100);
+    const netPay = Math.round((grossPay - totalDeductions) * 100) / 100;
     const totalEmployerCost = Math.round((grossPay + base.sssEr + base.sssEc + base.philHealthEr + base.pagIbigEr) * 100) / 100;
     return {
       ...base,
       regularPay,
+      undertimeDeduction,
       hourlyRate,
       daysWorked,
       overtimeHours,
       overtimePay,
       nightDiffHours,
       nightDiffPay,
+      restDayHours: (base.restDayHours || 0) + restDayHours,
+      restDayPay,
+      holidayPay,
       paidLeaveHours,
       paidLeavePay,
       grossPay,
@@ -820,7 +846,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
     ? ((currentPayroll.rows || []).find((r) => r.employeeId === targetPayslipEmp.employeeId)
       || calculatePayrollWithDtr(targetPeriod, targetPayslipEmp, undefined))
     : undefined;
-  const rawPayslip = targetCalc ? buildEmployeePayslip(targetCalc, targetPeriod) : null;
+  const rawPayslip = targetCalc ? buildEmployeePayslip(targetCalc, targetPeriod, targetPayslipEmp, { name: settings.companyName, address: settings.companyAddress, tin: settings.companyTIN }) : null;
   const payslipData: EmployeePayslipData = {
     ...(rawPayslip || {} as EmployeePayslipData),
     companyName: settings.companyName,
@@ -886,16 +912,18 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
 
     if (type === 'SSS') {
       headers = ['Employee ID', 'Employee Name', 'SSS Number', 'Gross Pay', 'EE Share', 'ER Share', 'EC', 'Total SSS'];
-      lines = rows.map((r) => [
+      lines = rows.map((r) => {
+        const matchedEmp = employees.find((e) => e.employeeId === r.employeeId);
+        return [
         r.employeeId,
         r.employeeName,
-        r.employeeId,
+        matchedEmp?.sssNumber || '',
         r.grossPay.toFixed(2),
         r.sssEe.toFixed(2),
         r.sssEr.toFixed(2),
         r.sssEc.toFixed(2),
         (r.sssEe + r.sssEr + r.sssEc).toFixed(2)
-      ]);
+      ]; });
     } else if (type === 'PhilHealth') {
       headers = ['Employee ID', 'Employee Name', 'Gross Pay', 'EE Share', 'ER Share', 'Total PhilHealth'];
       lines = rows.map((r) => [
@@ -963,7 +991,12 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
     }
 
     if (!assertPaidExportAllowed('Payroll CSV exports')) return;
-    const csvContent = [headers.join(','), ...lines.map((l) => l.map((v) => `"${v}"`).join(','))].join('\n');
+    const escapeCsvCell = (raw: unknown) => {
+      const s = String(raw ?? '');
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const csvContent = [headers.map(escapeCsvCell).join(','), ...lines.map((l) => l.map(escapeCsvCell).join(','))].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -1298,6 +1331,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
 
   // Download Official PDF Payslip
   const handleDownloadOfficialPdf = async () => {
+    if (!assertPaidExportAllowed('Official Payslip PDF exports')) return;
     if (!targetPayslipEmp || !currentPayroll.id || !targetCalc) {
       alert('Add an employee, create a payroll period, and process payroll before generating a payslip.');
       return;
@@ -2082,8 +2116,9 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                   </button>
                   <button
                     className="eh-btn small"
-                    disabled={!payrolls.some((period) => period.id === currentPayroll.id)}
+                    disabled={!payrolls.some((period) => period.id === currentPayroll.id) || currentPayroll.locked || currentPayroll.status === 'LOCKED'}
                     onClick={() => {
+                      if (currentPayroll.locked || currentPayroll.status === 'LOCKED') return;
                       const updated = payrolls.map((p) =>
                         p.id === currentPayroll.id ? { ...p, status: 'CHECKED' as const } : p
                       );
@@ -2095,8 +2130,10 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                   </button>
                   <button
                     className="eh-btn small"
-                    disabled={!payrolls.some((period) => period.id === currentPayroll.id)}
+                    disabled={!payrolls.some((period) => period.id === currentPayroll.id) || currentPayroll.locked || currentPayroll.status === 'LOCKED' || !canManagePayrollSettings}
                     onClick={() => {
+                      if (currentPayroll.locked || currentPayroll.status === 'LOCKED') return;
+                      if (!canManagePayrollSettings) { toast.error('You do not have permission to approve payroll runs.'); return; }
                       const updated = payrolls.map((p) =>
                         p.id === currentPayroll.id ? { ...p, status: 'APPROVED' as const } : p
                       );
@@ -2108,8 +2145,10 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                   </button>
                   <button
                     className="eh-btn small danger"
-                    disabled={!payrolls.some((period) => period.id === currentPayroll.id)}
+                    disabled={!payrolls.some((period) => period.id === currentPayroll.id) || currentPayroll.locked || currentPayroll.status === 'LOCKED' || !canManagePayrollSettings}
                     onClick={async () => {
+                      if (currentPayroll.locked || currentPayroll.status === 'LOCKED') return;
+                      if (!canManagePayrollSettings) { toast.error('You do not have permission to lock payroll runs.'); return; }
                       if (currentPayroll.status !== 'APPROVED') {
                         alert('Only APPROVED payroll can be locked.');
                         return;
@@ -2120,7 +2159,8 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                           const sum = (fn: (r: PayrollCalculationRecord) => number) =>
                             Math.round(rows.reduce((acc, r) => acc + (Number(fn(r)) || 0), 0) * 100) / 100;
                           const jv = buildPayrollJournalVoucher({
-                            periodLabel: `${currentPayroll.id} (${currentPayroll.startDate} to ${currentPayroll.endDate})`,
+                            payrollId: currentPayroll.id,
+                            periodLabel: `${currentPayroll.id} (${currentPayroll.from} to ${currentPayroll.to})`,
                             postingDate: currentPayroll.payDate || getLocalTodayIso(),
                             grossPay: sum(r => r.grossPay),
                             employerSss: sum(r => r.sssEr),
@@ -2142,9 +2182,19 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                           if (jv.lines.length > 0) {
                             const coa = currentClient?.accounts || [];
                             const resolveAcctId = (name: string, idx: number) => {
-                              const found = coa.find(a => a.name.toLowerCase() === name.toLowerCase()) ||
-                                coa.find(a => a.name.toLowerCase().includes(name.toLowerCase().split(' ')[0]));
-                              return found?.id || `PAYROLL_${idx + 1}`;
+                              const target = name.toLowerCase();
+                              const exact = coa.find(a => a.name.toLowerCase() === target);
+                              if (exact) return exact.id;
+                              const isPayable = target.includes('payable');
+                              const isExpense = target.includes('expense') || target.includes('salaries');
+                              const keywords = target.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(w => w.length > 2 && !['and', 'the', 'for', 'other'].includes(w));
+                              const scored = coa.find(a => {
+                                const n = a.name.toLowerCase();
+                                if (isPayable && !n.includes('payable')) return false;
+                                if (isExpense && n.includes('income')) return false;
+                                return keywords.some(k => n.includes(k));
+                              });
+                              return scored?.id || `PAYROLL_${idx + 1}`;
                             };
                             await saveJournalVoucher({
                               id: `jv-ent-payroll-${currentPayroll.id}`,
@@ -2501,7 +2551,7 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                         <span>
                           {e.employeeId} &bull; {e.fullName}
                         </span>
-                        <b>{peso(e.monthlySalary * 2)} Gross</b>
+                        <b>{peso(payrolls.filter((p) => { const pt = parseIsoDateParts(p.payDate || p.to || p.from); return pt && pt.year === bir2316Year; }).flatMap((p) => (p.rows || []).filter((r) => r.employeeId === e.employeeId)).reduce((s, r) => s + Number(r.grossPay || 0), 0))} YTD Gross</b>
                       </div>
                     ))}
                   </div>
@@ -2545,16 +2595,20 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                       {employees.map((emp) => {
                         const empRows = payrolls
                           .filter((p) => {
-                            const parts = parseIsoDateParts((p as any).endDate || (p as any).startDate || (p as any).createdAt);
-                            return !parts || parts.year === bir2316Year;
+                            if (p.status !== 'LOCKED' && p.status !== 'APPROVED') return false;
+                            const parts = parseIsoDateParts(p.payDate || p.to || p.from);
+                            return Boolean(parts && parts.year === bir2316Year);
                           })
                           .flatMap((p) => (p.rows || []).filter((r) => r.employeeId === emp.employeeId));
-                        const gross = empRows.reduce((s, r) => s + Number(r.grossPay || 0), 0);
-                        const mandEe = empRows.reduce((s, r) => s + Number(r.sssEe || 0) + Number(r.philHealthEe || 0) + Number(r.pagIbigEe || 0), 0);
-                        const wht = empRows.reduce((s, r) => s + Number(r.withholdingTax || 0), 0);
-                        const nonTax13 = Math.min(90000, Math.round((gross / 12) * 100) / 100);
-                        const totalNonTax = Math.round((mandEe + (Boolean((emp as any).isMwe) ? Math.max(0, gross - mandEe) : 0)) * 100) / 100;
+                        const gross = Math.round(empRows.reduce((s, r) => s + Number(r.grossPay || 0), 0) * 100) / 100;
+                        const mandEe = Math.round(empRows.reduce((s, r) => s + Number(r.sssEe || 0) + Number(r.philHealthEe || 0) + Number(r.pagIbigEe || 0), 0) * 100) / 100;
+                        const wht = Math.round(empRows.reduce((s, r) => s + Number(r.withholdingTax || 0), 0) * 100) / 100;
+                        const nonTaxDeMinimis = Math.round(empRows.reduce((s, r) => s + Number(r.nonTaxableEarningsInput || 0), 0) * 100) / 100;
+                        const empIsMwe = Boolean(emp.isMinimumWageEarner || empRows.some((r) => r.isMwe));
+                        const nonTaxOther = empIsMwe ? Math.max(0, Math.round((gross - mandEe - nonTaxDeMinimis) * 100) / 100) : 0;
+                        const totalNonTax = Math.round((mandEe + nonTaxDeMinimis + nonTaxOther) * 100) / 100;
                         const taxable = Math.max(0, Math.round((gross - totalNonTax) * 100) / 100);
+                        const annualTaxDue = computeAnnualBirTax(taxable, empIsMwe);
                         const certData = {
                           taxYear: bir2316Year,
                           periodFrom: '01/01',
@@ -2562,19 +2616,19 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                           employeeTin: (emp as any).tin || '',
                           employeeName: emp.fullName,
                           employeeAddress: (emp as any).address || '',
-                          isMwe: Boolean((emp as any).isMwe),
+                          isMwe: empIsMwe,
                           employerTin: currentCompany.tin || '',
                           employerBranchCode: (currentClient as any)?.branchCode || '00000',
                           employerName: currentCompany.name,
                           employerAddress: currentCompany.address,
                           grossCompensation: gross,
                           nonTaxable13thMonth: 0,
-                          nonTaxableDeMinimis: 0,
+                          nonTaxableDeMinimis: nonTaxDeMinimis,
                           nonTaxableMandatoryContrib: mandEe,
-                          nonTaxableOther: Boolean((emp as any).isMwe) ? Math.max(0, gross - mandEe) : 0,
+                          nonTaxableOther: nonTaxOther,
                           totalNonTaxable: totalNonTax,
                           taxableCompensation: taxable,
-                          taxDue: wht,
+                          taxDue: annualTaxDue,
                           taxWithheldPresentEmployer: wht,
                           totalTaxWithheld: wht,
                         };
@@ -2588,8 +2642,8 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                             <td className="eh-right font-mono">{peso(wht)}</td>
                             <td className="eh-right">
                               <div className="inline-flex items-center gap-1.5">
-                                <button type="button" className="eh-btn" onClick={() => downloadBir2316Pdf(certData)}>2316 PDF</button>
-                                <button type="button" className="eh-btn" onClick={() => { try { printBir2316Html(certData); } catch (err: any) { showToast(err?.message || 'Pop-up blocked — allow pop-ups to print BIR Form 2316.'); } }}>Print</button>
+                                <button type="button" className="eh-btn" onClick={() => { if (!assertPaidExportAllowed('BIR Form 2316 PDF exports')) return; downloadBir2316Pdf(certData); }}>2316 PDF</button>
+                                <button type="button" className="eh-btn" onClick={() => { if (!assertPaidExportAllowed('BIR Form 2316 printouts')) return; try { printBir2316Html(certData); } catch (err: any) { toast.error(err?.message || 'Pop-up blocked — allow pop-ups to print BIR Form 2316.'); } }}>Print</button>
                               </div>
                             </td>
                           </tr>

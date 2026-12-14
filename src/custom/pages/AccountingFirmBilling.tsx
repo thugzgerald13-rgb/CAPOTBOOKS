@@ -1,28 +1,24 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { loadFirmEngagements, type FirmClientEngagement } from '../../lib/firmPracticeStore';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { useAccounting } from '../../context/AccountingContext';
 import { formatTIN } from '../../lib/utils';
-import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye, X, Ban } from 'lucide-react';
+import { CreditCard, Plus, Trash2, RefreshCw, CheckCircle2, FileDown, Link2, Bell, FileSignature, Printer, Mail, ArrowLeft, ArrowRight, Save, Eye, X, Ban, Pencil, UserPlus } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import { getNextDocumentSerial } from '../../lib/documentSequences';
 import { getTransmissionByInvoice } from '../../lib/eisStore';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { DEFAULT_CRJ_COLUMNS } from '../../components/CashReceiptsJournal';
-import { BillingInvoice, BillingInvoiceLineItem, DebitCreditMemo, JournalEntry } from '../../types';
+import type { BillingInvoice, BillingInvoiceLineItem, DebitCreditMemo, JournalEntry, InvoiceTemplate } from '../../types';
 import { copyPaymentMessage, openPaymentReminderEmail, downloadTemplatedInvoicePdf, printTemplatedInvoice, downloadCreditDebitMemoPdf, printCreditDebitMemo } from '../../lib/invoicePdf';
 import { toast } from '../../components/ui/Toast';
 import { SoaTab } from '../../components/SoaTab';
 import { TemplateEditor } from '../../components/TemplateEditor';
 import { listTemplatesFor, getTemplate } from '../../lib/invoiceTemplates';
-import { useMemo } from 'react';
-import type { InvoiceTemplate } from '../../types';
-import { Pencil } from 'lucide-react';
 import { useGranularPermissions } from '../../lib/useGranularPermissions';
 import { YearDropdownDateInput } from '../../components/ui/YearDropdownDateInput';
 import { Modal } from '../../components/ui/Modal';
-import { UserPlus } from 'lucide-react';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts } from '../../lib/journalDefaults';
 
 
@@ -494,7 +490,7 @@ export default function AccountingFirmBilling() {
       // only Income lines have VAT extracted from their VAT-inclusive amount.
       const lineNet = nature === 'Advances'
         ? lineGross
-        : vatable ? roundMoney(lineGross / 1.12) : 0;
+        : vatable ? roundMoney(lineGross / 1.12) : lineGross;
       const lineOutputVat = nature === 'Income' && vatable
         ? roundMoney(lineGross - lineNet)
         : 0;
@@ -830,6 +826,13 @@ export default function AccountingFirmBilling() {
         existingNumbers: invoices.map(inv => inv.invoiceNo),
       });
 
+      // Strip one-off Client Advances and reset payment state so recurring invoices start fresh and unpaid
+      const recurringLines = (template.lineItems || [])
+        .filter(item => item.natureBilling !== 'Advances')
+        .map(item => ({ ...item, salesJournalSaleId: undefined, sourcePurchaseId: undefined }));
+      const recurringAmount = recurringLines.length > 0
+        ? roundMoney(recurringLines.reduce((sum, item) => sum + (Number(item.amount) || 0), 0))
+        : template.amount;
       const generated: BillingInvoice = {
         ...template,
         id: crypto.randomUUID(),
@@ -837,8 +840,11 @@ export default function AccountingFirmBilling() {
         dueDate: addDays(scheduledDate, dueTermDays),
         invoiceNo: generatedBillNo,
         customerEmail: template.customerEmail,
-        lineItems: template.lineItems?.map(item => ({ ...item, salesJournalSaleId: undefined })) || [],
+        amount: recurringAmount,
+        lineItems: recurringLines,
         status: 'Outstanding',
+        amountPaid: 0,
+        payments: [],
         isRecurring: false,
         recurrenceFrequency: undefined,
         nextBillingDate: undefined,
@@ -1055,7 +1061,13 @@ export default function AccountingFirmBilling() {
       return;
     }
     const id = `memo_${Date.now()}`;
-    const generatedNo = memoNo.trim() || `${memoType === 'debit' ? 'DM' : 'CM'}-${String(debitCreditMemos.length + 1).padStart(4, '0')}`;
+    const memoPrefix = memoType === 'debit' ? 'DM' : 'CM';
+    const generatedNo = memoNo.trim() || (await getNextDocumentSerial(currentClientId, memoPrefix, {
+      prefix: memoPrefix,
+      year: Number(String(memoDate || '').slice(0, 4)) || new Date().getFullYear(),
+      minDigits: 4,
+      existingNumbers: debitCreditMemos.map(m => m.memoNo),
+    })).serial;
     const net = memoVatType === 'VATable' ? +(amt / 1.12).toFixed(2) : amt;
     const vat = memoVatType === 'VATable' ? +(amt - net).toFixed(2) : 0;
     const payload: DebitCreditMemo = {

@@ -23,6 +23,9 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { PageHeader } from '../../components/ui/PageHeader';
+import { usePermission } from '../../lib/teamPermissions';
+import { assertPaidExportAllowed } from '../../lib/subscription';
+import { toast } from '../../components/ui/Toast';
 import { useAccounting } from '../../context/AccountingContext';
 import { generateCSV } from '../../lib/utils';
 
@@ -37,6 +40,7 @@ interface AccountingFirmIncomeRegisterProps {
 }
 
 export default function AccountingFirmIncomeRegister({ Universal }: AccountingFirmIncomeRegisterProps) {
+  const canExportIncome = usePermission('export_data');
   const { currentClient, currentClientId, ownerClientId } = useAccounting();
   const navigate = useNavigate();
   const isExternalClient = Boolean(ownerClientId && currentClientId && currentClientId !== ownerClientId);
@@ -138,6 +142,8 @@ export default function AccountingFirmIncomeRegister({ Universal }: AccountingFi
       Number(s.outputTax || 0).toFixed(2),
       Number(s.amount || 0).toFixed(2),
     ]);
+    if (!canExportIncome) { toast.error('You do not have permission to export income registers.'); return; }
+    if (!assertPaidExportAllowed('Billed Income Register CSV exports')) return;
     generateCSV(`billed-income-register-${monthFilter.toLowerCase()}.csv`, [headers, ...rows]);
   };
 

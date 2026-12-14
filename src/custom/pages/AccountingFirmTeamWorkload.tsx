@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { useAccounting } from '../../context/AccountingContext';
 import { useAuth } from '../../context/AuthContext';
+import { usePermission } from '../../lib/teamPermissions';
+import { assertPaidExportAllowed } from '../../lib/subscription';
 import { getClientLegalDisplayName } from '../../lib/accountingBalances';
 import { listMySubusers } from '../../lib/subusers';
 import { PageHeader } from '../../components/ui/PageHeader';
@@ -209,6 +211,7 @@ const emptyPortfolioSummary = (clientId: string): ClientPortfolioSummary => ({
 });
 
 export default function AccountingFirmTeamWorkload({ Universal }: AccountingFirmTeamWorkloadProps) {
+  const canExportWorkload = usePermission('export_data');
   const { clients, ownerClientId, setCurrentClientId, navigateToPage } = useAccounting();
   const { teamMembers: authTeamMembers } = useAuth();
 
@@ -735,6 +738,8 @@ export default function AccountingFirmTeamWorkload({ Universal }: AccountingFirm
       s.overdueFilings,
       s.capacity,
     ]);
+    if (!canExportWorkload) { toast.error('You do not have permission to export staff workload reports.'); return; }
+    if (!assertPaidExportAllowed('Staff Workload CSV exports')) return;
     generateCSV(`firm-staff-workload-${periodYm}.csv`, [header, ...rows]);
     toast.success(`Exported ${staffRows.length} staff workload row${staffRows.length === 1 ? '' : 's'}`);
   };

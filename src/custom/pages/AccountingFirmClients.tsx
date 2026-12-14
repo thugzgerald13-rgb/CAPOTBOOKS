@@ -22,6 +22,8 @@ import {
 import { useAccounting } from '../../context/AccountingContext';
 import { getClientLegalDisplayName } from '../../lib/accountingBalances';
 import { PageHeader } from '../../components/ui/PageHeader';
+import { usePermission } from '../../lib/teamPermissions';
+import { assertPaidExportAllowed } from '../../lib/subscription';
 import { Badge } from '../../components/ui/Badge';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
@@ -103,6 +105,7 @@ const emptySummary = (clientId: string): ClientPortfolioSummary => ({
 });
 
 export default function AccountingFirmClients({ Universal }: AccountingFirmClientsProps) {
+  const canExportPortfolio = usePermission('export_data');
   const { clients, ownerClientId, setCurrentClientId, navigateToPage } = useAccounting();
   const navigate = useNavigate();
 
@@ -294,7 +297,9 @@ export default function AccountingFirmClients({ Universal }: AccountingFirmClien
         m.overdueFilingsCount, m.lockDate || '',
       ];
     });
-    generateCSV(`practice-portfolio-${new Date().toISOString().slice(0, 10)}.csv`, [header, ...body]);
+    if (!canExportPortfolio) { toast.error('You do not have permission to export client portfolios.'); return; }
+    if (!assertPaidExportAllowed('Practice Portfolio CSV exports')) return;
+    generateCSV(`practice-portfolio-${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date())}.csv`, [header, ...body]);
     toast.success(`Exported ${rows.length} client${rows.length === 1 ? '' : 's'}`);
   };
 

@@ -56,6 +56,9 @@ export function PosCameraScanner({ onCode, onClose }: { onCode: (code: string) =
                 lastCodeRef.current = value;
                 setLastCode(value);
                 onCodeRef.current(value);
+                window.setTimeout(() => {
+                  if (lastCodeRef.current === value) lastCodeRef.current = null;
+                }, 1500);
               }
             }
           } catch { /* frame not decoded yet — keep looping */ }

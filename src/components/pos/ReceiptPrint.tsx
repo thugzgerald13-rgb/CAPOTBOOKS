@@ -34,7 +34,8 @@ export function ReceiptPrint({ tx, business }: { tx: PosTransaction; business: P
         <div className="font-bold text-sm">{business.name || 'CAPOTBOOKS Pharmacy'}</div>
         {business.address && <div className="text-[11px] text-slate-600">{business.address}</div>}
         {business.tin && <div className="text-[11px] text-slate-600">TIN: {business.tin}</div>}
-        <div className="mt-1 font-bold tracking-wide">SALES INVOICE / OFFICIAL RECEIPT</div>
+        <div className="mt-1 font-bold tracking-wide">SALES INVOICE</div>
+        <div className="text-[10px] font-semibold text-amber-700 uppercase tracking-wider">Non-Official / Internal POS Receipt</div>
       </div>
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 text-[11px] mb-2">
@@ -116,6 +117,7 @@ export function ReceiptPrint({ tx, business }: { tx: PosTransaction; business: P
           <div>Discount granted per BIR senior citizen / PWD regulations; customer ID on file.</div>
         )}
         <div>Thank you for your purchase!</div>
+        <div className="text-[9px] text-slate-500">THIS DOCUMENT IS NOT VALID FOR CLAIM OF INPUT TAX (Internal POS Draft — Configure BIR PTU/MIN/SN before official issuance).</div>
       </div>
     </div>
   );

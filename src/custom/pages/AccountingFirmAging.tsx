@@ -13,6 +13,8 @@
  * Assigned from Developer System Config -> UI Variants -> slot `page.aging-reports`.
  */
 import React, { useMemo, useState } from 'react';
+import { usePermission } from '../../lib/teamPermissions';
+import { assertPaidExportAllowed } from '../../lib/subscription';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -191,6 +193,7 @@ function splitInvoiceBalance(inv: BillingInvoice): {
 }
 
 export default function AccountingFirmAging({ Universal }: AccountingFirmAgingProps) {
+  const canExportAging = usePermission('export_data');
   const { currentClient, navigateToPage, showToast } = useAccounting();
 
   const [viewMode, setViewMode] = useState<'firm' | 'universal'>('firm');
@@ -473,10 +476,11 @@ export default function AccountingFirmAging({ Universal }: AccountingFirmAgingPr
         b.d90plus.toFixed(2),
       ];
     });
+    if (!canExportAging) { toast.error('You do not have permission to export aging reports.'); return; }
+    if (!assertPaidExportAllowed('Firm Aging CSV exports')) return;
     generateCSV(
-      headers,
-      dataRows,
-      `CAPOTBOOKS-Firm-Receivables-Advances-Aging-${asOfDate}.csv`
+      `CAPOTBOOKS-Firm-Receivables-Advances-Aging-${asOfDate}.csv`,
+      [headers, ...dataRows]
     );
   };
 

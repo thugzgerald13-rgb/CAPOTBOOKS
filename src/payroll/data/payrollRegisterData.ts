@@ -213,16 +213,16 @@ export function generateDepartmentSummaries(
  */
 export function buildEmployeePayslip(
   calc: PayrollCalculationRecord,
-  period: PayrollPeriodRecord
+  period: PayrollPeriodRecord,
+  liveEmployee?: Record<string, any> | null,
+  liveCompany?: { name?: string; address?: string; tin?: string } | null
 ): EmployeePayslipData {
-  const emp = FICTIONAL_EMPLOYEES.find((e) => e.employeeId === calc.employeeId);
-  const bank = FICTIONAL_BANK_DETAILS.find((b) => b.employeeId === calc.employeeId);
-  const gov = FICTIONAL_GOVERNMENT_IDS.find((g) => g.employeeId === calc.employeeId);
+  const emp = liveEmployee || null;
 
   return {
-    companyName: 'Cassiopeia & Andromeda Philippines Inc.',
-    companyAddress: 'Unit 2801, One Global Place, 5th Avenue, Bonifacio Global City, Taguig, 1634 Metro Manila',
-    companyTin: '009-881-423-000',
+    companyName: liveCompany?.name || '',
+    companyAddress: liveCompany?.address || '',
+    companyTin: liveCompany?.tin || '',
     payrollId: period.payrollId,
     periodName: period.periodName,
     cutoffRange: `${period.cutoffStartDate} to ${period.cutoffEndDate}`,
@@ -231,12 +231,12 @@ export function buildEmployeePayslip(
     employeeName: calc.employeeName,
     position: emp?.position || 'Staff',
     department: calc.department,
-    tin: gov?.tin || '000-000-000-000',
-    sssNumber: gov?.sssNumber || '00-0000000-0',
-    philHealthNumber: gov?.philHealthNumber || '00-000000000-0',
-    pagIbigNumber: gov?.pagIbigNumber || '0000-0000-0000',
-    bankName: bank?.bankName || 'BDO Unibank',
-    bankAccountNumber: bank?.accountNumber || '••••••••1234',
+    tin: emp?.tin || '',
+    sssNumber: emp?.sssNumber || '',
+    philHealthNumber: emp?.philHealthNumber || '',
+    pagIbigNumber: emp?.pagIbigNumber || '',
+    bankName: emp?.bankName || '',
+    bankAccountNumber: emp?.bankAccountNumber || '',
     payType: calc.payType,
     monthlySalary: calc.monthlyRate,
     dailyRate: calc.dailyRate,

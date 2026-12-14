@@ -206,12 +206,13 @@ export function computePayrollRow(
     monthlyRate = rawMonthly > 0 ? rawMonthly : Math.round((dailyRate * 261 / 12) * 100) / 100;
   }
 
-  const isMwe = Boolean((emp as any).isMinimumWageEarner) || (dailyRate > 0 && dailyRate <= 645);
+  // Rely strictly on explicit regional MWE classification (never hardcode a nationwide NCR rate)
+  const isMwe = Boolean((emp as any).isMinimumWageEarner);
   const periodFreq = (period.payrollFrequency || 'Semi-Monthly') as 'Monthly' | 'Semi-Monthly' | 'Weekly' | 'Daily';
 
   // Base Pay for cut-off
   const basicPay = isMonthlyPaid
-    ? Math.round((periodFreq === 'Monthly' ? monthlyRate : periodFreq === 'Weekly' ? monthlyRate / 4 : monthlyRate / 2) * 100) / 100
+    ? Math.round((periodFreq === 'Monthly' ? monthlyRate : periodFreq === 'Weekly' ? (monthlyRate * 12) / 52 : periodFreq === 'Daily' ? dailyRate : monthlyRate / 2) * 100) / 100
     : isHourlyPaid
       ? Math.round(hourlyRate * 8 * scheduledDays * 100) / 100
       : Math.round(dailyRate * scheduledDays * 100) / 100;
@@ -237,9 +238,10 @@ export function computePayrollRow(
   const overtimePay = Math.round(otHours * hourlyRate * 1.25 * 100) / 100;
   const nightDiffPay = Math.round(ndHours * hourlyRate * 0.10 * 100) / 100;
   const restDayPay = Math.round(restDayHours * hourlyRate * 1.30 * 100) / 100;
+  // Incremental holiday premium above base pay already included in scheduledDays/basicPay (+100% Reg Holiday, +30% Special Holiday)
   const holidayPay = Math.round(
-    (regularHolidayHours * hourlyRate * (isMonthlyPaid ? 1.0 : 2.0) +
-      specialHolidayHours * hourlyRate * (isMonthlyPaid ? 0.30 : 1.30)) * 100
+    (regularHolidayHours * hourlyRate * 1.0 +
+      specialHolidayHours * hourlyRate * 0.30) * 100
   ) / 100;
   const paidLeavePay = isMonthlyPaid ? 0 : Math.round((paidLeaveHours / 8) * dailyRate * 100) / 100;
 
@@ -274,7 +276,7 @@ export function computePayrollRow(
   const otherDeductions = input ? (Number(input.manualDeductionAmount) || 0) : 0;
 
   const totalDeductions = Math.round((totalStatutoryEe + withholdingTax + loanDeductions + cashAdvanceDeductions + otherDeductions) * 100) / 100;
-  const netPay = Math.max(0, Math.round((grossPay - totalDeductions) * 100) / 100);
+  const netPay = Math.round((grossPay - totalDeductions) * 100) / 100;
 
   // Employer Contributions
   const sssEr = period.deductSss ? fullSss.totalEr - fullSss.ecEr : 0;
@@ -307,7 +309,7 @@ export function computePayrollRow(
     overtimePay,
     nightDiffHours: ndHours,
     nightDiffPay,
-    restDayHours: 0,
+    restDayHours,
     restDayPay,
     holidayPay,
     paidLeaveHours,

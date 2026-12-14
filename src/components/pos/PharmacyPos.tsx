@@ -438,12 +438,14 @@ export default function PharmacyPos() {
         syncStatus: 'pending',
       };
       await putLocalTransaction(updated);
+      let syncedNow = false;
       if (posIsOnline()) {
         try {
           await postReversal(tx, kind, adjustReason.trim(), deps);
           await pushTransactionRecord(updated);
           updated.syncStatus = 'synced';
           await putLocalTransaction(updated);
+          syncedNow = true;
         } catch (e: any) {
           console.warn('Reversal deferred:', e);
         }
@@ -451,7 +453,11 @@ export default function PharmacyPos() {
       setAdjustTarget(null);
       setAdjustReason('');
       await reloadTransactions();
-      showToast(kind === 'void' ? 'Sale voided; stock restored.' : 'Refund recorded; stock restored.');
+      showToast(
+        syncedNow
+          ? (kind === 'void' ? 'Sale voided; stock restored.' : 'Refund recorded; stock restored.')
+          : 'Reversal queued for sync — stock & GL will update once synced.'
+      );
     } finally {
       setBusy(false);
     }
@@ -481,7 +487,8 @@ export default function PharmacyPos() {
     if (!shift) return;
     const related = txList.filter((t) => t.shiftId === shift.id);
     const totalsAll = aggregateTotals(related);
-    const expected = round2(shift.openingCash + totalsAll.cash - totalsAll.refundedAmount);
+    // totalsAll.cash already reflects net completed Cash sales (refunded sales are excluded), so do not double-subtract refunds
+    const expected = round2(shift.openingCash + totalsAll.cash);
     const actual = Number(closeShiftCash) || 0;
     const closed: PosShift = {
       ...shift,
@@ -664,7 +671,7 @@ export default function PharmacyPos() {
               {cart.length === 0 && (
                 <div className="text-center text-sm text-slate-400 py-10">Add products by scanning or searching. The cart supports multiple units and quantities.</div>
               )}
-              {cart.map((line) => (
+              {cart.map((line, lineIdx) => (
                 <div key={line.lineId} className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -688,18 +695,14 @@ export default function PharmacyPos() {
                       <input
                         type="number" min={1} value={line.qty}
                         onChange={(e) => {
-                          const q = Math.max(1, Number(e.target.value) || 1);
-                          setCart((prev) => prev.map((l) => {
-                            if (l.lineId !== line.lineId) return l;
-                            const baseQty = baseQuantity(q, l.unitFactor);
-                            return { ...l, qty: q, baseQty, grossLine: round2(q * l.unitPrice), netLine: round2(q * l.unitPrice) };
-                          }));
+                          const q = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                          if (q !== line.qty) changeLineQty(line.lineId, q - line.qty);
                         }}
                         className="w-14 text-center text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 py-1.5"
                       />
                       <button onClick={() => changeLineQty(line.lineId, 1)} className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"><Plus className="w-3.5 h-3.5" /></button>
                     </div>
-                    <div className="ml-auto text-sm font-bold">{peso(line.netLine)}</div>
+                    <div className="ml-auto text-sm font-bold">{peso(totals.lines[lineIdx]?.netLine ?? line.netLine)}</div>
                   </div>
                 </div>
               ))}
@@ -849,7 +852,7 @@ export default function PharmacyPos() {
                   <span>{[shiftTotals.card, shiftTotals.check, shiftTotals.ewallet, shiftTotals.bank, shiftTotals.account].map(peso).join(' · ')}</span>
                 </div>
                 <div className="flex justify-between"><span className="text-slate-500">Voids / Refunds</span><span>{shiftTotals.voids} / {shiftTotals.refunds} ({peso(shiftTotals.refundedAmount)})</span></div>
-                <div className="flex justify-between font-bold border-t border-slate-200 dark:border-slate-700 pt-2"><span>Expected cash (opening + cash sales − refunds)</span><span>{peso(round2(shift.openingCash + shiftTotals.cash - shiftTotals.refundedAmount))}</span></div>
+                <div className="flex justify-between font-bold border-t border-slate-200 dark:border-slate-700 pt-2"><span>Expected cash (opening + net cash sales)</span><span>{peso(round2(shift.openingCash + shiftTotals.cash))}</span></div>
               </div>
             )}
           </div>
@@ -953,7 +956,7 @@ export default function PharmacyPos() {
       >
         {shift && (
           <div className="space-y-3 text-sm">
-            <div className="flex justify-between"><span className="text-slate-500">Expected cash</span><span className="font-bold">{peso(round2(shift.openingCash + shiftTotals.cash - shiftTotals.refundedAmount))}</span></div>
+            <div className="flex justify-between"><span className="text-slate-500">Expected cash</span><span className="font-bold">{peso(round2(shift.openingCash + shiftTotals.cash))}</span></div>
             <div>
               <label className="text-xs font-bold text-slate-500">Actual cash counted (PHP)</label>
               <input type="number" min={0} value={closeShiftCash} onChange={(e) => setCloseShiftCash(e.target.value)} className="mt-1 w-full text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2" />
@@ -961,8 +964,8 @@ export default function PharmacyPos() {
             {closeShiftCash !== '' && (
               <div className="flex justify-between font-bold">
                 <span>Variance</span>
-                <span className={Number(closeShiftCash) - round2(shift.openingCash + shiftTotals.cash - shiftTotals.refundedAmount) !== 0 ? 'text-rose-600' : 'text-emerald-600'}>
-                  {peso(round2((Number(closeShiftCash) || 0) - (shift.openingCash + shiftTotals.cash - shiftTotals.refundedAmount)))}
+                <span className={Number(closeShiftCash) - round2(shift.openingCash + shiftTotals.cash) !== 0 ? 'text-rose-600' : 'text-emerald-600'}>
+                  {peso(round2((Number(closeShiftCash) || 0) - (shift.openingCash + shiftTotals.cash)))}
                 </span>
               </div>
             )}

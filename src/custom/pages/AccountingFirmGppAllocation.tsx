@@ -13,6 +13,8 @@
  * Assigned from Developer System Config -> UI Variants -> slot `page.pl`.
  */
 import React, { useEffect, useMemo, useState } from 'react';
+import { usePermission } from '../../lib/teamPermissions';
+import { assertPaidExportAllowed } from '../../lib/subscription';
 import {
   AlertTriangle,
   Calendar,
@@ -94,6 +96,7 @@ function resolvePeriodRange(year: number, period: PeriodKey) {
 export default function AccountingFirmGppAllocation({
   Universal,
 }: AccountingFirmGppAllocationProps) {
+  const canExportGpp = usePermission('export_data');
   const { currentClient, currentClientId, showToast } = useAccounting();
 
   const defaultYear = useMemo(
@@ -309,10 +312,11 @@ export default function AccountingFirmGppAllocation({
     const entitySlug = (getClientLegalDisplayName(currentClient) || 'GPP')
       .replace(/[^a-zA-Z0-9]+/g, '-')
       .slice(0, 32);
+    if (!canExportGpp) { toast.error('You do not have permission to export GPP schedules.'); return; }
+    if (!assertPaidExportAllowed('GPP Partner Allocation CSV exports')) return;
     generateCSV(
-      headers,
-      rows,
-      `CAPOTBOOKS-GPP-Partner-Allocation-${entitySlug}-${selectedYear}.csv`
+      `CAPOTBOOKS-GPP-Partner-Allocation-${entitySlug}-${selectedYear}.csv`,
+      [headers, ...rows]
     );
   };
 

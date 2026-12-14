@@ -5,6 +5,7 @@
 import { assertPeriodUnlocked, logAudit } from '../../lib/accessControl';
 
 export interface PayrollGlSummaryInput {
+  payrollId?: string;
   periodLabel: string;
   postingDate: string; // YYYY-MM-DD
   grossPay: number;
@@ -110,7 +111,8 @@ export function buildPayrollJournalVoucher(input: PayrollGlSummaryInput): Payrol
   const totalCredit = r2(lines.reduce((s, l) => s + l.credit, 0));
   const balanced = Math.abs(totalDebit - totalCredit) < 0.005;
 
-  const refNo = `JV-PAY-${String(input.postingDate).replace(/-/g, '')}`;
+  const idSlug = input.payrollId ? `-${String(input.payrollId).replace(/[^A-Za-z0-9]/g, '').slice(-10)}` : '';
+  const refNo = `JV-PAY-${String(input.postingDate).replace(/-/g, '')}${idSlug}`;
   const jv: PayrollJournalVoucher = {
     referenceNo: refNo,
     date: input.postingDate,

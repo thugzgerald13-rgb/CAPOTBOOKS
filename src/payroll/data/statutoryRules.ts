@@ -20,7 +20,7 @@ export interface StatutoryRule {
 
 export interface TaxBracket {
   taxRuleId: string;
-  payrollFrequency: 'Semi-Monthly' | 'Monthly' | 'Daily';
+  payrollFrequency: 'Daily' | 'Weekly' | 'Semi-Monthly' | 'Monthly';
   tierLevel: number;
   compensationFloor: number;
   compensationCeiling: number;
@@ -347,7 +347,7 @@ export const TAX_TABLES_MASTER: TaxBracket[] = [
     tierLevel: 4,
     compensationFloor: 66667.01,
     compensationCeiling: 166667.00,
-    baseTaxAmount: 8541.67,
+    baseTaxAmount: 8541.80,
     excessPercentage: 0.25,
     effectiveFrom: '2023-01-01',
     effectiveTo: '2099-12-31',
@@ -361,7 +361,7 @@ export const TAX_TABLES_MASTER: TaxBracket[] = [
     tierLevel: 5,
     compensationFloor: 166667.01,
     compensationCeiling: 666667.00,
-    baseTaxAmount: 33541.67,
+    baseTaxAmount: 33541.80,
     excessPercentage: 0.30,
     effectiveFrom: '2023-01-01',
     effectiveTo: '2099-12-31',
@@ -375,14 +375,28 @@ export const TAX_TABLES_MASTER: TaxBracket[] = [
     tierLevel: 6,
     compensationFloor: 666667.01,
     compensationCeiling: 9999999.00,
-    baseTaxAmount: 183541.67,
+    baseTaxAmount: 183541.80,
     excessPercentage: 0.35,
     effectiveFrom: '2023-01-01',
     effectiveTo: '2099-12-31',
     statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023',
     lastVerified: '2026-10-05',
     status: 'ACTIVE'
-  }
+  },
+  // Official BIR RR 11-2018 / RMC 24-2023 TRAIN 2023+ Weekly Brackets
+  { taxRuleId: 'TAX-TRAIN-W-T1', payrollFrequency: 'Weekly', tierLevel: 1, compensationFloor: 0.00, compensationCeiling: 4807.99, baseTaxAmount: 0.00, excessPercentage: 0.00, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-W-T2', payrollFrequency: 'Weekly', tierLevel: 2, compensationFloor: 4808.00, compensationCeiling: 7691.99, baseTaxAmount: 0.00, excessPercentage: 0.15, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-W-T3', payrollFrequency: 'Weekly', tierLevel: 3, compensationFloor: 7692.00, compensationCeiling: 15384.99, baseTaxAmount: 432.60, excessPercentage: 0.20, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-W-T4', payrollFrequency: 'Weekly', tierLevel: 4, compensationFloor: 15385.00, compensationCeiling: 38461.99, baseTaxAmount: 1971.20, excessPercentage: 0.25, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-W-T5', payrollFrequency: 'Weekly', tierLevel: 5, compensationFloor: 38462.00, compensationCeiling: 153845.99, baseTaxAmount: 7740.45, excessPercentage: 0.30, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-W-T6', payrollFrequency: 'Weekly', tierLevel: 6, compensationFloor: 153846.00, compensationCeiling: 9999999.00, baseTaxAmount: 42355.65, excessPercentage: 0.35, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  // Official BIR RR 11-2018 / RMC 24-2023 TRAIN 2023+ Daily Brackets
+  { taxRuleId: 'TAX-TRAIN-D-T1', payrollFrequency: 'Daily', tierLevel: 1, compensationFloor: 0.00, compensationCeiling: 684.99, baseTaxAmount: 0.00, excessPercentage: 0.00, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-D-T2', payrollFrequency: 'Daily', tierLevel: 2, compensationFloor: 685.00, compensationCeiling: 1095.99, baseTaxAmount: 0.00, excessPercentage: 0.15, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-D-T3', payrollFrequency: 'Daily', tierLevel: 3, compensationFloor: 1096.00, compensationCeiling: 2191.99, baseTaxAmount: 61.65, excessPercentage: 0.20, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-D-T4', payrollFrequency: 'Daily', tierLevel: 4, compensationFloor: 2192.00, compensationCeiling: 5478.99, baseTaxAmount: 280.85, excessPercentage: 0.25, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-D-T5', payrollFrequency: 'Daily', tierLevel: 5, compensationFloor: 5479.00, compensationCeiling: 21917.99, baseTaxAmount: 1102.60, excessPercentage: 0.30, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' },
+  { taxRuleId: 'TAX-TRAIN-D-T6', payrollFrequency: 'Daily', tierLevel: 6, compensationFloor: 21918.00, compensationCeiling: 9999999.00, baseTaxAmount: 6034.30, excessPercentage: 0.35, effectiveFrom: '2023-01-01', effectiveTo: '2099-12-31', statutoryBasis: 'RA 10963 TRAIN Law / RMC 24-2023', lastVerified: '2026-12-14', status: 'ACTIVE' }
 ];
 
 export const SSS_SCHEDULE_SAMPLE_TIERS: SssSalaryCreditTier[] = [
@@ -1306,7 +1320,7 @@ export interface PagIbigComputationResult {
 }
 
 export function computePagIbigContribution(monthlySalary: number): PagIbigComputationResult {
-  const salary = Math.max(0, monthlySalary);
+  const salary = Math.max(0, Number(monthlySalary) || 0);
   const effectiveBase = Math.min(salary, 10000);
   const eeRate = salary <= 1500 ? 0.01 : 0.02;
   const erRate = 0.02;
@@ -1328,7 +1342,7 @@ export function computePagIbigContribution(monthlySalary: number): PagIbigComput
 
 export interface BirTaxComputationResult {
   taxRuleId: string;
-  payrollFrequency: 'Semi-Monthly' | 'Monthly';
+  payrollFrequency: 'Daily' | 'Weekly' | 'Semi-Monthly' | 'Monthly';
   taxableIncome: number;
   tierLevel: number;
   compensationFloor: number;
@@ -1343,7 +1357,7 @@ export interface BirTaxComputationResult {
 
 export function computeBirWithholdingTax(
   taxableIncome: number,
-  frequency: 'Semi-Monthly' | 'Monthly' = 'Semi-Monthly',
+  frequency: 'Daily' | 'Weekly' | 'Semi-Monthly' | 'Monthly' = 'Semi-Monthly',
   isMinimumWageEarner: boolean = false
 ): BirTaxComputationResult {
   if (isMinimumWageEarner) {
@@ -1365,6 +1379,21 @@ export function computeBirWithholdingTax(
 
   const income = Math.max(0, taxableIncome);
   const matchingTable = TAX_TABLES_MASTER.filter((t) => t.payrollFrequency === frequency);
+  if (!matchingTable.length) {
+    return {
+      taxRuleId: 'TAX-TRAIN-FALLBACK',
+      payrollFrequency: frequency,
+      taxableIncome: income,
+      tierLevel: 1,
+      compensationFloor: 0,
+      compensationCeiling: 0,
+      baseTaxAmount: 0,
+      excessPercentage: 0,
+      taxableExcess: 0,
+      computedTax: 0,
+      isMinimumWageEarner: false,
+    };
+  }
 
   let matchedBracket = matchingTable[0];
   for (let i = matchingTable.length - 1; i >= 0; i--) {
@@ -1393,6 +1422,18 @@ export function computeBirWithholdingTax(
     computedTax,
     isMinimumWageEarner: false,
   };
+}
+
+/** Annual TRAIN 2023+ graduated income tax table for BIR Form 2316 year-end annualization. */
+export function computeAnnualBirTax(annualTaxableIncome: number, isMinimumWageEarner: boolean = false): number {
+  if (isMinimumWageEarner) return 0;
+  const inc = Math.max(0, Number(annualTaxableIncome) || 0);
+  if (inc <= 250000) return 0;
+  if (inc <= 400000) return Math.round((inc - 250000) * 0.15 * 100) / 100;
+  if (inc <= 800000) return Math.round((22500 + (inc - 400000) * 0.20) * 100) / 100;
+  if (inc <= 2000000) return Math.round((102500 + (inc - 800000) * 0.25) * 100) / 100;
+  if (inc <= 8000000) return Math.round((402500 + (inc - 2000000) * 0.30) * 100) / 100;
+  return Math.round((2202500 + (inc - 8000000) * 0.35) * 100) / 100;
 }
 
 // -------------------------------------------------------------

@@ -18,6 +18,8 @@
  */
 import React, { useMemo, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { usePermission } from '../../lib/teamPermissions';
+import { assertPaidExportAllowed } from '../../lib/subscription';
 import {
   ShoppingCart,
   Landmark,
@@ -349,7 +351,11 @@ export default function AccountingFirmPurchases() {
     }
   };
 
+  const canDeleteAdvance = usePermission('delete_transactions');
+  const canExportAdvances = usePermission('export_data');
+
   const handleDeleteAdvance = async (id: number | string) => {
+    if (!canDeleteAdvance) { toast.error('You do not have permission to delete client advances.'); return; }
     if (!window.confirm('Delete this unbilled client advance disbursement?')) return;
     try {
       await deletePurchase(String(id));
@@ -360,6 +366,8 @@ export default function AccountingFirmPurchases() {
   };
 
   const handleExportCsv = () => {
+    if (!canExportAdvances) { toast.error('You do not have permission to export data.'); return; }
+    if (!assertPaidExportAllowed('Client Advances CSV exports')) return;
     const headers = ['Date', 'Client', 'Agency', 'Ref / OR #', 'Purpose', 'Advances Account', 'Payment Method', 'Status', 'Amount'];
     const rows = filteredAdvances.map((p) => [
       p.date || '',
@@ -372,7 +380,7 @@ export default function AccountingFirmPurchases() {
       p.isBilled ? 'Billed' : 'Unbilled',
       Number(p.amount || 0).toFixed(2),
     ]);
-    generateCSV(`client-advances-${filterStatus.toLowerCase()}.csv`, headers, rows);
+    generateCSV(`client-advances-${filterStatus.toLowerCase()}.csv`, [headers, ...rows]);
   };
 
   const activeAgencyMeta = AGENCY_OPTIONS.find((a) => a.tag === agency) || AGENCY_OPTIONS[0];

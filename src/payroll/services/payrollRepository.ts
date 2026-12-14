@@ -145,10 +145,10 @@ function snapshotRows(clientId: string, snapshot: PayrollSnapshot) {
     data: snapshot.settings || {},
     updated_at: now,
   });
-  snapshot.auditLog.slice(0, 200).forEach((event) => rows.push({
+  snapshot.auditLog.forEach((event, idx) => rows.push({
     client_id: clientId,
     record_type: 'audit',
-    record_id: `${stringValue(event.time)}|${stringValue(event.action)}|${stringValue(event.ref)}`,
+    record_id: stringValue((event as any).id) || `${stringValue(event.time)}|${stringValue(event.action)}|${stringValue(event.ref)}|${idx}`,
     data: event,
     updated_at: now,
   }));
@@ -175,6 +175,8 @@ async function persistRecordType(
     if (error) throw new Error(error.message);
   }
 
+  // BIR Annex B immutability: audit log records are strictly append-only (never pruned/deleted)
+  if (type === 'audit') return;
   const wanted = new Set(currentRows.map((row) => row.record_id));
   const staleIds = (existing || [])
     .map((row: { record_id: string }) => row.record_id)

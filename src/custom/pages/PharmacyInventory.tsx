@@ -27,6 +27,7 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { PageHeader } from '../../components/ui/PageHeader';
 import { useAccounting } from '../../context/AccountingContext';
+import { usePermission } from '../../lib/teamPermissions';
 import {
   Pill, Plus, Search, Trash2, Edit3, CheckCircle, AlertTriangle, History,
   PackageCheck, PackageX, X, Camera, CameraOff, Truck, CalendarClock, ScanBarcode,
@@ -586,10 +587,15 @@ export default function PharmacyInventory(_props: { Universal?: React.ComponentT
     showToast?.(editingItem ? 'Medicine record updated.' : 'Medicine registered.');
   };
 
+  const canEditInventory = usePermission('edit_transactions');
+  const canDeleteInventory = usePermission('delete_transactions');
+
   const handleDeleteItem = async (item: InventoryItem) => {
+    if (!canDeleteInventory) { showToast?.('You do not have permission to remove pharmacy catalogue items.'); return; }
     if (!confirm(`Remove "${item.name}" from the pharmacy catalogue? Its stock movements and batches will also be removed.`)) return;
     if (currentClientId) {
-      await supabase.from('pharmacy_stock_batches').delete().eq('client_id', currentClientId).eq('item_id', item.id);
+      const { error: batchDelErr } = await supabase.from('pharmacy_stock_batches').delete().eq('client_id', currentClientId).eq('item_id', item.id);
+      if (batchDelErr) { showToast?.(`Failed to clear batches: ${batchDelErr.message}`); return; }
     }
     await deleteInventoryItem(item.id);
     void refreshBatches();
@@ -740,9 +746,17 @@ export default function PharmacyInventory(_props: { Universal?: React.ComponentT
 
   const handleVoidBatch = async (batch: PharmacyStockBatch) => {
     if (!currentClientId) return;
+    if (!canEditInventory && !canDeleteInventory) { showToast?.('You do not have permission to void stock batches.'); return; }
     if (!confirm(`Void batch ${batch.batchLotNo || batch.id} for ${batch.itemName}? ${batch.qtyOnHandBase || 0} base units will be subtracted from stock.`)) return;
     const item = inventoryItems.find((i) => i.id === batch.itemId);
-    await supabase.from('pharmacy_stock_batches').delete().eq('client_id', currentClientId).eq('id', batch.id);
+    // Preserve FDA/BIR lot audit trail via in-place soft-void instead of hard DELETE
+    const voidNote = `[VOIDED ${todayStr()}] ${batch.notes || ''}`.trim();
+    const { error: voidErr } = await supabase
+      .from('pharmacy_stock_batches')
+      .update({ qty_on_hand_base: 0, notes: voidNote })
+      .eq('client_id', currentClientId)
+      .eq('id', batch.id);
+    if (voidErr) { showToast?.(`Could not void batch: ${voidErr.message}`); return; }
     if (item && (batch.qtyOnHandBase || 0) > 0) {
       await saveInventoryItem({ ...item, stockLevel: Math.max(0, (item.stockLevel || 0) - (batch.qtyOnHandBase || 0)) });
       await saveInventoryMovement({

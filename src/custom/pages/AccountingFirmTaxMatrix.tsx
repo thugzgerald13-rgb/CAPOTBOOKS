@@ -4,6 +4,8 @@
  * (slot: `page.compliance-tracker`).
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { usePermission } from '../../lib/teamPermissions';
+import { assertPaidExportAllowed } from '../../lib/subscription';
 import {
   ShieldCheck,
   CalendarClock,
@@ -209,6 +211,7 @@ interface WorkflowDraftState {
 }
 
 export default function AccountingFirmTaxMatrix({ Universal }: AccountingFirmTaxMatrixProps) {
+  const canExportMatrix = usePermission('export_data');
   const {
     clients,
     currentClient,
@@ -557,6 +560,8 @@ export default function AccountingFirmTaxMatrix({ Universal }: AccountingFirmTax
       ];
     });
 
+    if (!canExportMatrix) { toast.error('You do not have permission to export tax filing matrices.'); return; }
+    if (!assertPaidExportAllowed('Tax Filing Matrix CSV exports')) return;
     generateCSV(`firm_tax_filing_matrix_${periodYm}.csv`, [headers, ...rows]);
     toast.success(`Exported ${rows.length} client filing rows for ${periodYm}`);
   };
