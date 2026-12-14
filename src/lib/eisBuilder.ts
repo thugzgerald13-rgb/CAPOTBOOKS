@@ -36,7 +36,7 @@ export type {
 /** Strip dashes/spaces; keep 9 digits. Returns '' if invalid. */
 export function normalizeTin(tin: string | undefined): string {
   const digits = String(tin || '').replace(/\D/g, '');
-  return digits.length === 9 ? digits : '';
+  return digits.length >= 9 ? digits.slice(0, 9) : '';
 }
 
 /** 5-digit branch code, zero-padded. '00000' = head office. */
@@ -118,13 +118,19 @@ export function splitVat(
 export function buildSeller(profile: BusinessProfileLike): EisSeller {
   const addressLines = [profile.substreet, profile.street, profile.barangay, profile.district]
     .filter(Boolean) as string[];
-  const vatRegistered = String((profile as any).taxpayerClassification || '').toLowerCase().includes('vat');
+  const tinDigits = String(profile.tin || '').replace(/\D/g, '');
+  const extractedBranch = tinDigits.length > 9 ? tinDigits.slice(9, 14) : '';
+  const vatType = String((profile as any).vatRegistrationType || '').toLowerCase().trim();
+  const rawVatFlag = (profile as any).vatRegistered;
+  const vatRegistered = vatType
+    ? (vatType === 'vat' || vatType === 'zero-rated')
+    : rawVatFlag === true;
   return {
     TIN: normalizeTin(profile.tin) || '000000000',
-    BranchCode: normalizeBranchCode((profile as any).branchCode),
+    BranchCode: normalizeBranchCode((profile as any).branchCode || extractedBranch),
     RegisteredName: profile.registeredName || profile.tradeName || profile.name || '',
     TradeName: profile.tradeName,
-    VatRegistered: vatRegistered || (profile as any).vatRegistered !== false,
+    VatRegistered: vatRegistered,
     Email: profile.email,
     Phone: profile.phone,
     PermitNumber: (profile as any).atpPermitNumber,

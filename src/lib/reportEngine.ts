@@ -533,7 +533,7 @@ export function extractSourceRows(
   dateRange?: { start: string | null; end: string | null },
   dimensions?: ClientDimensionsState
 ): ReportResultRow[] {
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const todayIso = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Manila' }).format(new Date());
 
   switch (sourceId) {
     case 'gl_entries': {
@@ -574,18 +574,24 @@ export function extractSourceRows(
       return (client.glAccounts || []).map((acct: GeneralLedgerAccount) => {
         const accountId = String(acct.accountId || acct.id || '');
         const accountTitle = acct.accountTitle || accountId;
+        let priorDebit = 0;
+        let priorCredit = 0;
         const entries = (acct.entries || []).filter((e: GeneralLedgerEntry) => {
           if (!dateRange?.start && !dateRange?.end) return true;
           const d = entryDateKey(e);
           if (!d) return true;
-          if (dateRange.start && d < dateRange.start) return false;
+          if (dateRange.start && d < dateRange.start) {
+            priorDebit += toNum(e.debit);
+            priorCredit += toNum(e.credit);
+            return false;
+          }
           if (dateRange.end && d > dateRange.end) return false;
           return true;
         });
         const totalDebit = entries.reduce((s, e) => s + toNum(e.debit), 0);
         const totalCredit = entries.reduce((s, e) => s + toNum(e.credit), 0);
         const opening = toNum(acct.openingBalance);
-        const signedOpening = acct.normalSide === 'credit' ? -opening : opening;
+        const signedOpening = (acct.normalSide === 'credit' ? -opening : opening) + priorDebit - priorCredit;
         const endingBalance = signedOpening + totalDebit - totalCredit;
         return {
           _rowKey: accountId,
@@ -605,7 +611,7 @@ export function extractSourceRows(
     }
 
     case 'sales': {
-      return (client.sales || []).map((s, idx) => {
+      return (client.sales || []).filter((s: any) => !s?.isVoided && !s?.is_voided && !s?.voidedAt).map((s, idx) => {
         const date = normalizeIsoDate(s.date);
         const dim = dimensions?.assignments?.[txDimensionKey('sales', s.id)];
         return {
@@ -631,7 +637,7 @@ export function extractSourceRows(
     }
 
     case 'purchases': {
-      return (client.purchases || []).map((p, idx) => {
+      return (client.purchases || []).filter((p: any) => !p?.isVoided && !p?.is_voided && !p?.voidedAt).map((p, idx) => {
         const date = normalizeIsoDate(p.date);
         const dim = dimensions?.assignments?.[txDimensionKey('purchases', p.id)];
         const amount = toNum(p.amount);
@@ -649,7 +655,7 @@ export function extractSourceRows(
           bankName: p.bankName || '',
           entrySource: p.entrySource || 'invoiced',
           vatType: p.vatType || 'non-vat',
-          netOfVat: amount - inputTax,
+          netOfVat: amount,
           inputTax,
           exemptAmount: toNum(p.exemptAmount),
           zeroRatedAmount: toNum(p.zeroRatedAmount),
@@ -671,7 +677,7 @@ export function extractSourceRows(
         return p.length === 3 && p[0] > 1900 ? Date.UTC(p[0], p[1] - 1, p[2]) : Number.NaN;
       };
       const todayMs = parseUtcMs(todayIso);
-      return (client.billingInvoices || []).map((inv, idx) => {
+      return (client.billingInvoices || []).filter((inv: any) => !inv?.isVoided && !inv?.is_voided && !inv?.voidedAt).map((inv, idx) => {
         const date = normalizeIsoDate(inv.date);
         const dueDate = normalizeIsoDate(inv.dueDate);
         let daysOverdue = 0;

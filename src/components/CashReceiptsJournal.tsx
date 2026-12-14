@@ -86,13 +86,15 @@ export function CashReceiptsJournal() {
     const vatType = String(sale.vat_type ?? sale.vatType ?? '');
     const isExempt = vatType === 'VAT Exempt' || vatType === 'Non-VAT';
     const isZeroRated = vatType === 'Zero-Rated';
-    const isVatable = !isExempt && !isZeroRated;
+    const isAdvances = vatType === 'Advances';
+    const isVatable = !isExempt && !isZeroRated && !isAdvances;
     const net = Number(sale.net_of_vat ?? sale.netOfVat ?? gross) || 0;
     const vat = Number(sale.output_tax ?? sale.outputTax ?? 0) || 0;
     const wht = (sale.withholding_option === 'with' || sale.withholdingOption === 'with')
       ? (Number(sale.wht_amount ?? sale.whtAmount ?? 0) || 0)
       : 0;
-    const netCash = Math.max(0, gross - wht);
+    const netCash = gross - wht;
+    const nz = (v: number) => Math.abs(v) >= 0.005;
 
     const values: Record<string, string> = {
       date: sale.date || '',
@@ -100,15 +102,15 @@ export function CashReceiptsJournal() {
       payor: sale.buyer_name ?? sale.buyerName ?? '',
       post_ref: sale.buyer_tin ?? sale.buyerTin ?? '',
       description: sale.income_type ?? sale.incomeType ?? sale.description ?? sale.desc ?? 'Sales',
-      cash: netCash ? fmtAmt(netCash) : '',
-      cwt: wht > 0 ? fmtAmt(wht) : '',
+      cash: nz(netCash) ? fmtAmt(netCash) : '',
+      cwt: nz(wht) ? fmtAmt(wht) : '',
       sales_disc: '',
       ar: '',
-      sales: isVatable && net > 0 ? fmtAmt(net) : '',
-      vat_exempt_sales: isExempt && gross > 0 ? fmtAmt(gross) : '',
-      zero_rated_sales: isZeroRated && gross > 0 ? fmtAmt(gross) : '',
-      output_vat: isVatable && vat > 0 ? fmtAmt(vat) : '',
-      sundry: '',
+      sales: isVatable && nz(net) ? fmtAmt(net) : '',
+      vat_exempt_sales: isExempt && nz(gross) ? fmtAmt(gross) : '',
+      zero_rated_sales: isZeroRated && nz(gross) ? fmtAmt(gross) : '',
+      output_vat: isVatable && nz(vat) ? fmtAmt(vat) : '',
+      sundry: isAdvances && nz(gross) ? fmtAmt(gross) : '',
     };
     return { id: `income_${sale.id}`, values, auto: true } as CashReceipt;
   });

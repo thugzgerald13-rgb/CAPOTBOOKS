@@ -101,11 +101,11 @@ export function aggregateReliefQuarter(
     const isPureExempt = !isMixedVat && (vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat'));
     const isPureZero = !isMixedVat && vt.includes('zero');
     // Purchases.tsx stores `p.amount` as VATable net-of-VAT only (exemptAmount / zeroRatedAmount live in separate fields).
-    const taxableAmt = (isPureExempt || isPureZero) ? 0 : Math.max(0, amt);
+    const taxableAmt = (isPureExempt || isPureZero) ? 0 : amt;
     const inputTax = p.inputTax != null
       ? Number(p.inputTax)
       : ((vt === 'vat' || isMixedVat) ? round2(taxableAmt * 0.12) : 0);
-    if (taxableAmt > 0 || inputTax > 0) {
+    if (Math.abs(taxableAmt) > 0 || Math.abs(inputTax) > 0) {
       if (et.includes('service')) { purchasesServices += taxableAmt; inputTaxServices += inputTax; }
       else if (et.includes('capital') || et.includes('asset')) { purchasesCapital += taxableAmt; inputTaxCapital += inputTax; }
       else { purchasesGoods += taxableAmt; inputTaxGoods += inputTax; }

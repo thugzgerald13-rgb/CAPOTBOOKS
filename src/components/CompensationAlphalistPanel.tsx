@@ -5,6 +5,8 @@ import {
 } from 'lucide-react';
 import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
+import { usePermission } from '../lib/teamPermissions';
+import { useEntitlements, hasPaidOnlyFeature, assertPaidExportAllowed } from '../lib/subscription';
 import { MONTHS } from '../lib/utils';
 import { printHtml } from '../lib/reliefInquiry';
 import {
@@ -89,7 +91,27 @@ const emptyEmployeeForm = (year: number): Omit<CompensationEmployee, 'id'> => ({
 
 export function CompensationAlphalistPanel({ year, onYearChange }: Props) {
   const { currentClient, currentClientId, showToast } = useAccounting();
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
+  const canExport = usePermission('export_data');
+  const canPrint = usePermission('print_reports');
+  const entitlements = useEntitlements();
+  const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
+  const requirePaidExport = (label: string) => {
+    if (!canExport) {
+      showToast('You do not have permission to export data.');
+      return false;
+    }
+    if (canPaidExport) return true;
+    return assertPaidExportAllowed(label);
+  };
+  const requirePaidPrint = (label: string) => {
+    if (!canPrint) {
+      showToast('You do not have permission to print reports.');
+      return false;
+    }
+    if (canPaidExport) return true;
+    return assertPaidExportAllowed(label);
+  };
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [subTab, setSubTab] = useState<SubTab>('monthly');
@@ -330,6 +352,7 @@ export function CompensationAlphalistPanel({ year, onYearChange }: Props) {
 
   // --- Exports ---
   const handleExportDat = () => {
+    if (!requirePaidExport('BIR 1604-C .DAT exports')) return;
     const errs = validate1604CWorkbook(workbook, currentClient);
     setValidationErrors(errs);
     if (errs.length > 0) {
@@ -348,6 +371,7 @@ export function CompensationAlphalistPanel({ year, onYearChange }: Props) {
   };
 
   const handleExportExcel = () => {
+    if (!requirePaidExport('BIR 1604-C Excel exports')) return;
     if (workbook.employees.length === 0) {
       showToast('Add at least one employee before exporting Excel.');
       return;
@@ -900,7 +924,7 @@ export function CompensationAlphalistPanel({ year, onYearChange }: Props) {
             <button
               type="button"
               disabled={summaries.length === 0}
-              onClick={() => printHtml(buildBulkBir2316Html(workbook, currentClient))}
+              onClick={() => { if (!requirePaidPrint('Bulk BIR Form 2316 printouts')) return; printHtml(buildBulkBir2316Html(workbook, currentClient)); }}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-40 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" /> Print All BIR Form 2316s ({summaries.length})
@@ -974,14 +998,14 @@ export function CompensationAlphalistPanel({ year, onYearChange }: Props) {
                     <td className="px-3 py-2.5 text-right whitespace-nowrap space-x-1.5">
                       <button
                         type="button"
-                        onClick={() => downloadBir2316Pdf(s, year, currentClient, workbook.signatory)}
+                        onClick={() => { if (!requirePaidExport('BIR Form 2316 PDF exports')) return; downloadBir2316Pdf(s, year, currentClient, workbook.signatory); }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-50 dark:bg-indigo-900/30 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
                       >
                         <FileDown className="w-3 h-3" /> PDF
                       </button>
                       <button
                         type="button"
-                        onClick={() => printHtml(buildBir2316Html(s, year, currentClient, workbook.signatory))}
+                        onClick={() => { if (!requirePaidPrint('BIR Form 2316 printouts')) return; printHtml(buildBir2316Html(s, year, currentClient, workbook.signatory)); }}
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 cursor-pointer"
                       >
                         <Printer className="w-3 h-3" /> Print
@@ -1081,7 +1105,7 @@ export function CompensationAlphalistPanel({ year, onYearChange }: Props) {
               </div>
               <button
                 type="button"
-                onClick={() => printHtml(buildCompleteBirSubmissionPacketHtml(workbook, currentClient))}
+                onClick={() => { if (!requirePaidPrint('BIR 1604-C submission packet printouts')) return; printHtml(buildCompleteBirSubmissionPacketHtml(workbook, currentClient)); }}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm cursor-pointer"
               >
                 <Printer className="w-4 h-4" /> Print Complete BIR Packet (All 4 Docs)
@@ -1092,22 +1116,22 @@ export function CompensationAlphalistPanel({ year, onYearChange }: Props) {
                 {
                   title: 'BIR Form 1604-C Summary',
                   desc: 'Annual return totals + Part II Jan–Dec 1601-C remittance reconciliation.',
-                  onClick: () => printHtml(build1604CSummaryHtml(workbook, currentClient)),
+                  onClick: () => { if (!requirePaidPrint('BIR Form 1604-C Summary printouts')) return; printHtml(build1604CSummaryHtml(workbook, currentClient)); },
                 },
                 {
                   title: 'Sworn Declaration (Annex "F")',
                   desc: 'Certified List of Employees Qualified for Substituted Filing + Notarial Jurat.',
-                  onClick: () => printHtml(buildSwornDeclarationAnnexFHtml(workbook, currentClient)),
+                  onClick: () => { if (!requirePaidPrint('BIR Annex F Sworn Declaration printouts')) return; printHtml(buildSwornDeclarationAnnexFHtml(workbook, currentClient)); },
                 },
                 {
                   title: 'BIR RDO Transmittal Letter',
                   desc: 'Formal cover letter to RDO with official submission enclosures checklist.',
-                  onClick: () => printHtml(buildBirTransmittalLetterHtml(workbook, currentClient)),
+                  onClick: () => { if (!requirePaidPrint('BIR Transmittal Letter printouts')) return; printHtml(buildBirTransmittalLetterHtml(workbook, currentClient)); },
                 },
                 {
                   title: '2316 Employee Receiving Log',
                   desc: 'Printable distribution sign-off sheet for Jan 31 statutory release proof.',
-                  onClick: () => printHtml(build2316ReceivingLogHtml(workbook, currentClient)),
+                  onClick: () => { if (!requirePaidPrint('BIR 2316 Receiving Log printouts')) return; printHtml(build2316ReceivingLogHtml(workbook, currentClient)); },
                 },
               ].map((doc) => (
                 <button

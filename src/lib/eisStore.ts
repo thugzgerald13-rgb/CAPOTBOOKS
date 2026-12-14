@@ -17,6 +17,7 @@ import {
   type EisTransmission,
   type EisTransmissionStatus,
 } from './eisTypes';
+import { MAX_DAILY_EIS_SEQUENCE } from './eisBuilder';
 import { supabase } from './supabase';
 
 const LS_SETTINGS_KEY = (clientId: string) => `capot:eis:settings:${clientId}`;
@@ -30,7 +31,10 @@ const LS_SEQ_KEY = (clientId: string, date: string) => `capot:eis:seq:${clientId
 export function nextEisSequence(clientId: string, issueDate: string): number {
   const key = LS_SEQ_KEY(clientId, issueDate.slice(0, 10));
   const current = Number(localStorage.getItem(key) || '0');
-  const next = Math.min(99, current + 1);
+  const next = current + 1;
+  if (next > MAX_DAILY_EIS_SEQUENCE) {
+    throw new RangeError(`Daily EIS sequence limit (${MAX_DAILY_EIS_SEQUENCE}) reached for ${issueDate.slice(0, 10)}.`);
+  }
   localStorage.setItem(key, String(next));
   return next;
 }
@@ -40,8 +44,13 @@ export function nextEisSequence(clientId: string, issueDate: string): number {
 // ---------------------------------------------------------------------------
 
 export function transmissionDeadline(issueDate: string): Date {
-  const d = new Date(String(issueDate).slice(0, 10) + 'T00:00:00');
-  d.setDate(d.getDate() + EIS_TRANSMIT_WINDOW_DAYS);
+  const iso = String(issueDate || '').slice(0, 10);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (m) {
+    return new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + EIS_TRANSMIT_WINDOW_DAYS));
+  }
+  const d = new Date(iso + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + EIS_TRANSMIT_WINDOW_DAYS);
   return d;
 }
 

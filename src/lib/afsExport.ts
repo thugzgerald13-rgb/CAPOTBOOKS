@@ -39,7 +39,7 @@ export function exportAfBundle(opts: {
   notes: string;
   filename?: string;
 }) {
-  if (!assertPaidExportAllowed('Annual Financial Statement (AFS) Excel bundles', { annualModule: 'reports' })) return;
+  if (!assertPaidExportAllowed('Annual Financial Statement (AFS) Excel bundles', { annualModule: 'compliance' })) return;
   const wb = XLSX.utils.book_new();
   const meta = { company: opts.company, period: opts.period, currentLabel: 'Current', priorLabel: 'Prior' };
   XLSX.utils.book_append_sheet(wb, sheetFromRows('Balance Sheet', opts.balanceSheet, { ...meta, title: 'BALANCE SHEET' }), 'Balance Sheet');

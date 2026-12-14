@@ -196,25 +196,25 @@ export function render1702QPages(ctx: FormRendererContext): React.ReactNode[] {
   // Schedule 1 Special/Exempt
   const spSales = getExtraNum('1702q_s1_1');
   const spCos = getExtraNum('1702q_s1_2');
-  const spGross = Math.max(0, round2(spSales - spCos));
+  const spGross = round2(spSales - spCos);
   const spDed = getExtraNum('1702q_s1_4');
-  const spTaxable = Math.max(0, round2(spGross - spDed + getExtraNum('1702q_s1_6') + getExtraNum('1702q_s1_8')));
+  const spTaxable = round2(spGross - spDed + getExtraNum('1702q_s1_6') + getExtraNum('1702q_s1_8'));
   const spRate = getExtraNum('1702q_s1_rate', 5) / 100;
-  const spTaxDue = round2(spTaxable * spRate);
+  const spTaxDue = round2(Math.max(0, spTaxable) * spRate);
 
   // Schedule 2 Regular/Normal
   const regSales = draft.itrSalesReceipts;
   const regCos = draft.itrDeductionMode === 'osd' ? 0 : draft.itrCostOfSalesServices;
-  const regGross = Math.max(0, round2(regSales - regCos));
-  const regDed = draft.itrDeductionMode === 'osd' ? round2(regGross * 0.4) : draft.itrOrdinaryItemizedDeductions;
+  const regGross = round2(regSales - regCos);
+  const regDed = draft.itrDeductionMode === 'osd' ? round2(Math.max(0, regGross) * 0.4) : draft.itrOrdinaryItemizedDeductions;
   const regOther = draft.itrOtherTaxableIncome;
   const regPrevQ = getExtraNum('1702q_s2_8');
-  const regTaxable = Math.max(0, round2(regGross - regDed + regOther + regPrevQ));
-  const regRcit = round2(regTaxable * rcitRate);
+  const regTaxable = round2(regGross - regDed + regOther + regPrevQ);
+  const regRcit = round2(Math.max(0, regTaxable) * rcitRate);
 
   // Schedule 3 MCIT (2% under CREATE)
   const mcitGrossCum = round2(regGross + regOther + getExtraNum('1702q_s3_2'));
-  const mcitDue = getExtraStr('1702q_mcit_on') === 'yes' ? round2(mcitGrossCum * 0.02) : 0;
+  const mcitDue = getExtraStr('1702q_mcit_on') === 'yes' ? round2(Math.max(0, mcitGrossCum) * 0.02) : 0;
   const normalTaxDue = Math.max(regRcit, mcitDue);
 
   // Schedule 4 Tax Credits
@@ -354,15 +354,15 @@ export function render1702RTPages(ctx: FormRendererContext): React.ReactNode[] {
   const nolco = getExtraNum('1702rt_nolco', draft.itrNolco);
 
   // Part IV Computation of Tax (Items 27-56)
-  const netSales = Math.max(0, round2(draft.itrSalesReceipts - draft.itrSalesReturnsDiscounts));
+  const netSales = round2(draft.itrSalesReceipts - draft.itrSalesReturnsDiscounts);
   const cos = draft.itrDeductionMode === 'osd' ? 0 : draft.itrCostOfSalesServices;
-  const grossIncOp = Math.max(0, round2(netSales - cos));
+  const grossIncOp = round2(netSales - cos);
   const totGrossInc = round2(grossIncOp + draft.itrOtherTaxableIncome);
-  const osdDed = draft.itrDeductionMode === 'osd' ? round2(totGrossInc * 0.4) : 0;
+  const osdDed = draft.itrDeductionMode === 'osd' ? round2(Math.max(0, totGrossInc) * 0.4) : 0;
   const totDed = draft.itrDeductionMode === 'osd' ? osdDed : round2(sched1Tot + sched2Tot + nolco);
-  const netTaxable = Math.max(0, round2(totGrossInc - totDed));
-  const rcitDue = round2(netTaxable * rcitRate);
-  const mcitDue = getExtraStr('1702rt_mcit_on') === 'yes' ? round2(totGrossInc * 0.02) : 0;
+  const netTaxable = round2(totGrossInc - totDed);
+  const rcitDue = round2(Math.max(0, netTaxable) * rcitRate);
+  const mcitDue = getExtraStr('1702rt_mcit_on') === 'yes' ? round2(Math.max(0, totGrossInc) * 0.02) : 0;
   const taxDue = Math.max(rcitDue, mcitDue);
 
   // Tax Credits (Items 44-55)
@@ -494,10 +494,10 @@ export function render1702EXPages(ctx: FormRendererContext): React.ReactNode[] {
   const sched1Tot = sched1Sum > 0 ? round2(sched1Sum) : draft.itrOrdinaryItemizedDeductions;
   const sched2Tot = round2([1, 2, 3, 4].reduce((s, i) => s + getExtraNum(`1702ex_s2_${i}`), 0)) || draft.itrSpecialDeductions;
 
-  const netSales = Math.max(0, round2(draft.itrSalesReceipts - draft.itrSalesReturnsDiscounts));
-  const grossInc = Math.max(0, round2(netSales - draft.itrCostOfSalesServices));
+  const netSales = round2(draft.itrSalesReceipts - draft.itrSalesReturnsDiscounts);
+  const grossInc = round2(netSales - draft.itrCostOfSalesServices);
   const totGross = round2(grossInc + draft.itrOtherTaxableIncome);
-  const netExemptInc = Math.max(0, round2(totGross - sched1Tot - sched2Tot));
+  const netExemptInc = round2(totGross - sched1Tot - sched2Tot);
   const totPen = round2(draft.surcharge + draft.interest + draft.compromise);
 
   return [
@@ -578,23 +578,23 @@ export function render1702MXPages(ctx: FormRendererContext): React.ReactNode[] {
 
   const r1: [number, number, number] = [getCol('r1', 0), getCol('r1', 1, draft.itrSalesReceipts), getCol('r1', 2)];
   const r2: [number, number, number] = [getCol('r2', 0), getCol('r2', 1, draft.itrSalesReturnsDiscounts), getCol('r2', 2)];
-  const r3: [number, number, number] = [Math.max(0, r1[0] - r2[0]), Math.max(0, r1[1] - r2[1]), Math.max(0, r1[2] - r2[2])];
+  const r3: [number, number, number] = [round2(r1[0] - r2[0]), round2(r1[1] - r2[1]), round2(r1[2] - r2[2])];
   const r4: [number, number, number] = [getCol('r4', 0), getCol('r4', 1, draft.itrCostOfSalesServices), getCol('r4', 2)];
-  const r5: [number, number, number] = [Math.max(0, r3[0] - r4[0]), Math.max(0, r3[1] - r4[1]), Math.max(0, r3[2] - r4[2])];
+  const r5: [number, number, number] = [round2(r3[0] - r4[0]), round2(r3[1] - r4[1]), round2(r3[2] - r4[2])];
   const r6: [number, number, number] = [getCol('r6', 0), getCol('r6', 1, draft.itrOtherTaxableIncome), getCol('r6', 2)];
-  const r7: [number, number, number] = [r5[0] + r6[0], r5[1] + r6[1], r5[2] + r6[2]];
+  const r7: [number, number, number] = [round2(r5[0] + r6[0]), round2(r5[1] + r6[1]), round2(r5[2] + r6[2])];
   const r8: [number, number, number] = [getCol('r8', 0), getCol('r8', 1), getCol('r8', 2, draft.itrOrdinaryItemizedDeductions)];
   const r9: [number, number, number] = [getCol('r9', 0), getCol('r9', 1), getCol('r9', 2, draft.itrSpecialDeductions)];
   const r10: [number, number, number] = [0, getCol('r10', 1), getCol('r10', 2, draft.itrNolco)];
   const r12: [number, number, number] = [
-    Math.max(0, r7[0] - r8[0] - r9[0]),
-    Math.max(0, r7[1] - r8[1] - r9[1] - r10[1]),
-    Math.max(0, r7[2] - r8[2] - r9[2] - r10[2]),
+    round2(r7[0] - r8[0] - r9[0]),
+    round2(r7[1] - r8[1] - r9[1] - r10[1]),
+    round2(r7[2] - r8[2] - r9[2] - r10[2]),
   ];
 
   const spRate = getExtraNum('1702mx_sp_rate', 5) / 100;
   const regRate = getExtraStr('1702mx_rate', '25') === '20' ? 0.20 : 0.25;
-  const taxDueCols: [number, number, number] = [0, round2(r12[1] * spRate), round2(r12[2] * regRate)];
+  const taxDueCols: [number, number, number] = [0, round2(Math.max(0, r12[1]) * spRate), round2(Math.max(0, r12[2]) * regRate)];
   const totalTaxDue = round2(taxDueCols[0] + taxDueCols[1] + taxDueCols[2]);
 
   const totCred = round2(

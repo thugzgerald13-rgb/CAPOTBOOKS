@@ -381,16 +381,16 @@ export function render1701QPages(ctx: FormRendererContext): React.ReactNode[] {
   const s36b = getExtraNum('1701q_36b');
   const s37a = draft.itrCostOfSalesServices;
   const s37b = getExtraNum('1701q_37b');
-  const s38a = Math.max(0, round2(s36a - s37a));
-  const s38b = Math.max(0, round2(s36b - s37b));
-  const s39a = draft.itrDeductionMode === 'osd' ? round2(s36a * 0.4) : draft.itrOrdinaryItemizedDeductions;
+  const s38a = round2(s36a - s37a);
+  const s38b = round2(s36b - s37b);
+  const s39a = draft.itrDeductionMode === 'osd' ? round2(Math.max(0, s36a) * 0.4) : draft.itrOrdinaryItemizedDeductions;
   const s39b = getExtraNum('1701q_39b');
   const s40a = round2(s38a - s39a);
   const s40b = round2(s38b - s39b);
   const s41a = draft.itrOtherTaxableIncome;
   const s41b = getExtraNum('1701q_41b');
-  const s42a = Math.max(0, round2(s40a + s41a));
-  const s42b = Math.max(0, round2(s40b + s41b));
+  const s42a = round2(s40a + s41a);
+  const s42b = round2(s40b + s41b);
   const s43a = getExtraNum('1701q_43a'); // Taxable income previous quarter(s)
   const s43b = getExtraNum('1701q_43b');
   const s44a = round2(s42a + s43a);
@@ -524,16 +524,16 @@ export function render1701APages(ctx: FormRendererContext): React.ReactNode[] {
   const s36b = getExtraNum('1701a_36b');
   const s37a = is8Pct ? 0 : draft.itrSalesReturnsDiscounts;
   const s37b = getExtraNum('1701a_37b');
-  const s38a = Math.max(0, round2(s36a - s37a));
-  const s38b = Math.max(0, round2(s36b - s37b));
+  const s38a = round2(s36a - s37a);
+  const s38b = round2(s36b - s37b);
   const s39a = is8Pct ? 0 : draft.itrOtherTaxableIncome;
   const s39b = getExtraNum('1701a_39b');
   const s40a = round2(s38a + s39a);
   const s40b = round2(s38b + s39b);
-  const s41a = round2(s40a * 0.4); // 40% OSD
-  const s41b = round2(s40b * 0.4);
-  const s42a = Math.max(0, round2(s40a - s41a));
-  const s42b = Math.max(0, round2(s40b - s41b));
+  const s41a = round2(Math.max(0, s40a) * 0.4); // 40% OSD
+  const s41b = round2(Math.max(0, s40b) * 0.4);
+  const s42a = round2(s40a - s41a);
+  const s42b = round2(s40b - s41b);
   const s46a = is8Pct ? 0 : computeGraduatedTax2023(s42a);
   const s46b = is8Pct ? 0 : computeGraduatedTax2023(s42b);
 
@@ -542,8 +542,8 @@ export function render1701APages(ctx: FormRendererContext): React.ReactNode[] {
   const s47b = getExtraNum('1701a_47b');
   const s48a = is8Pct ? draft.itrSalesReturnsDiscounts : 0;
   const s48b = getExtraNum('1701a_48b');
-  const s49a = Math.max(0, round2(s47a - s48a));
-  const s49b = Math.max(0, round2(s47b - s48b));
+  const s49a = round2(s47a - s48a);
+  const s49b = round2(s47b - s48b);
   const s50a = is8Pct ? draft.itrOtherTaxableIncome : 0;
   const s50b = getExtraNum('1701a_50b');
   const s51a = round2(s49a + s50a);
@@ -663,19 +663,19 @@ export function render1701MSPages(ctx: FormRendererContext): React.ReactNode[] {
   // Part IV.B1 Graduated / Special / Exempt
   const salesB1 = regime === '8pct' ? 0 : draft.itrSalesReceipts;
   const retB1 = regime === '8pct' ? 0 : draft.itrSalesReturnsDiscounts;
-  const netSalesB1 = Math.max(0, round2(salesB1 - retB1));
+  const netSalesB1 = round2(salesB1 - retB1);
   const cosB1 = regime === '8pct' || draft.itrDeductionMode === 'osd' ? 0 : draft.itrCostOfSalesServices;
-  const grossIncB1 = Math.max(0, round2(netSalesB1 - cosB1));
+  const grossIncB1 = round2(netSalesB1 - cosB1);
   const otherIncB1 = regime === '8pct' ? 0 : draft.itrOtherTaxableIncome;
   const totGrossB1 = round2(grossIncB1 + otherIncB1);
   const dedB1 = regime === '8pct'
     ? 0
     : draft.itrDeductionMode === 'osd'
-      ? round2(netSalesB1 * 0.4)
+      ? round2(Math.max(0, netSalesB1) * 0.4)
       : round2(draft.itrOrdinaryItemizedDeductions + draft.itrSpecialDeductions + draft.itrNolco);
-  const netBusB1 = Math.max(0, round2(totGrossB1 - dedB1));
+  const netBusB1 = round2(totGrossB1 - dedB1);
   const totTaxableB1 = round2(compTaxable + netBusB1);
-  const taxDueB1 = regime === 'exempt' ? 0 : regime === 'special' ? round2(netBusB1 * (getExtraNum('1701ms_sp_rate', 5) / 100)) : computeGraduatedTax2023(totTaxableB1);
+  const taxDueB1 = regime === 'exempt' ? 0 : regime === 'special' ? round2(Math.max(0, netBusB1) * (getExtraNum('1701ms_sp_rate', 5) / 100)) : computeGraduatedTax2023(totTaxableB1);
 
   // Part IV.B2 8%
   const salesB2 = regime === '8pct' ? draft.itrSalesReceipts : 0;
@@ -838,16 +838,16 @@ export function render1701Pages(ctx: FormRendererContext): React.ReactNode[] {
   const compTaxableB = Math.max(0, round2(compGrossB - compNonTaxB));
 
   // Schedule 3.A Graduated Business
-  const netSalesA = Math.max(0, round2(draft.itrSalesReceipts - draft.itrSalesReturnsDiscounts));
-  const netSalesB = Math.max(0, round2(getExtraNum('1701_s3_8b') - getExtraNum('1701_s3_9b')));
-  const grossIncA = Math.max(0, round2(netSalesA - (draft.itrDeductionMode === 'osd' ? 0 : draft.itrCostOfSalesServices)));
-  const grossIncB = Math.max(0, round2(netSalesB - getExtraNum('1701_s3_11b')));
+  const netSalesA = round2(draft.itrSalesReceipts - draft.itrSalesReturnsDiscounts);
+  const netSalesB = round2(getExtraNum('1701_s3_8b') - getExtraNum('1701_s3_9b'));
+  const grossIncA = round2(netSalesA - (draft.itrDeductionMode === 'osd' ? 0 : draft.itrCostOfSalesServices));
+  const grossIncB = round2(netSalesB - getExtraNum('1701_s3_11b'));
   const totIncA = round2(grossIncA + draft.itrOtherTaxableIncome);
   const totIncB = round2(grossIncB + getExtraNum('1701_s3_13b'));
-  const totDedA = draft.itrDeductionMode === 'osd' ? round2(netSalesA * 0.4) : round2(sched4TotalA + sched5A + nolcoA);
+  const totDedA = draft.itrDeductionMode === 'osd' ? round2(Math.max(0, netSalesA) * 0.4) : round2(sched4TotalA + sched5A + nolcoA);
   const totDedB = round2(sched4TotalB + sched5B + nolcoB);
-  const netBusA = Math.max(0, round2(totIncA - totDedA));
-  const netBusB = Math.max(0, round2(totIncB - totDedB));
+  const netBusA = round2(totIncA - totDedA);
+  const netBusB = round2(totIncB - totDedB);
   const totalTaxableGradA = round2(compTaxableA + netBusA);
   const totalTaxableGradB = round2(compTaxableB + netBusB);
   const taxDueGradA = is8Pct ? 0 : computeGraduatedTax2023(totalTaxableGradA);

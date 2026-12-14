@@ -226,23 +226,24 @@ export function computeDimensionProfitability(
   };
 
   (client.sales || []).forEach(s => {
+    if ((s as any)?.isVoided || (s as any)?.is_voided || (s as any)?.voidedAt) return;
     if (yrStr && !String(s.date || '').includes(yrStr)) return;
     const tag = dimensions.assignments[txDimensionKey('sales', s.id)];
     const label = mode === 'branch' ? tag?.branchTag || '' : tag?.projectTag || '';
     const row = ensure(label);
-    const rev = Number(s.netOfVat || s.amount || 0);
+    const rev = Number(s.netOfVat ?? s.amount ?? 0);
     row.salesCount += 1;
     row.revenue += Number.isFinite(rev) ? rev : 0;
   });
 
   (client.purchases || []).forEach(p => {
+    if ((p as any)?.isVoided || (p as any)?.is_voided || (p as any)?.voidedAt) return;
     if (yrStr && !String(p.date || '').includes(yrStr)) return;
     const tag = dimensions.assignments[txDimensionKey('purchases', p.id)];
     const label = mode === 'branch' ? tag?.branchTag || '' : tag?.projectTag || '';
     const row = ensure(label);
-    const gross = Number(p.amount || 0);
-    const vat = Number(p.inputTax || 0);
-    const netExp = Math.max(0, gross - vat);
+    // Purchases.tsx stores p.amount as net-of-VAT; add exempt & zero-rated components and preserve signed returns/credit memos
+    const netExp = Number(p.amount || 0) + Number((p as any).exemptAmount || 0) + Number((p as any).zeroRatedAmount || 0);
     row.purchaseCount += 1;
     row.expenses += Number.isFinite(netExp) ? netExp : 0;
   });

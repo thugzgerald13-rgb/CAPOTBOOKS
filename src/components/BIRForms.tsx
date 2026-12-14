@@ -840,6 +840,7 @@ export function BIRForms() {
 
   const handlePrint = () => {
     if (!canPrint || !canBirDropdown('bir_form', birFormPermissionId[activeFormType])) return;
+    if (!requirePaidForExport()) return;
     window.print();
   };
 

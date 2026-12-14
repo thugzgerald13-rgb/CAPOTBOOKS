@@ -88,14 +88,16 @@ export function SalesJournal() {
     const vatType = String(sale.vat_type ?? sale.vatType ?? '');
     const isExempt = vatType === 'VAT Exempt' || vatType === 'Non-VAT';
     const isZeroRated = vatType === 'Zero-Rated';
-    const isVatable = !isExempt && !isZeroRated;
+    const isAdvances = vatType === 'Advances';
+    const isVatable = !isExempt && !isZeroRated && !isAdvances;
     const net = Number(sale.net_of_vat ?? sale.netOfVat ?? gross) || 0;
     const vat = Number(sale.output_tax ?? sale.outputTax ?? 0) || 0;
     const wht = (sale.withholding_option === 'with' || sale.withholdingOption === 'with')
       ? (Number(sale.wht_amount ?? sale.whtAmount ?? 0) || 0)
       : 0;
-    const netReceivable = Math.max(0, gross - wht);
+    const netReceivable = gross - wht;
     const paymentType = String(sale.payment_type ?? sale.paymentType ?? '');
+    const nz = (v: number) => Math.abs(v) >= 0.005;
 
     const values: Record<string, any> = {
       date: sale.date || '',
@@ -104,13 +106,13 @@ export function SalesJournal() {
       customer_name: sale.buyer_name ?? sale.buyerName ?? '',
       customer_address: sale.buyer_address ?? sale.buyerAddress ?? '',
       account_title: sale.income_type ?? sale.incomeType ?? 'Sales',
-      accounts_receivable: paymentType === 'On Account' && netReceivable > 0 ? fmt(netReceivable) : '',
-      credit_card: paymentType === 'Credit Card' && netReceivable > 0 ? fmt(netReceivable) : '',
-      cwt: wht > 0 ? fmt(wht) : '',
-      net_of_vat: isVatable && net > 0 ? fmt(net) : '',
-      vat_exempt: isExempt && gross > 0 ? fmt(gross) : '',
-      zero_rated: isZeroRated && gross > 0 ? fmt(gross) : '',
-      output_vat: isVatable && vat > 0 ? fmt(vat) : '',
+      accounts_receivable: paymentType === 'On Account' && nz(netReceivable) ? fmt(netReceivable) : '',
+      credit_card: paymentType === 'Credit Card' && nz(netReceivable) ? fmt(netReceivable) : '',
+      cwt: nz(wht) ? fmt(wht) : '',
+      net_of_vat: isVatable && nz(net) ? fmt(net) : '',
+      vat_exempt: isExempt && nz(gross) ? fmt(gross) : '',
+      zero_rated: isZeroRated && nz(gross) ? fmt(gross) : '',
+      output_vat: isVatable && nz(vat) ? fmt(vat) : '',
     };
 
     return {

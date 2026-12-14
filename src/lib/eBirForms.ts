@@ -3,6 +3,7 @@
 // XML field compatibility is reverse-engineered and must be validated in the
 // exact installed BIR package before the generated return is used for filing.
 import type { Client } from '../types';
+import { assertPaidExportAllowed } from './subscription';
 import type { RecreatedFormDraftState, ComputedRecreatedTotals } from './offlineEBirFormCatalog';
 import { EBIR_1702RT_FIELD_DEFAULTS } from './official1702RTSchema';
 import {
@@ -1223,6 +1224,7 @@ export function downloadEBirFormXml(
   draft?: RecreatedFormDraftState,
   computed?: ComputedRecreatedTotals,
 ) {
+  if (!assertPaidExportAllowed('eBIRForms XML exports')) return '';
   const led: EBirLedgerData = ledger || { salesTotal:0, vatableSales:0, zeroRatedSales:0, exemptSales:0, outputTax:0, purchasesTotal:0, vatablePurchases:0, inputTax:0, capitalGoodsInputTax:0, servicesInputTax:0, goodsInputTax:0, ewtTotal:0, ewtByAtc:[], compensationWithholding:0, expensesTotal:0 };
   const fields = buildOfficialSaveFields(values, led, currentClient, draft, computed);
   const lines: string[] = ["<?xml version='1.0'?>"];
@@ -1280,7 +1282,7 @@ export function buildEBirProfileXml(profile: Partial<Client> | Record<string, an
   ];
   const lines = ["<?xml version='1.0'?>"];
   for (const [key, value] of fields) {
-    const encodedValue = key === 'email' || key === 'confirmemail' ? value : encode(value);
+    const encodedValue = key === 'email' || key === 'confirmemail' ? xmlText(value) : encode(value);
     lines.push(`        <div>${key}=${encodedValue}${key}=</div>`);
   }
   lines.push('        All Rights Reserved BIR 2012.');
@@ -1289,6 +1291,7 @@ export function buildEBirProfileXml(profile: Partial<Client> | Record<string, an
 
 /** Download the selected client's eBIRForms taxpayer-profile XML. */
 export function downloadEBirProfileXml(profile: Partial<Client> | Record<string, any>, formType: string): string {
+  if (!assertPaidExportAllowed('eBIRForms taxpayer profile XML exports')) return '';
   const { xml, filename } = buildEBirProfileXml(profile, formType);
   const blob = new Blob([xml], { type: 'application/xml;charset=utf-8' });
   const url = URL.createObjectURL(blob);
@@ -1304,6 +1307,8 @@ export function downloadEBirProfileXml(profile: Partial<Client> | Record<string,
 
 /** Open a printable BIR form (HTML) in a new window, populated with values. */
 export function printEBirForm(values: EBirFormValues) {
+  if (!assertPaidExportAllowed('eBIRForms print / PDF exports')) return '';
+  const runStamp = new Date().toLocaleString('en-PH', { timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const period = values.quarter ? `Quarter ${values.quarter} — ${values.year}` : (values.month ? `${String(values.month).padStart(2,'0')} / ${values.year}` : String(values.year));
   const rows = values.lineItems.map(it => `
     <tr><td style="padding:6px 10px;border-bottom:1px solid #e2e8f0;font-family:monospace;color:#64748b">${esc(it.itemNo)}</td>
@@ -1330,7 +1335,7 @@ export function printEBirForm(values: EBirFormValues) {
   <table><thead><tr><th style="width:80px">Item No.</th><th>Description</th><th style="width:160px;text-align:right">Amount (PHP)</th></tr></thead>
   <tbody>${rows}</tbody></table>
   <div class="total">TOTAL TAX PAYABLE: PHP ${fmt2(values.totalTaxPayable)}</div>
-  <p class="foot">This printable form mirrors the eBIRForms Offline Package v7.9.6.2 field layout. Import the companion XML into the official eBIRForms offline app for final validation and submission.</p>
+  <p class="foot">Run Date/Time: ${esc(runStamp)} PHT &nbsp;·&nbsp; This printable form mirrors the eBIRForms Offline Package v7.9.6.2 field layout. Import the companion XML into the official eBIRForms offline app for final validation and submission.</p>
   <button class="no-print" onclick="window.print()" style="margin-top:16px;padding:10px 20px;background:#1e40af;color:#fff;border:none;border-radius:6px;cursor:pointer">Print / Save as PDF</button>
   </body></html>`;
   const w = window.open('', '_blank', 'width=900,height=700');

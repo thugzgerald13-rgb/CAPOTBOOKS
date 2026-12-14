@@ -18,6 +18,7 @@ import {
   type MonthlyAlphalistFiledMonth,
 } from '../lib/monthlyAlphalist';
 import { usePermission } from '../lib/teamPermissions';
+import { useEntitlements, hasPaidOnlyFeature, assertPaidExportAllowed } from '../lib/subscription';
 import {
   useShowAllPages,
   isExpandedWithholdingApplicable,
@@ -180,6 +181,13 @@ export function Alphalist() {
   const canAdd = usePermission('edit_transactions');
   const canDelete = usePermission('delete_transactions');
   const canExport = usePermission('export_data');
+  const canPrint = usePermission('print_reports');
+  const entitlements = useEntitlements();
+  const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
+  const requirePaidForExport = (label = 'Alphalist & BIR 2307 exports') => {
+    if (canPaidExport) return true;
+    return assertPaidExportAllowed(label);
+  };
 
   const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
   const profileTarget = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
@@ -801,10 +809,12 @@ export function Alphalist() {
       );
       saveLocalEntriesFallback(currentClientId, '1601E', returnPeriod, sortedMerged);
 
+      let cloudSyncWarning = false;
       try {
-        await supabase.from('alphalist_entries').upsert(dbUpsertRows, { onConflict: 'id' });
+        const { error: syncErr } = await supabase.from('alphalist_entries').upsert(dbUpsertRows, { onConflict: 'id' });
+        if (syncErr) cloudSyncWarning = true;
       } catch {
-        // local fallback already persisted
+        cloudSyncWarning = true;
       }
 
       setModule('1601E');
@@ -812,7 +822,9 @@ export function Alphalist() {
       setValidationResults(null);
       setView('entry');
       showToast(
-        `Synced ${autoRows.length} payee row${autoRows.length === 1 ? '' : 's'} into the 1601E .DAT table for ${MONTHS[month - 1]} ${year}.`
+        cloudSyncWarning
+          ? `Synced ${autoRows.length} payee row${autoRows.length === 1 ? '' : 's'} locally, but cloud sync failed — retry when online.`
+          : `Synced ${autoRows.length} payee row${autoRows.length === 1 ? '' : 's'} into the 1601E .DAT table for ${MONTHS[month - 1]} ${year}.`
       );
     } finally {
       setSyncingAuto(false);
@@ -820,6 +832,8 @@ export function Alphalist() {
   };
 
   const handlePrintMap = () => {
+    if (!canPrint) { showToast('You do not have permission to print reports.'); return; }
+    if (!requirePaidForExport('Alphalist printouts')) return;
     const html = buildMonthlyAlphalistPrintHtml(currentClient, month, year, autoRows);
     printHtml(html);
   };
@@ -904,6 +918,7 @@ export function Alphalist() {
 
   const handleExportCsv = () => {
     if (!canExport) { showToast('You do not have permission to export.'); return; }
+    if (!requirePaidForExport('Alphalist CSV exports')) return;
     if (!entries.length) { showToast('No entries to export for this period.'); return; }
     const header = ['FORM_TYPE','RETURN_PERIOD','SCHEDULE_NUM','SEQUENCE_NUM','TIN','BRANCH_CODE','REGISTERED_NAME','LAST_NAME','FIRST_NAME','MIDDLE_NAME','ATC_CODE','TAX_RATE','INCOME_PAYMENT','ACTUAL_AMT_WTHLD'];
     const lines = [header.join(',')];
@@ -925,6 +940,7 @@ export function Alphalist() {
 
   const handleExportDat = () => {
     if (!canExport) { showToast('You do not have permission to export.'); return; }
+    if (!requirePaidForExport('BIR Alphalist .DAT exports')) return;
     if (!entries.length) { showToast('No entries to export for this period.'); return; }
     const { tin9: agentTin, branchCode: agentBranch } = parseTin9AndBranch(currentClient?.tin || '000000000');
     const lastDayUtc = new Date(Date.UTC(year, month, 0)).getUTCDate();
@@ -983,7 +999,7 @@ export function Alphalist() {
         actions={
           <button
             type="button"
-            onClick={() => (view === 'auto' ? handlePrintMap() : printReportPage('Alphalist'))}
+            onClick={() => { if (!canPrint) { showToast('You do not have permission to print reports.'); return; } if (!requirePaidForExport('Alphalist printouts')) return; if (view === 'auto') handlePrintMap(); else printReportPage('Alphalist'); }}
             className="no-print inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-white px-3 py-2 text-xs font-bold text-white dark:text-slate-900 hover:opacity-90"
           >
             <Printer className="h-4 w-4" />
@@ -1351,7 +1367,7 @@ export function Alphalist() {
                               <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                                 <button
                                   type="button"
-                                  onClick={() => downloadBir2307Pdf(make2307Data({ tin: row.tin, name: row.name, atc: row.atcCode, income: row.incomePayment, taxWithheld: row.taxWithheld }))}
+                                  onClick={() => { if (!canExport) { showToast('You do not have permission to export.'); return; } if (!requirePaidForExport('BIR Form 2307 PDF exports')) return; downloadBir2307Pdf(make2307Data({ tin: row.tin, name: row.name, atc: row.atcCode, income: row.incomePayment, taxWithheld: row.taxWithheld })); }}
                                   title="Download BIR Form 2307 PDF"
                                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-[11px] font-bold"
                                 >
@@ -1360,7 +1376,7 @@ export function Alphalist() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => printBir2307Html(make2307Data({ tin: row.tin, name: row.name, atc: row.atcCode, income: row.incomePayment, taxWithheld: row.taxWithheld }))}
+                                  onClick={() => { if (!canPrint) { showToast('You do not have permission to print.'); return; } if (!requirePaidForExport('BIR Form 2307 printouts')) return; printBir2307Html(make2307Data({ tin: row.tin, name: row.name, atc: row.atcCode, income: row.incomePayment, taxWithheld: row.taxWithheld })); }}
                                   title="Print BIR Form 2307"
                                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-bold"
                                 >
@@ -1597,8 +1613,8 @@ export function Alphalist() {
                           <td className="px-3 py-2 text-right font-bold text-orange-600">₱{e.actualAmtWthld.toLocaleString(undefined, { minimumFractionDigits: 2 })}</td>
                           <td className="px-3 py-2 text-right no-print">
                             <div className="inline-flex items-center justify-end gap-1">
-                              <button type="button" onClick={() => downloadBir2307Pdf(make2307Data({ tin: e.tin, name: e.registeredName || `${e.lastName}, ${e.firstName} ${e.middleName}`, atc: e.atcCode, income: e.incomePayment, taxWithheld: e.actualAmtWthld }))} title="Download BIR Form 2307 PDF" className="px-2 py-1 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-[10px] font-bold">2307 PDF</button>
-                              <button type="button" onClick={() => printBir2307Html(make2307Data({ tin: e.tin, name: e.registeredName || `${e.lastName}, ${e.firstName} ${e.middleName}`, atc: e.atcCode, income: e.incomePayment, taxWithheld: e.actualAmtWthld }))} title="Print BIR Form 2307" className="p-1 text-slate-400 hover:text-indigo-600"><Printer className="w-3.5 h-3.5" /></button>
+                              <button type="button" onClick={() => { if (!canExport) { showToast('You do not have permission to export.'); return; } if (!requirePaidForExport('BIR Form 2307 PDF exports')) return; downloadBir2307Pdf(make2307Data({ tin: e.tin, name: e.registeredName || `${e.lastName}, ${e.firstName} ${e.middleName}`, atc: e.atcCode, income: e.incomePayment, taxWithheld: e.actualAmtWthld })); }} title="Download BIR Form 2307 PDF" className="px-2 py-1 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 text-[10px] font-bold">2307 PDF</button>
+                              <button type="button" onClick={() => { if (!canPrint) { showToast('You do not have permission to print.'); return; } if (!requirePaidForExport('BIR Form 2307 printouts')) return; printBir2307Html(make2307Data({ tin: e.tin, name: e.registeredName || `${e.lastName}, ${e.firstName} ${e.middleName}`, atc: e.atcCode, income: e.incomePayment, taxWithheld: e.actualAmtWthld })); }} title="Print BIR Form 2307" className="p-1 text-slate-400 hover:text-indigo-600"><Printer className="w-3.5 h-3.5" /></button>
                               {canDelete && <button onClick={() => handleDelete(e.id)} className="p-1 text-slate-300 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>}
                             </div>
                           </td>

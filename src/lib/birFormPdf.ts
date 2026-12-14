@@ -2,9 +2,12 @@
 // summary PDF for the active BIR form (2550Q / 1701Q / 2551Q / 1601-C / 0619-E / 1601-EQ)
 // from compiled ledger data, and validates required fields before submission.
 import { jsPDF } from 'jspdf';
+import { assertPaidExportAllowed } from './subscription';
 
 export interface BirCompiledData {
   salesTotal: number;
+  vatableSales?: number;
+  outputTax?: number;
   purchasesTotal: number;
   vatPurchasesTotal: number;
   purchasesInputTax: number;
@@ -52,6 +55,7 @@ export function downloadBirFormPdf(
   data: BirCompiledData,
   opts: { year: number; quarter?: number; month?: number; profile?: { name?: string; registeredName?: string; tin?: string; rdoCode?: string; address?: string } },
 ) {
+  if (!assertPaidExportAllowed('BIR form PDF exports')) return;
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 48;
@@ -97,7 +101,7 @@ export function downloadBirFormPdf(
     y += 16;
   }
   if (formType === '2550Q') {
-    const outputTax = data.salesTotal * 0.12;
+    const outputTax = data.outputTax !== undefined ? data.outputTax : (data.vatableSales !== undefined ? data.vatableSales : data.salesTotal) * 0.12;
     // Preserve true signed net VAT so Excess Input VAT / Overpayment is never clipped to 0.00
     const netVat = outputTax - data.purchasesInputTax;
     const formattedNetVat = netVat < -0.004 ? `(${money(Math.abs(netVat))})` : money(netVat);
@@ -113,7 +117,7 @@ export function downloadBirFormPdf(
     doc.setFont('helvetica', 'bold'); doc.setFontSize(10);
     doc.text('ATC SCHEDULE (EWT)', margin, y); y += 16;
     doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    for (const atc of data.quarterlyAtcList.slice(0, 12)) {
+    for (const atc of data.quarterlyAtcList) {
       doc.text(`${atc.atcCode}  ${atc.description}`, margin, y);
       doc.text(money(atc.taxWithheld), pageW - margin, y, { align: 'right' });
       y += 14;

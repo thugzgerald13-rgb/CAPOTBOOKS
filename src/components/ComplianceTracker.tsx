@@ -135,31 +135,44 @@ export function ComplianceTracker() {
     }
   }, [currentClient?.id, selectedYear]);
 
+  // Timezone-safe ISO date parser (avoids UTC midnight shift in non-UTC timezones)
+  const parseIsoDateParts = (dateStr: string): { year: number; month: number; day: number; iso: string } | null => {
+    if (!dateStr) return null;
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr).trim());
+    if (m) {
+      const year = Number(m[1]);
+      const month = Number(m[2]);
+      const day = Number(m[3]);
+      return { year, month, day, iso: `${m[1]}-${m[2]}-${m[3]}` };
+    }
+    const d = new Date(dateStr);
+    if (isNaN(d.getTime())) return null;
+    const year = d.getFullYear();
+    const month = d.getMonth() + 1;
+    const day = d.getDate();
+    return { year, month, day, iso: `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}` };
+  };
+
   // Utility to determine date quarter
   const getQuarterNum = (dateStr: string) => {
-    if (!dateStr) return 1;
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return 1;
-    const month = date.getMonth(); // 0 to 11
-    if (month < 3) return 1;
-    if (month < 6) return 2;
-    if (month < 9) return 3;
-    return 4;
+    const parts = parseIsoDateParts(dateStr);
+    if (!parts) return 1;
+    return Math.ceil(parts.month / 3);
   };
 
   const getMonthNum = (dateStr: string) => {
-    if (!dateStr) return 1;
-    const date = new Date(dateStr);
-    if (isNaN(date.getTime())) return 1;
-    return date.getMonth() + 1; // 1 to 12
+    const parts = parseIsoDateParts(dateStr);
+    if (!parts) return 1;
+    return parts.month; // 1 to 12
   };
 
   // Overdue status check
   const isDeadlineOverdue = (dueDateStr: string, status: string) => {
     if (status === 'Filed' || status === 'Paid') return false;
-    const today = new Date(getSimulatedToday());
-    const due = new Date(dueDateStr);
-    return due < today;
+    const today = parseIsoDateParts(getSimulatedToday());
+    const due = parseIsoDateParts(dueDateStr);
+    if (!today || !due) return false;
+    return due.iso < today.iso;
   };
 
   // Tax Estimator Engine
@@ -177,21 +190,21 @@ export function ComplianceTracker() {
 
     // Filter the already period-scoped transaction arrays in memory.
     const sales = complianceSales.filter(s => {
-      const d = new Date(s.date);
-      if (isNaN(d.getTime()) || d.getFullYear() !== selectedYear) return false;
+      const parts = parseIsoDateParts(s.date);
+      if (!parts || parts.year !== selectedYear) return false;
       if (isQuarter) {
-        return getQuarterNum(s.date) === quarterNum;
+        return Math.ceil(parts.month / 3) === quarterNum;
       }
-      return getMonthNum(s.date) === monthNum;
+      return parts.month === monthNum;
     });
 
     const purchases = compliancePurchases.filter(p => {
-      const d = new Date(p.date);
-      if (isNaN(d.getTime()) || d.getFullYear() !== selectedYear) return false;
+      const parts = parseIsoDateParts(p.date);
+      if (!parts || parts.year !== selectedYear) return false;
       if (isQuarter) {
-        return getQuarterNum(p.date) === quarterNum;
+        return Math.ceil(parts.month / 3) === quarterNum;
       }
-      return getMonthNum(p.date) === monthNum;
+      return parts.month === monthNum;
     });
 
     const salesTotal = sales.reduce((sum, s) => sum + s.amount, 0);
@@ -206,8 +219,8 @@ export function ComplianceTracker() {
         .filter(s => !s.vatType || s.vatType === 'VATable' || s.vatType === 'VAT Registered')
         .reduce((sum, s) => sum + (s.netOfVat !== undefined ? s.netOfVat : s.amount / 1.12), 0);
       const inputTaxVal = purchases
-        .filter(p => p.vatType === 'vat' || p.vatType === 'VAT Registered')
-        .reduce((sum, p) => sum + (p.inputTax || p.amount * 0.12), 0);
+        .filter(p => p.vatType === 'vat' || p.vatType === 'vat-nonvat' || p.vatType === 'VAT Registered')
+        .reduce((sum, p) => sum + (p.inputTax != null ? Number(p.inputTax) : p.amount * 0.12), 0);
       return Math.max(0, vatableNetSales * 0.12 - inputTaxVal);
     }
 

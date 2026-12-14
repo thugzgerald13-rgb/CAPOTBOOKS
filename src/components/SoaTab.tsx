@@ -2,6 +2,9 @@
 // Statements are informational and do not create or post accounting transactions.
 import { useMemo, useState } from 'react';
 import { useAccounting } from '../context/AccountingContext';
+import { useAuth } from '../context/AuthContext';
+import { usePermission } from '../lib/teamPermissions';
+import { useEntitlements, hasPaidOnlyFeature, assertPaidExportAllowed } from '../lib/subscription';
 import { Field, Select, Button, EmptyState } from './ui';
 import {
   FileDown, FileSpreadsheet, Mail, Pencil, Printer, ArrowLeft, ArrowRight,
@@ -18,7 +21,11 @@ import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
 type StatementType = 'invoice' | 'activity';
 type CustomerOption = { value: string; name: string; tin: string; address: string };
 
-const money = (n: number) => `₱${Math.abs(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const money = (n: number) => {
+  const val = Number(n) || 0;
+  const formatted = `₱${Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return val < -0.004 ? `(${formatted})` : formatted;
+};
 const localDate = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -30,6 +37,21 @@ const esc = (value: unknown) => String(value ?? '').replace(/[&<>"']/g, ch => ({
 
 export function SoaTab() {
   const { currentClient, currentClientId, businessProfile, showToast } = useAccounting();
+  const { isAdmin } = useAuth();
+  const canExport = usePermission('export_data');
+  const canPrint = usePermission('print_reports');
+  const entitlements = useEntitlements();
+  const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);
+  const requirePaidExport = (label: string) => {
+    if (!canExport) { toast.error('You do not have permission to export statements.'); return false; }
+    if (canPaidExport) return true;
+    return assertPaidExportAllowed(label);
+  };
+  const requirePaidPrint = (label: string) => {
+    if (!canPrint) { toast.error('You do not have permission to print statements.'); return false; }
+    if (canPaidExport) return true;
+    return assertPaidExportAllowed(label);
+  };
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingTpl, setEditingTpl] = useState<InvoiceTemplate | null>(null);
   const [templateId, setTemplateId] = useState<string>('builtin-soa-amber');
@@ -195,12 +217,14 @@ export function SoaTab() {
 
   const handleDownloadPdf = () => {
     if (!generated) return;
+    if (!requirePaidExport('Statement of Account PDF exports')) return;
     try { downloadSoaPdf(generated, businessProfile, template); showToast('SOA PDF downloaded'); }
     catch (error) { console.error(error); toast.error('Failed to generate PDF'); }
   };
 
   const handleExportCsv = () => {
     if (!generated) return;
+    if (!requirePaidExport('Statement of Account CSV exports')) return;
     const rows: any[][] = [
       ['Statement Type', generated.statementType === 'activity' ? 'Account Activity Statement' : 'Invoice Statement'],
       ['Customer', generated.clientName],
@@ -220,6 +244,7 @@ export function SoaTab() {
 
   const handlePrint = () => {
     if (!generated) return;
+    if (!requirePaidPrint('Statement of Account printouts')) return;
     const win = window.open('', '_blank', 'width=1000,height=800');
     if (!win) { toast.error('The print window was blocked. Allow pop-ups and try again.'); return; }
     const seller = businessProfile?.tradeName || businessProfile?.registeredName || businessProfile?.name || 'Business';
