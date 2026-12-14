@@ -4,6 +4,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { getNextDocumentSerial } from '../lib/documentSequences';
 import { FileSignature, Plus, Trash2, Check, X, ChevronDown, ChevronUp, Save, FolderOpen, Paperclip, RefreshCw, Ban, Eye, Pencil } from 'lucide-react';
 import { Modal } from './ui/Modal';
+import { Combobox } from './ui/Combobox';
 import { supabase } from '../lib/supabase';
 import { DEFAULT_GJ_COLUMNS } from './GeneralJournal';
 import { JournalVoucher as JournalVoucherType, JournalVoucherLine, JournalEntry } from '../types';
@@ -163,9 +164,35 @@ export function JournalVoucher() {
   const addLine = () => setLines(prev => [...prev, newDraftLine()]);
   const removeLine = (id: string) => setLines(prev => prev.length > 2 ? prev.filter(l => l.id !== id) : prev);
 
-  const handleAccountSelect = (id: string, accountId: string) => {
-    const acct = accounts.find(a => a.id === accountId);
-    updateLine(id, { accountId, accountName: acct?.name || '' });
+  const accountComboboxOptions = accounts.map(a => ({
+    id: a.id,
+    label: `${a.id} — ${a.name}`,
+  }));
+
+  const getLineAccountDisplayValue = (line: DraftLine): string => {
+    if (!line.accountId && !line.accountName) return '';
+    const matched =
+      accounts.find(a => a.id === line.accountId) ||
+      accounts.find(a => a.name.trim().toLowerCase() === (line.accountName || '').trim().toLowerCase());
+    if (matched) return `${matched.id} — ${matched.name}`;
+    return line.accountName || line.accountId || '';
+  };
+
+  const handleAccountComboboxChange = (id: string, selectedLabel: string) => {
+    const trimmed = selectedLabel.trim();
+    if (!trimmed) {
+      updateLine(id, { accountId: '', accountName: '' });
+      return;
+    }
+    const acct =
+      accounts.find(a => `${a.id} — ${a.name}` === trimmed) ||
+      accounts.find(a => a.name.trim().toLowerCase() === trimmed.toLowerCase()) ||
+      accounts.find(a => a.id.trim().toLowerCase() === trimmed.toLowerCase());
+    if (acct) {
+      updateLine(id, { accountId: acct.id, accountName: acct.name });
+    } else {
+      updateLine(id, { accountId: '', accountName: trimmed });
+    }
   };
 
   const buildGjEntries = (voucher: JournalVoucherType): JournalEntry[] => {
@@ -531,8 +558,8 @@ export function JournalVoucher() {
         <strong>Note:</strong> Journal vouchers that credit a <strong>Cash</strong> account (cash payments) are recorded in the <strong>Cash Disbursements Journal</strong>, not in the General Journal. Only non-cash adjusting and transfer entries will appear in the General Journal.
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden mb-4">
-        <div className="overflow-x-auto">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-visible mb-4">
+        <div className="overflow-visible">
 <table className="w-full text-xs">
           <thead>
             <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 uppercase tracking-wider font-bold">
@@ -547,14 +574,14 @@ export function JournalVoucher() {
               <tr key={line.id}>
                 <td className="px-2 py-1.5">
                   {accounts.length > 0 ? (
-                    <select
-                      value={line.accountId}
-                      onChange={e => handleAccountSelect(line.id, e.target.value)}
-                      className="w-full bg-transparent border border-transparent hover:border-slate-300 dark:hover:border-slate-600 focus:border-cyan-500 rounded px-2 py-1.5 outline-none"
-                    >
-                      <option value="">Select account...</option>
-                      {accounts.map(a => <option key={a.id} value={a.id}>{a.id} — {a.name}</option>)}
-                    </select>
+                    <Combobox
+                      value={getLineAccountDisplayValue(line)}
+                      onChange={v => handleAccountComboboxChange(line.id, v)}
+                      options={accountComboboxOptions}
+                      placeholder="Type or choose an account…"
+                      selectionOnly={true}
+                      inputClassName="form-input bg-blue-50 dark:bg-blue-900/10 border-blue-200 dark:border-blue-900/50 font-bold text-blue-800 dark:text-blue-300 !py-1.5 text-xs min-w-[200px]"
+                    />
                   ) : (
                     <input
                       type="text"
