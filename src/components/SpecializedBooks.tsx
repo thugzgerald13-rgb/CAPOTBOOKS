@@ -17,6 +17,19 @@ import {
   RefreshCw,
   ShieldAlert,
   Calculator,
+  CalendarClock,
+  Clock,
+  Receipt,
+  FileClock,
+  Globe,
+  CreditCard,
+  PackageCheck,
+  Boxes,
+  BarChart3,
+  Network,
+  Ship,
+  Building2,
+  Percent,
 } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { BirBookHeader } from './ui/BirBookHeader';
@@ -53,15 +66,68 @@ import {
   type ProjectLedgerStore,
   type SpecializedBookTab,
 } from '../lib/specializedBooks';
+import { CommercialBooksSection } from './CommercialBooksSection';
+import {
+  EMPTY_COMMERCIAL_STORE,
+  loadCommercialBooksStore,
+  saveCommercialBooksStore,
+  type CommercialBooksStore,
+  type CommercialBookTab,
+} from '../lib/commercialBooks';
 
-const BOOK_TABS: Array<{ id: SpecializedBookTab; label: string; shortTitle: string; birTitle: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'sales-returns', label: 'Sales Returns (CM)', shortTitle: 'Sales Returns & Allowances Journal', birTitle: 'SALES RETURNS & ALLOWANCES JOURNAL (CREDIT MEMO REGISTER)', icon: RotateCcw },
-  { id: 'purchase-returns', label: 'Purchase Returns (DM)', shortTitle: 'Purchase Returns & Allowances Journal', birTitle: 'PURCHASE RETURNS & ALLOWANCES JOURNAL (DEBIT MEMO REGISTER)', icon: ArrowDownLeft },
-  { id: 'cash-book', label: 'Cash Book / Bank Ledger', shortTitle: 'Cash Book & Bank Ledger', birTitle: 'CASH BOOK & BANK SUBSIDIARY LEDGER', icon: Landmark },
-  { id: 'petty-cash', label: 'Petty Cash Book', shortTitle: 'Petty Cash Book (Imprest)', birTitle: 'PETTY CASH BOOK (IMPREST FUND REGISTER)', icon: Coins },
-  { id: 'check-voucher-register', label: 'Check & Voucher Register', shortTitle: 'Check & Voucher Register', birTitle: 'SEQUENTIAL CHECK & VOUCHER REGISTER (BIR CAS AUDIT)', icon: FileCheck2 },
-  { id: 'project-ledger', label: 'Project / Cost Center', shortTitle: 'Project & Cost Center Ledger', birTitle: 'PROJECT & COST CENTER SUBSIDIARY LEDGER', icon: FolderKanban },
-  { id: 'loan-equity', label: 'Loan & Equity Register', shortTitle: 'Loan & Equity Register', birTitle: 'LOAN AMORTIZATION & EQUITY / DIVIDEND REGISTER', icon: Scale },
+type AnyBookTab = SpecializedBookTab | CommercialBookTab;
+type BookCategoryId = 'core' | 'accruals' | 'treasury' | 'erp' | 'tax-pfrs';
+
+const COMMERCIAL_TAB_IDS = new Set<string>([
+  'prepayments',
+  'deferred-revenue',
+  'accruals',
+  'pdc-register',
+  'fx-revaluation',
+  'card-ewallet',
+  'po-grni',
+  'consignment',
+  'budget-actual',
+  'intercompany',
+  'importation-sli',
+  'pfrs16-lease',
+  'nolco-mcit',
+]);
+
+const BOOK_CATEGORIES: Array<{ id: BookCategoryId; label: string }> = [
+  { id: 'core', label: 'Core Auxiliary (7)' },
+  { id: 'accruals', label: 'Accruals & Deferrals (3)' },
+  { id: 'treasury', label: 'Treasury & FX (3)' },
+  { id: 'erp', label: 'Operational & ERP (4)' },
+  { id: 'tax-pfrs', label: 'PH Tax & PFRS (3)' },
+];
+
+const BOOK_TABS: Array<{ id: AnyBookTab; category: BookCategoryId; label: string; shortTitle: string; birTitle: string; icon: React.ComponentType<{ className?: string }> }> = [
+  // Wave 1: Core Auxiliary (7)
+  { id: 'sales-returns', category: 'core', label: 'Sales Returns (CM)', shortTitle: 'Sales Returns & Allowances Journal', birTitle: 'SALES RETURNS & ALLOWANCES JOURNAL (CREDIT MEMO REGISTER)', icon: RotateCcw },
+  { id: 'purchase-returns', category: 'core', label: 'Purchase Returns (DM)', shortTitle: 'Purchase Returns & Allowances Journal', birTitle: 'PURCHASE RETURNS & ALLOWANCES JOURNAL (DEBIT MEMO REGISTER)', icon: ArrowDownLeft },
+  { id: 'cash-book', category: 'core', label: 'Cash Book / Bank Ledger', shortTitle: 'Cash Book & Bank Ledger', birTitle: 'CASH BOOK & BANK SUBSIDIARY LEDGER', icon: Landmark },
+  { id: 'petty-cash', category: 'core', label: 'Petty Cash Book', shortTitle: 'Petty Cash Book (Imprest)', birTitle: 'PETTY CASH BOOK (IMPREST FUND REGISTER)', icon: Coins },
+  { id: 'check-voucher-register', category: 'core', label: 'Check & Voucher Register', shortTitle: 'Check & Voucher Register', birTitle: 'SEQUENTIAL CHECK & VOUCHER REGISTER (BIR CAS AUDIT)', icon: FileCheck2 },
+  { id: 'project-ledger', category: 'core', label: 'Project / Cost Center', shortTitle: 'Project & Cost Center Ledger', birTitle: 'PROJECT & COST CENTER SUBSIDIARY LEDGER', icon: FolderKanban },
+  { id: 'loan-equity', category: 'core', label: 'Loan & Equity Register', shortTitle: 'Loan & Equity Register', birTitle: 'LOAN AMORTIZATION & EQUITY / DIVIDEND REGISTER', icon: Scale },
+  // Wave 2: Accruals & Deferrals (3)
+  { id: 'prepayments', category: 'accruals', label: 'Prepaid Expenses', shortTitle: 'Prepaid Expenses & Amortization Book', birTitle: 'PREPAID EXPENSES & AMORTIZATION SCHEDULE LEDGER', icon: CalendarClock },
+  { id: 'deferred-revenue', category: 'accruals', label: 'Deferred Revenue', shortTitle: 'Unearned / Deferred Revenue Ledger', birTitle: 'UNEARNED & DEFERRED REVENUE RECOGNITION LEDGER', icon: Clock },
+  { id: 'accruals', category: 'accruals', label: 'Accrued Expenses', shortTitle: 'Accrued Expenses & Auto-Reversing Register', birTitle: 'ACCRUED EXPENSES & AUTO-REVERSING JOURNAL REGISTER', icon: Receipt },
+  // Wave 2: Treasury & FX (3)
+  { id: 'pdc-register', category: 'treasury', label: 'PDC Register', shortTitle: 'Post-Dated Checks (PDC) Register', birTitle: 'POST-DATED CHECKS (PDC) RECEIVED & ISSUED REGISTER', icon: FileClock },
+  { id: 'fx-revaluation', category: 'treasury', label: 'FX Revaluation (PAS 21)', shortTitle: 'Multi-Currency & FX Revaluation Ledger', birTitle: 'MULTI-CURRENCY & FOREIGN EXCHANGE REVALUATION LEDGER (PAS 21)', icon: Globe },
+  { id: 'card-ewallet', category: 'treasury', label: 'Credit Card & E-Wallet', shortTitle: 'Corporate Credit Card & E-Wallet Ledger', birTitle: 'CORPORATE CREDIT CARD & E-WALLET SUBSIDIARY LEDGER', icon: CreditCard },
+  // Wave 2: Operational & ERP (4)
+  { id: 'po-grni', category: 'erp', label: 'PO & GRNI Register', shortTitle: 'PO & Goods Received Not Invoiced (GRNI)', birTitle: 'PURCHASE ORDER & GOODS RECEIVED NOT INVOICED (GRNI) REGISTER', icon: PackageCheck },
+  { id: 'consignment', category: 'erp', label: 'Consignment Ledger', shortTitle: 'Consignment Inventory Ledger', birTitle: 'CONSIGNMENT INVENTORY LEDGER (CONSIGNMENT IN & OUT)', icon: Boxes },
+  { id: 'budget-actual', category: 'erp', label: 'Budget vs. Actuals', shortTitle: 'Budget vs. Actuals Book', birTitle: 'BUDGET VS. ACTUALS VARIANCE & CONTROL BOOK', icon: BarChart3 },
+  { id: 'intercompany', category: 'erp', label: 'Intercompany Ledger', shortTitle: 'Intercompany Elimination Ledger', birTitle: 'INTERCOMPANY DUE-TO / DUE-FROM & ELIMINATION LEDGER', icon: Network },
+  // Wave 2: PH Tax & PFRS (3)
+  { id: 'importation-sli', category: 'tax-pfrs', label: 'Importation & Landed Cost (SLI)', shortTitle: 'Importation & Landed Cost Book (BIR SLI)', birTitle: 'SUMMARY LIST OF IMPORTATIONS (SLI) & LANDED COST BOOK', icon: Ship },
+  { id: 'pfrs16-lease', category: 'tax-pfrs', label: 'PFRS 16 Lease Register', shortTitle: 'PFRS 16 Lease Liability & ROU Register', birTitle: 'PFRS 16 LEASE LIABILITY & RIGHT-OF-USE (ROU) ASSET REGISTER', icon: Building2 },
+  { id: 'nolco-mcit', category: 'tax-pfrs', label: 'NOLCO & MCIT Register', shortTitle: 'NOLCO & Excess MCIT Carry-Forward Register', birTitle: 'NOLCO & EXCESS MCIT CARRY-FORWARD REGISTER (BIR FORM 1702-RT)', icon: Percent },
 ];
 
 export function SpecializedBooks() {
@@ -69,7 +135,8 @@ export function SpecializedBooks() {
   const canExport = usePermission('export_data');
   const { currentClient, currentClientId, saveDebitCreditMemo, deleteDebitCreditMemo, saveJournalVoucher } = useAccounting();
 
-  const [activeTab, setActiveTab] = useState<SpecializedBookTab>('sales-returns');
+  const [activeCategory, setActiveCategory] = useState<BookCategoryId>('core');
+  const [activeTab, setActiveTab] = useState<AnyBookTab>('sales-returns');
   const [periodFrom, setPeriodFrom] = useState('');
   const [periodTo, setPeriodTo] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
@@ -91,6 +158,9 @@ export function SpecializedBooks() {
   );
   const [loanEquity, setLoanEquity] = useState<LoanEquityStore>(() =>
     currentClientId ? loadLoanEquityStore(currentClientId) : { loans: [], equityEntries: [] },
+  );
+  const [commercialStore, setCommercialStore] = useState<CommercialBooksStore>(() =>
+    currentClientId ? loadCommercialBooksStore(currentClientId) : EMPTY_COMMERCIAL_STORE,
   );
 
   // Selected Project filter
@@ -180,6 +250,7 @@ export function SpecializedBooks() {
     setPettyConfigDraft(pc.config);
     setProjectStore(loadProjectLedgerStore(currentClientId));
     setLoanEquity(loadLoanEquityStore(currentClientId));
+    setCommercialStore(loadCommercialBooksStore(currentClientId));
     setSelectedCashAccount('ALL');
     setSelectedProjectId('ALL');
   }, [currentClientId]);
@@ -276,6 +347,15 @@ export function SpecializedBooks() {
     const res = saveLoanEquityStore(currentClientId, next);
     if (!res.ok) toast.warning(res.error || 'Could not persist Loan & Equity Register.');
   };
+
+  const persistCommercialStore = (next: CommercialBooksStore) => {
+    setCommercialStore(next);
+    const res = saveCommercialBooksStore(currentClientId, next);
+    if (!res.ok) toast.warning(res.error || 'Could not persist Commercial Books data.');
+  };
+
+  const isCommercialTab = COMMERCIAL_TAB_IDS.has(activeTab);
+  const visibleTabs = BOOK_TABS.filter((t) => t.category === activeCategory);
 
   const applyPreset = (range: 'this-month' | 'last-month' | 'this-quarter' | 'this-year') => {
     const [from, to] = periodPreset(range);
@@ -636,16 +716,18 @@ export function SpecializedBooks() {
         actions={
           <div className="flex flex-wrap items-center gap-2 no-print">
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 px-2.5 py-1 text-[11px] font-black uppercase tracking-wider">
-              DEV ONLY
+              DEV ONLY · 20 BOOKS
             </span>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              disabled={!canExport}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-40"
-            >
-              <FileDown className="w-4 h-4" /> CSV
-            </button>
+            {!isCommercialTab && (
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={!canExport}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-40"
+              >
+                <FileDown className="w-4 h-4" /> CSV
+              </button>
+            )}
             <button
               type="button"
               onClick={() => printReportPage(activeTabMeta.shortTitle, { orientation: 'landscape', subtitle: periodLabel })}
@@ -657,28 +739,56 @@ export function SpecializedBooks() {
         }
       />
 
-      {/* Tab Bar */}
-      <div className="no-print mb-4 flex flex-wrap gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2 shadow-sm">
-        {BOOK_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-all',
-                active
-                  ? 'bg-cyan-600 text-white shadow-sm'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800',
-              )}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              {tab.label}
-            </button>
-          );
-        })}
+      {/* Category & Book Tab Bar (20 Books Grouped into 5 Categories) */}
+      <div className="no-print mb-4 space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 shadow-sm">
+        <div className="flex flex-wrap gap-1.5 border-b border-slate-100 dark:border-slate-800 pb-2">
+          {BOOK_CATEGORIES.map((cat) => {
+            const catActive = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => {
+                  setActiveCategory(cat.id);
+                  const firstInCat = BOOK_TABS.find((t) => t.category === cat.id);
+                  if (firstInCat && activeTabMeta.category !== cat.id) {
+                    setActiveTab(firstInCat.id);
+                  }
+                }}
+                className={cn(
+                  'rounded-full px-3 py-1 text-[11px] font-extrabold tracking-wide transition-all',
+                  catActive
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700',
+                )}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {visibleTabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-all',
+                  active
+                    ? 'bg-cyan-600 text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800',
+                )}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Period & Search Filter Bar */}
@@ -1259,6 +1369,25 @@ export function SpecializedBooks() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* WAVE 2: 13 COMMERCIAL ERP / PH TAX / PFRS BOOKS */}
+      {isCommercialTab && (
+        <CommercialBooksSection
+          activeTab={activeTab as CommercialBookTab}
+          client={currentClient}
+          clientId={currentClientId}
+          store={commercialStore}
+          onUpdateStore={persistCommercialStore}
+          periodFrom={periodFrom}
+          periodTo={periodTo}
+          searchTerm={searchTerm}
+          lockPeriodKey={lockPeriodKey}
+          canExport={canExport}
+          onPostJv={async (cid, voucher) => {
+            await saveJournalVoucher(cid, voucher);
+          }}
+        />
       )}
 
       {/* MODAL: Record Credit/Debit Memo */}
