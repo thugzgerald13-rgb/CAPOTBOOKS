@@ -29,16 +29,34 @@ const ENDPOINTS = {
 
 type Env = keyof typeof ENDPOINTS;
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, content-type, apikey',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://capotbooks.pages.dev',
+  'http://localhost:3000',
+  'http://localhost:5173',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:5173',
+];
 
-function json(body: unknown, status = 200) {
+function getCorsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('Origin') || '';
+  const extra = (Deno.env.get('EIS_ALLOWED_ORIGINS') || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  const allowlist = new Set([...DEFAULT_ALLOWED_ORIGINS, ...extra]);
+  const allowedOrigin = allowlist.has(origin) ? origin : 'https://capotbooks.pages.dev';
+  return {
+    'Access-Control-Allow-Origin': allowedOrigin,
+    'Vary': 'Origin',
+    'Access-Control-Allow-Headers': 'authorization, x-client-info, content-type, apikey',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  };
+}
+
+function json(req: Request, body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+    headers: { ...getCorsHeaders(req), 'Content-Type': 'application/json' },
   });
 }
 
@@ -119,22 +137,39 @@ function normalizeTin9(raw: unknown): string {
   return String(raw ?? '').replace(/\D/g, '').slice(0, 9);
 }
 
-function extractInvoiceSellerTin9(inv: any): string {
-  const candidate =
-    inv?.sellerInfo?.tin ??
-    inv?.seller?.tin ??
-    inv?.sellerTin ??
-    inv?.taxpayerTin ??
-    inv?.tin ??
-    '';
-  return normalizeTin9(candidate);
+const EIS_UNIQUE_ID_RE = /^\d{14}\d{8}[0-9A-Z]{2}$/i;
+
+function extractInvoiceSellerTin9(inv: any): { tin9: string; conflict: boolean } {
+  const canonical = normalizeTin9(inv?.Seller?.TIN);
+  if (canonical.length !== 9) {
+    return { tin9: '', conflict: false };
+  }
+  const eisUniqueId = typeof inv?.EisUniqueId === 'string' ? inv.EisUniqueId.trim() : '';
+  if (eisUniqueId && eisUniqueId.slice(0, 9) !== canonical) {
+    return { tin9: '', conflict: true };
+  }
+  // Reject payloads carrying conflicting shadow TIN keys (dual-key bypass defense)
+  const shadowCandidates = [
+    inv?.sellerInfo?.tin,
+    inv?.seller?.tin,
+    inv?.sellerTin,
+    inv?.taxpayerTin,
+    inv?.tin,
+  ];
+  for (const s of shadowCandidates) {
+    const norm = normalizeTin9(s);
+    if (norm && norm !== canonical) {
+      return { tin9: '', conflict: true };
+    }
+  }
+  return { tin9: canonical, conflict: false };
 }
 
 async function authorizeCallerForEis(
   req: Request,
   admin: ReturnType<typeof createClient>,
   targetEnv: Env,
-): Promise<{ callerId: string; ownerId: string; isAdmin: boolean; allowedTins: Set<string> }> {
+): Promise<{ callerId: string; ownerId: string; isAdmin: boolean; allowedSubmitTins: Set<string>; allowedReadTins: Set<string> }> {
   const authHeader = req.headers.get('Authorization');
   if (!authHeader?.startsWith('Bearer ')) {
     throw Object.assign(new Error('Authentication required'), { status: 401 });
@@ -146,15 +181,16 @@ async function authorizeCallerForEis(
   }
   const callerId = authData.user.id;
 
-  // Resolve entitlement owner if caller is an active team member
+  // Resolve entitlement owner(s) if caller is an active team member
   let ownerId = callerId;
-  const { data: link } = await admin
+  const { data: links } = await admin
     .from('account_team_links')
     .select('owner_user_id')
     .eq('member_user_id', callerId)
     .eq('status', 'active')
-    .maybeSingle();
-  if (link?.owner_user_id) ownerId = link.owner_user_id;
+    .limit(10);
+  const linkedOwnerIds = (links || []).map((l: any) => String(l.owner_user_id)).filter(Boolean);
+  if (linkedOwnerIds.length > 0) ownerId = linkedOwnerIds[0];
 
   const { data: callerProfile } = await admin
     .from('profiles')
@@ -212,9 +248,9 @@ async function authorizeCallerForEis(
     );
   }
 
-  // Load allowed 9-digit TINs: owners/admins can transmit for all owned client workspaces;
-  // team subusers can transmit ONLY for clients where they explicitly hold edit_transactions permission.
-  const allowedTins = new Set<string>();
+  // Load allowed 9-digit TINs separately for submit (edit_transactions) and inquiry (read).
+  const allowedSubmitTins = new Set<string>();
+  const allowedReadTins = new Set<string>();
   if (callerId === ownerId || isAdmin) {
     const { data: ownedClients } = await admin
       .from('clients')
@@ -222,7 +258,10 @@ async function authorizeCallerForEis(
       .eq('user_id', ownerId);
     for (const c of ownedClients || []) {
       const t = normalizeTin9(c.tin);
-      if (t.length === 9) allowedTins.add(t);
+      if (t.length === 9) {
+        allowedSubmitTins.add(t);
+        allowedReadTins.add(t);
+      }
     }
   } else {
     const { data: permClients } = await admin
@@ -232,20 +271,27 @@ async function authorizeCallerForEis(
     const editableIds = (permClients || [])
       .filter((p: any) => p?.permissions?.edit_transactions === true)
       .map((p: any) => String(p.client_id));
-    if (editableIds.length > 0) {
+    const readableIds = (permClients || [])
+      .filter((p: any) => p?.permissions?.edit_transactions === true || p?.permissions?.view_reports === true || p?.permissions?.read === true)
+      .map((p: any) => String(p.client_id));
+    if (readableIds.length > 0) {
       const { data: sharedRows } = await admin
         .from('clients')
-        .select('tin')
-        .eq('user_id', ownerId)
-        .in('id', editableIds);
+        .select('id, tin')
+        .in('user_id', linkedOwnerIds.length > 0 ? linkedOwnerIds : [ownerId])
+        .in('id', readableIds);
+      const editableSet = new Set(editableIds);
       for (const c of sharedRows || []) {
         const t = normalizeTin9(c.tin);
-        if (t.length === 9) allowedTins.add(t);
+        if (t.length === 9) {
+          allowedReadTins.add(t);
+          if (editableSet.has(String(c.id))) allowedSubmitTins.add(t);
+        }
       }
     }
   }
 
-  return { callerId, ownerId, isAdmin, allowedTins };
+  return { callerId, ownerId, isAdmin, allowedSubmitTins, allowedReadTins };
 }
 
 async function handleSubmit(
@@ -300,13 +346,13 @@ async function handleInquiry(env: Env, ids: string[], secrets: { appKey: string;
 }
 
 serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { status: 200, headers: corsHeaders });
-  if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+  if (req.method === 'OPTIONS') return new Response('ok', { status: 200, headers: getCorsHeaders(req) });
+  if (req.method !== 'POST') return json(req, { error: 'Method not allowed' }, 405);
 
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!supabaseUrl || !serviceRoleKey) {
-    return json({ error: 'Server configuration is incomplete' }, 500);
+    return json(req, { error: 'Server configuration is incomplete' }, 500);
   }
   const admin = createClient(supabaseUrl, serviceRoleKey, {
     auth: { autoRefreshToken: false, persistSession: false },
@@ -317,7 +363,7 @@ serve(async (req) => {
     const configuredEnv: Env = Deno.env.get('EIS_ENVIRONMENT') === 'production' ? 'production' : 'sandbox';
     const requestedEnv = body?.environment === 'production' ? 'production' : 'sandbox';
     if (requestedEnv === 'production' && configuredEnv !== 'production') {
-      return json({ error: 'Production EIS environment is not enabled on this server.' }, 403);
+      return json(req, { error: 'Production EIS environment is not enabled on this server.' }, 403);
     }
     const env: Env = requestedEnv;
 
@@ -327,7 +373,7 @@ serve(async (req) => {
     const privateJwkRaw = Deno.env.get('EIS_SIGNING_PRIVATE_JWK');
     const birJwkRaw = Deno.env.get('EIS_BIR_PUBLIC_JWK');
     if (!appKey || !privateJwkRaw || !birJwkRaw) {
-      return json({ error: 'EIS secrets not configured (EIS_APP_KEY, EIS_SIGNING_PRIVATE_JWK, EIS_BIR_PUBLIC_JWK)' }, 500);
+      return json(req, { error: 'EIS secrets not configured (EIS_APP_KEY, EIS_SIGNING_PRIVATE_JWK, EIS_BIR_PUBLIC_JWK)' }, 500);
     }
     const privateJwk = JSON.parse(privateJwkRaw);
     const birJwk = JSON.parse(birJwkRaw);
@@ -337,30 +383,47 @@ serve(async (req) => {
     let result: any;
     if (body.action === 'submit') {
       const invoices: any[] = Array.isArray(body.payload?.invoices) ? body.payload.invoices : [];
-      if (!authz.isAdmin) {
-        for (const inv of invoices) {
-          const sellerTin = extractInvoiceSellerTin9(inv);
-          if (!sellerTin || !authz.allowedTins.has(sellerTin)) {
-            return json(
-              { error: 'Forbidden: invoice Seller TIN does not match an authorized client workspace.' },
-              403,
-            );
-          }
+      for (const inv of invoices) {
+        const { tin9, conflict } = extractInvoiceSellerTin9(inv);
+        if (conflict) {
+          return json(req, { error: 'Rejected: conflicting Seller TIN fields in invoice payload.' }, 400);
+        }
+        if (!authz.isAdmin && (!tin9 || !authz.allowedSubmitTins.has(tin9))) {
+          return json(
+            req,
+            { error: 'Forbidden: invoice Seller.TIN does not match an authorized client workspace.' },
+            403,
+          );
         }
       }
       result = await handleSubmit(env, invoices, secrets);
     } else if (body.action === 'inquiry') {
-      result = await handleInquiry(env, body.payload?.eisUniqueIds || [], { appKey, birJwk });
+      const ids: string[] = Array.isArray(body.payload?.eisUniqueIds)
+        ? body.payload.eisUniqueIds.map((x: unknown) => String(x || '').trim())
+        : [];
+      for (const id of ids) {
+        if (!EIS_UNIQUE_ID_RE.test(id)) {
+          return json(req, { error: 'Invalid EIS Unique ID format in inquiry request.' }, 400);
+        }
+        if (!authz.isAdmin && !authz.allowedReadTins.has(id.slice(0, 9))) {
+          return json(
+            req,
+            { error: 'Forbidden: EIS Unique ID does not belong to an authorized client workspace.' },
+            403,
+          );
+        }
+      }
+      result = await handleInquiry(env, ids, { appKey, birJwk });
     } else if (body.action === 'auth-test') {
       await authenticateEis(env, appKey, birJwk);
       result = { ok: true, message: 'Authenticated to EIS ' + env };
     } else {
-      return json({ error: 'Unknown action: ' + String(body.action || '') }, 400);
+      return json(req, { error: 'Unknown action: ' + String(body.action || '') }, 400);
     }
 
-    return json(result, 200);
+    return json(req, result, 200);
   } catch (e: any) {
     const status = typeof e?.status === 'number' ? e.status : 500;
-    return json({ error: e?.message || String(e) }, status);
+    return json(req, { error: e?.message || String(e) }, status);
   }
 });

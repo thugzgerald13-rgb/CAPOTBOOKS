@@ -36,6 +36,9 @@ interface AuthCaller {
 const JSON_HEADERS = { 'Content-Type': 'application/json; charset=utf-8' };
 const ALLOWED_BUCKETS = new Set(['client-files', 'receipts']);
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB hard server cap per object
+const MAX_RECEIPT_BYTES = 5 * 1024 * 1024; // 5 MB cap per payment receipt
+const MAX_RECEIPTS_PER_USER = 25;
+const MAX_RECEIPTS_TOTAL_BYTES = 50 * 1024 * 1024; // 50 MB total receipts per user
 const MAX_SIGN_TTL_SEC = 900; // 15 minutes max for signed download URLs
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -49,17 +52,17 @@ const SAFE_INLINE_MIMES = new Set([
   'application/pdf',
 ]);
 
+// Fallback per-isolate signing secret when SUPABASE_JWT_SECRET / R2_SIGNING_SECRET is not set.
+let ephemeralSigningSecret: Uint8Array | null = null;
 function getSigningSecretBytes(env: Env): Uint8Array {
   const configured = env.R2_SIGNING_SECRET || env.SUPABASE_JWT_SECRET;
   if (configured && configured.length >= 16) {
     return new TextEncoder().encode(`capot-r2-url-v1:${configured}`);
   }
-  throw new Error('Configure R2_SIGNING_SECRET or SUPABASE_JWT_SECRET to sign download URLs.');
-}
-
-function hasStableSigningSecret(env: Env): boolean {
-  const configured = env.R2_SIGNING_SECRET || env.SUPABASE_JWT_SECRET;
-  return Boolean(configured && configured.length >= 16);
+  if (!ephemeralSigningSecret) {
+    ephemeralSigningSecret = crypto.getRandomValues(new Uint8Array(32));
+  }
+  return ephemeralSigningSecret;
 }
 
 function json(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
@@ -195,18 +198,30 @@ async function fetchCallerEntitlements(caller: AuthCaller, env: Env): Promise<an
   return res.json().catch(() => null);
 }
 
+async function isCallerBlocked(caller: AuthCaller, env: Env): Promise<boolean> {
+  const cfg = getSupabaseRestConfig(env);
+  if (!cfg) return true;
+  const res = await fetch(
+    `${cfg.baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.sub)}&select=blocked`,
+    { headers: { apikey: cfg.anonKey, Authorization: `Bearer ${caller.token}` } },
+  );
+  if (!res.ok) return false;
+  const rows: any[] = await res.json().catch(() => []);
+  return Array.isArray(rows) && rows[0]?.blocked === true;
+}
+
 async function isCallerServerAdmin(caller: AuthCaller, env: Env): Promise<boolean> {
   const ent = await fetchCallerEntitlements(caller, env);
   if (ent && ent.is_admin === true) return true;
   const cfg = getSupabaseRestConfig(env);
   if (!cfg) return false;
   const res = await fetch(
-    `${cfg.baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.sub)}&select=role`,
+    `${cfg.baseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.sub)}&select=role,blocked`,
     { headers: { apikey: cfg.anonKey, Authorization: `Bearer ${caller.token}` } },
   );
   if (!res.ok) return false;
   const rows: any[] = await res.json().catch(() => []);
-  return Array.isArray(rows) && rows[0]?.role === 'admin';
+  return Array.isArray(rows) && rows[0]?.role === 'admin' && rows[0]?.blocked !== true;
 }
 
 async function canCallerAccessClient(
@@ -217,6 +232,29 @@ async function canCallerAccessClient(
 ): Promise<boolean> {
   const cfg = getSupabaseRestConfig(env);
   if (!cfg) return false;
+
+  if (await isCallerBlocked(caller, env)) return false;
+
+  // Prefer granular UI-scoped file permission RPC when deployed
+  const uiAction = permission === 'read' ? 'view' : permission === 'edit_transactions' ? 'create' : 'delete';
+  const uiRpcRes = await fetch(`${cfg.baseUrl}/rest/v1/rpc/can_access_client_ui_operation`, {
+    method: 'POST',
+    headers: {
+      apikey: cfg.anonKey,
+      Authorization: `Bearer ${caller.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      p_client_id: clientId,
+      p_module: 'files',
+      p_action: uiAction,
+      p_base_permission: permission,
+    }),
+  });
+  if (uiRpcRes.ok) {
+    const allowed = await uiRpcRes.json().catch(() => false);
+    return allowed === true;
+  }
 
   const rpcRes = await fetch(`${cfg.baseUrl}/rest/v1/rpc/can_access_client_operation`, {
     method: 'POST',
@@ -250,18 +288,34 @@ async function canCallerAccessClient(
   return false;
 }
 
-async function hasActiveStorageEntitlement(caller: AuthCaller, env: Env): Promise<boolean> {
+async function getStorageEntitlement(caller: AuthCaller, env: Env): Promise<{ allowed: boolean; isAdmin: boolean; limitBytes: number }> {
   const ent = await fetchCallerEntitlements(caller, env);
-  if (!ent) return false; // Fail closed when entitlements cannot be verified
-  if (ent.is_admin === true) return true;
+  if (!ent) return { allowed: false, isAdmin: false, limitBytes: 0 };
+  if (ent.is_admin === true) return { allowed: true, isAdmin: true, limitBytes: Number.MAX_SAFE_INTEGER };
   const serverNow = ent.server_now ? new Date(ent.server_now).getTime() : Date.now();
   const trialActive = Boolean(ent.trial_ends_at) && new Date(ent.trial_ends_at).getTime() > serverNow;
   const paidModules = Array.isArray(ent.modules)
     ? ent.modules.filter((m: any) => !m?.expires_at || new Date(m.expires_at).getTime() > serverNow)
     : [];
-  if (!trialActive && paidModules.length === 0) return false;
-  if (typeof ent.storage_limit_gb === 'number' && ent.storage_limit_gb <= 0) return false;
-  return true;
+  if (!trialActive && paidModules.length === 0) return { allowed: false, isAdmin: false, limitBytes: 0 };
+  const limitGb = typeof ent.storage_limit_gb === 'number' ? ent.storage_limit_gb : 2;
+  if (limitGb <= 0) return { allowed: false, isAdmin: false, limitBytes: 0 };
+  return { allowed: true, isAdmin: false, limitBytes: Math.floor(limitGb * 1024 * 1024 * 1024) };
+}
+
+async function computePrefixUsage(bucket: R2Bucket, prefix: string): Promise<{ count: number; bytes: number }> {
+  let cursor: string | undefined;
+  let count = 0;
+  let bytes = 0;
+  do {
+    const page = await bucket.list({ prefix, cursor, limit: 1000 });
+    for (const obj of page.objects) {
+      count += 1;
+      bytes += obj.size || 0;
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return { count, bytes };
 }
 
 async function authorizeBucketOperation(
@@ -285,8 +339,8 @@ async function authorizeBucketOperation(
       return { ok: false, status: 403, error: 'Forbidden: insufficient client workspace permissions.' };
     }
     if (op === 'write') {
-      const storageAllowed = await hasActiveStorageEntitlement(caller, env);
-      if (!storageAllowed) {
+      const storageEnt = await getStorageEntitlement(caller, env);
+      if (!storageEnt.allowed) {
         return { ok: false, status: 403, error: 'Cloud file uploads require an active trial or paid plan.' };
       }
     }
@@ -294,6 +348,9 @@ async function authorizeBucketOperation(
   }
 
   if (bucket === 'receipts') {
+    if (await isCallerBlocked(caller, env)) {
+      return { ok: false, status: 403, error: 'Forbidden: account access is blocked.' };
+    }
     if (op === 'write') {
       if (scopeId !== caller.sub) {
         return { ok: false, status: 403, error: 'Forbidden: payment receipts must be uploaded under your own user ID.' };
@@ -394,9 +451,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   if ((method === 'GET' || method === 'HEAD') && !extractBearerToken(request)) {
     const expParam = url.searchParams.get('exp');
     const sigParam = url.searchParams.get('sig');
-    if (!hasStableSigningSecret(env)) {
-      return json({ error: 'Signed downloads are unavailable until R2_SIGNING_SECRET or SUPABASE_JWT_SECRET is configured.' }, 503);
-    }
     if (!expParam || !sigParam || !(await verifyObjectDownloadSig(r2Key, expParam, sigParam, env))) {
       return json({ error: 'Unauthorized.' }, 401);
     }
@@ -410,9 +464,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
     // ---- Mint short-lived signed GET URL (POST + X-R2-Action: sign) ----
     if (method === 'POST' && request.headers.get('X-R2-Action') === 'sign') {
-      if (!hasStableSigningSecret(env)) {
-        return json({ error: 'Signed downloads are unavailable until R2_SIGNING_SECRET or SUPABASE_JWT_SECRET is configured.' }, 503);
-      }
       const authz = await authorizeBucketOperation(caller, bucket, key, 'read', env);
       if (!authz.ok) return json({ error: authz.error }, authz.status);
       const body: any = await request.json().catch(() => ({}));
@@ -441,28 +492,56 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
     // ---- Upload ----
     if (method === 'PUT' || method === 'POST') {
+      const effectiveMaxBytes = bucket === 'receipts' ? MAX_RECEIPT_BYTES : MAX_UPLOAD_BYTES;
       const declaredLen = Number(request.headers.get('Content-Length') || 0);
-      if (declaredLen > MAX_UPLOAD_BYTES) {
-        return json({ error: 'File exceeds 25 MB upload limit.' }, 413);
-      }
-      // Prevent silently overwriting payment receipts unless the caller is a verified server admin
-      if (bucket === 'receipts') {
-        const existing = await env.FILES.head(r2Key);
-        if (existing) {
-          const isAdmin = await isCallerServerAdmin(caller, env);
-          if (!isAdmin || request.headers.get('X-Upsert') !== 'true') {
-            return json({ error: 'Receipt already exists and cannot be overwritten.' }, 409);
-          }
-        }
-      }
-      const bytes = await readBoundedBody(request, MAX_UPLOAD_BYTES);
-      if (bytes === null) {
-        return json({ error: 'File exceeds 25 MB upload limit.' }, 413);
+      if (declaredLen > effectiveMaxBytes) {
+        return json(
+          { error: bucket === 'receipts' ? 'Payment receipt exceeds 5 MB upload limit.' : 'File exceeds 25 MB upload limit.' },
+          413,
+        );
       }
       const rawContentType = (request.headers.get('Content-Type') || 'application/octet-stream')
         .split(';')[0]
         .trim()
         .toLowerCase();
+
+      if (bucket === 'receipts') {
+        if (!SAFE_INLINE_MIMES.has(rawContentType)) {
+          return json({ error: 'Payment receipts must be a JPEG, PNG, WebP, GIF, or PDF file.' }, 415);
+        }
+        const existing = await env.FILES.head(r2Key);
+        const isAdmin = await isCallerServerAdmin(caller, env);
+        if (existing) {
+          if (!isAdmin || request.headers.get('X-Upsert') !== 'true') {
+            return json({ error: 'Receipt already exists and cannot be overwritten.' }, 409);
+          }
+        } else if (!isAdmin) {
+          const usage = await computePrefixUsage(env.FILES, `receipts/${caller.sub}/`);
+          if (usage.count >= MAX_RECEIPTS_PER_USER || usage.bytes + declaredLen > MAX_RECEIPTS_TOTAL_BYTES) {
+            return json({ error: 'Payment receipt storage quota reached. Contact support if you need additional uploads.' }, 413);
+          }
+        }
+      }
+
+      const bytes = await readBoundedBody(request, effectiveMaxBytes);
+      if (bytes === null) {
+        return json(
+          { error: bucket === 'receipts' ? 'Payment receipt exceeds 5 MB upload limit.' : 'File exceeds 25 MB upload limit.' },
+          413,
+        );
+      }
+
+      if (bucket === 'client-files') {
+        const storageEnt = await getStorageEntitlement(caller, env);
+        if (!storageEnt.isAdmin && storageEnt.limitBytes > 0) {
+          const scopeId = key.slice(0, key.indexOf('/'));
+          const usage = await computePrefixUsage(env.FILES, `client-files/${scopeId}/`);
+          if (usage.bytes + bytes.byteLength > storageEnt.limitBytes) {
+            return json({ error: 'Storage quota exceeded for your current plan. Upgrade or add a Storage Pack to continue.' }, 413);
+          }
+        }
+      }
+
       const storedContentType = SAFE_INLINE_MIMES.has(rawContentType) || rawContentType === 'application/gzip'
         ? rawContentType
         : 'application/octet-stream';

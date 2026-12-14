@@ -3,18 +3,12 @@
  *
  * Three jobs:
  *  1. Persist the normalized delta-sync rows + per-client watermark cursor so
- *     a page refresh does NOT trigger a full re-download (the current
- *     `deltaSyncCache` is an in-memory Map that dies on reload).
+ *     a page refresh does NOT trigger a full re-download.
  *  2. Offline dirty-write queue: mutations written while offline are flushed
- *     when connectivity returns.
+ *     when connectivity returns, with retry tracking and 4xx dead-letter
+ *     quarantine so one invalid row cannot head-of-line block later writes.
  *  3. Storage blob cache: signed-URL downloads (attachments, PDFs, scans) are
  *     cached locally so repeat views cost zero egress.
- *
- * Metrics (cache-hit bytes vs network bytes) are tracked here too so you can
- * verify the egress savings from the Diagnostics tab.
- *
- * Drop this file at src/db/localDb.ts. Requires dexie@^4 (already in your
- * package.json). No other changes needed to compile this file.
  */
 import Dexie, { type Table } from 'dexie';
 
@@ -35,13 +29,16 @@ interface MetaEntry {
   value: unknown;
 }
 
-interface DirtyEntry {
+export interface DirtyEntry {
   id?: number;
   table: string;
   client_id: string;
   op: 'put' | 'delete';
   row: unknown;          // full row for put; { id } for delete
   createdAt: number;
+  retryCount?: number;
+  lastError?: string;
+  quarantined?: boolean;
 }
 
 interface BlobEntry {
@@ -52,11 +49,20 @@ interface BlobEntry {
   fetchedAt: number;
 }
 
+interface QueryCacheEntry {
+  key: string;
+  table: string;          // for invalidation, e.g. 'sales' | 'purchases'
+  client_id: string;
+  fetchedAt: number;
+  payload: unknown;       // { rows, total } or whatever the caller stores
+}
+
 class CapotLocalDb extends Dexie {
   cachedRows!: Table<CachedRow, [string, string]>; // compound PK [table+id]
   meta!: Table<MetaEntry, string>;
   dirtyQueue!: Table<DirtyEntry, number>;
   blobs!: Table<BlobEntry, string>;
+  queryCache!: Table<QueryCacheEntry, string>;
 
   constructor() {
     super('capot-local-v1');
@@ -77,14 +83,7 @@ class CapotLocalDb extends Dexie {
 export const localDb = new CapotLocalDb();
 
 // ---------------------------------------------------------------------------
-// Cache schema versioning. The delta-sync cache stores full rows in
-// IndexedDB keyed by [table+id]. A row that is DELETED from Supabase has no
-// `updated_at`, so a `gte(cursor)` delta query can never discover its removal
-// — the stale copy survives in IndexedDB forever and "comes back" on every
-// refresh (this is exactly the duplicated-account-title bug). Bump this
-// constant whenever the cache shape changes or a stale-cache bug is fixed;
-// validateCacheSchema() will then wipe every cached row + every watermark
-// cursor once, forcing one clean full re-sync from the authoritative tables.
+// Cache schema versioning
 // ---------------------------------------------------------------------------
 export const CACHE_SCHEMA_VERSION = '2';
 const VERSION_KEY = 'cache_schema_version';
@@ -94,16 +93,32 @@ export async function validateCacheSchema(): Promise<boolean> {
     const entry = await localDb.meta.get(VERSION_KEY);
     const stored = entry?.value as string | undefined;
     if (stored === CACHE_SCHEMA_VERSION) return false;
-    // Wipe everything cached: rows (all tables/clients) and watermark cursors.
     await localDb.cachedRows.clear();
     await localDb.meta.where('key').startsWith('watermark:').delete();
-    // Also drop the read-through query cache if present (best-effort).
-    try { await (localDb as any).queryCache?.clear(); } catch { /* older schema */ }
+    try { await localDb.queryCache.clear(); } catch { /* older schema */ }
     await localDb.meta.put({ key: VERSION_KEY, value: CACHE_SCHEMA_VERSION });
     return true;
   } catch (e) {
     console.warn('[localDb] validateCacheSchema failed (non-fatal)', e);
     return false;
+  }
+}
+
+/**
+ * Wipe all tenant-scoped local stores on sign-out or user switch so no cached
+ * rows, blobs, queries, or pending offline writes leak across accounts.
+ */
+export async function clearAllLocalDb(): Promise<void> {
+  try {
+    await Promise.allSettled([
+      localDb.cachedRows.clear(),
+      localDb.dirtyQueue.clear(),
+      localDb.blobs.clear(),
+      localDb.queryCache.clear(),
+      localDb.meta.where('key').startsWith('watermark:').delete(),
+    ]);
+  } catch (e) {
+    console.warn('[localDb] clearAllLocalDb failed (non-fatal)', e);
   }
 }
 
@@ -182,23 +197,49 @@ export async function clearCachedRows(clientId?: string): Promise<void> {
 // 2. Offline dirty-write queue
 // ---------------------------------------------------------------------------
 
+const MAX_DIRTY_RETRIES = 5;
+
+function isPermanentClientError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as Record<string, any>;
+  const status = Number(e.status ?? e.statusCode ?? 0);
+  if (status >= 400 && status < 500 && status !== 408 && status !== 429) return true;
+  const code = String(e.code || '');
+  // Postgres RLS (42501), check/unique/FK/not-null violations (23xxx), invalid input (22xxx), PostgREST 4xx (PGRST1xx/2xx)
+  if (code === '42501' || code.startsWith('23') || code.startsWith('22') || code.startsWith('PGRST')) {
+    return true;
+  }
+  return false;
+}
+
 export async function queueDirtyWrite(table: string, clientId: string, op: 'put' | 'delete', row: unknown): Promise<void> {
-  await localDb.dirtyQueue.add({ table, client_id: clientId, op, row, createdAt: Date.now() });
+  await localDb.dirtyQueue.add({
+    table,
+    client_id: clientId,
+    op,
+    row,
+    createdAt: Date.now(),
+    retryCount: 0,
+    quarantined: false,
+  });
 }
 
 export async function pendingDirtyCount(): Promise<number> {
-  return localDb.dirtyQueue.count();
+  const all = await localDb.dirtyQueue.toArray();
+  return all.filter(e => !e.quarantined).length;
 }
 
 /**
  * Drain the queue. `flushOne` receives each entry and must perform the actual
- * Supabase write; entries that throw are left in the queue for the next flush.
- * Returns the number flushed.
+ * Supabase write. Transient network errors pause flushing (preserving order);
+ * permanent 4xx/RLS errors or entries exceeding MAX_DIRTY_RETRIES are
+ * quarantined so they do not head-of-line block subsequent offline writes.
  */
 export async function flushDirtyQueue(
-  flushOne: (entry: { table: string; client_id: string; op: 'put' | 'delete'; row: unknown }) => Promise<void>
+  flushOne: (entry: { table: string; client_id: string; op: 'put' | 'delete'; row: unknown }) => Promise<void>,
+  onQuarantine?: (entry: DirtyEntry, error: unknown) => void,
 ): Promise<number> {
-  const pending = await localDb.dirtyQueue.orderBy('createdAt').toArray();
+  const pending = (await localDb.dirtyQueue.orderBy('createdAt').toArray()).filter(e => !e.quarantined);
   let flushed = 0;
   for (const entry of pending) {
     try {
@@ -206,7 +247,23 @@ export async function flushDirtyQueue(
       if (entry.id != null) await localDb.dirtyQueue.delete(entry.id);
       flushed++;
     } catch (e) {
-      // leave in queue, stop flushing — preserves ordering
+      const nextRetries = (entry.retryCount ?? 0) + 1;
+      const errMsg = e instanceof Error ? e.message : String(e);
+      if (isPermanentClientError(e) || nextRetries >= MAX_DIRTY_RETRIES) {
+        if (entry.id != null) {
+          await localDb.dirtyQueue.update(entry.id, {
+            retryCount: nextRetries,
+            lastError: errMsg,
+            quarantined: true,
+          });
+        }
+        console.warn('[localDb] quarantined rejected offline write:', entry.table, entry.id, errMsg);
+        onQuarantine?.(entry, e);
+        continue;
+      }
+      if (entry.id != null) {
+        await localDb.dirtyQueue.update(entry.id, { retryCount: nextRetries, lastError: errMsg });
+      }
       console.warn('[localDb] flush stalled at', entry.table, entry.id, e);
       break;
     }
@@ -223,7 +280,6 @@ const BLOB_MAX_BYTES = 250 * 1024 * 1024; // 250 MB local cap — evict LRU-ish 
 export async function getCachedBlob(storagePath: string): Promise<Blob | null> {
   const entry = await localDb.blobs.get(storagePath);
   if (!entry) return null;
-  // touch fetchedAt so it survives LRU eviction
   await localDb.blobs.put({ ...entry, fetchedAt: Date.now() });
   return entry.blob;
 }
@@ -231,7 +287,6 @@ export async function getCachedBlob(storagePath: string): Promise<Blob | null> {
 export async function putCachedBlob(storagePath: string, blob: Blob): Promise<void> {
   const total = (await localDb.blobs.toArray()).reduce((s, b) => s + b.size, 0);
   if (total + blob.size > BLOB_MAX_BYTES) {
-    // evict oldest until we fit
     const oldest = await localDb.blobs.orderBy('fetchedAt').toArray();
     let acc = total;
     for (const b of oldest) {
@@ -254,28 +309,17 @@ export async function evictBlob(storagePath: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------
 // 5. Read-through query-result cache (Sales pages, History months, etc.)
-//    Keyed by an arbitrary string; invalidated by table on any mutation.
 // ---------------------------------------------------------------------------
-
-interface QueryCacheEntry {
-  key: string;
-  table: string;          // for invalidation, e.g. 'sales' | 'purchases'
-  client_id: string;
-  fetchedAt: number;
-  payload: unknown;       // { rows, total } or whatever the caller stores
-}
 
 /** Cache a query result under an arbitrary key (e.g. `sales:<client>:page:3`). */
 export async function cacheQuery(key: string, table: string, clientId: string, payload: unknown): Promise<void> {
-  await (localDb as any).queryCache.put({ key, table, client_id: clientId, fetchedAt: Date.now(), payload });
+  await localDb.queryCache.put({ key, table, client_id: clientId, fetchedAt: Date.now(), payload });
 }
 
 /** Retrieve a cached query; returns null on miss or if older than maxAgeMs. */
 export async function getCachedQuery<T = unknown>(key: string, maxAgeMs?: number): Promise<T | null> {
-  const entry = await (localDb as any).queryCache.get(key) as QueryCacheEntry | undefined;
+  const entry = await localDb.queryCache.get(key);
   if (!entry) return null;
   if (maxAgeMs && Date.now() - entry.fetchedAt > maxAgeMs) return null;
   recordCacheHit(estimatePayloadBytes(entry.payload));
@@ -284,12 +328,11 @@ export async function getCachedQuery<T = unknown>(key: string, maxAgeMs?: number
 
 /** Invalidate all cached queries for a table (and optionally one client). */
 export async function invalidateQueries(table: string, clientId?: string): Promise<void> {
-  let coll = (localDb as any).queryCache.where('table').equals(table);
+  const coll = localDb.queryCache.where('table').equals(table);
   if (clientId) {
-    // Dexie compound-ish filter: get keys then bulkDelete
     const entries = await coll.toArray();
     const keys = entries.filter((e: QueryCacheEntry) => e.client_id === clientId).map((e: QueryCacheEntry) => e.key);
-    await (localDb as any).queryCache.bulkDelete(keys);
+    await localDb.queryCache.bulkDelete(keys);
   } else {
     await coll.delete();
   }
@@ -299,6 +342,7 @@ function estimatePayloadBytes(p: unknown): number {
   try { return JSON.stringify(p).length; } catch { return 0; }
 }
 
+// ---------------------------------------------------------------------------
 // 4. Egress metrics (expose in Diagnostics tab)
 // ---------------------------------------------------------------------------
 

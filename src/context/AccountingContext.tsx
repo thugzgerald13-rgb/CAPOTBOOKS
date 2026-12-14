@@ -37,10 +37,10 @@ import { buildSeededPlData, normalizeIndustry } from '../lib/incomeStatementTemp
 import { buildSeededBsData } from '../lib/balanceSheetTemplates';
 import {
   getCachedCursor, setCachedCursor, clearCachedCursor, putCachedRows, getCachedRows,
-  applyCachedRowDelta, clearCachedRows, queueDirtyWrite, flushDirtyQueue,
+  applyCachedRowDelta, clearCachedRows, clearAllLocalDb, queueDirtyWrite, flushDirtyQueue,
   pendingDirtyCount, recordCacheHit, invalidateQueries, validateCacheSchema,
 } from '../db/localDb';
-import { getCache, setCache, broadcastInvalidate } from '../lib/cacheDB';
+import { getCache, setCache, clearAllCache, broadcastInvalidate, setupCacheInvalidationListener } from '../lib/cacheDB';
 import { loadPreselectedOnboardingCategory } from '../components/LandingPage';
 import { logAudit } from '../lib/accessControl';
 
@@ -623,11 +623,115 @@ export const clearNormalizedClientCache = (clientId?: string) => {
   if (clientId) deltaSyncCache.delete(clientId);
   else deltaSyncCache.clear();
   clearCachedRows(clientId).catch(() => {}); // best-effort
+  // Clear 5-min TTL capot_cache as well so manual sync never serves stale cachedFullFetch tables.
+  clearAllCache().catch(() => {});
   // History and other period-scoped screens have their own read-through
   // query cache. Never let an authoritative re-sync leave those views stale.
   invalidateQueries('purchases', clientId).catch(() => {});
   invalidateQueries('sales', clientId).catch(() => {});
 };
+
+/**
+ * Wipe all tenant-scoped in-memory, IndexedDB, and localStorage caches on
+ * sign-out or user switch so zero financial records or offline writes leak
+ * across accounts on shared devices.
+ */
+export const clearAllLocalTenantCaches = () => {
+  deltaSyncCache.clear();
+  clearAllLocalDb().catch(() => {});
+  clearAllCache().catch(() => {});
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (
+        k === 'capot.lastClientId' ||
+        k === 'billingPartialCache' ||
+        k === 'clientProfileFlags' ||
+        k.startsWith('capot.branding.') ||
+        k.startsWith('capot.taxSetup.') ||
+        k.startsWith('capot.billingPartial.') ||
+        k.startsWith('capot.clientFlags.')
+      ) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach(k => localStorage.removeItem(k));
+  } catch { /* ignore storage errors */ }
+};
+
+const mapPurchaseRow = (r: any, fallbackCreatedAt?: string) => ({
+  id: Number(r.id) || r.id,
+  createdAt: r.created_at || fallbackCreatedAt || undefined,
+  datMonthYear: r.dat_month_year || '',
+  date: rowDate(r.date),
+  paymentMethod: r.payment_method || '',
+  checkNumber: r.check_number,
+  bankName: r.bank_name,
+  invoiceNo: r.invoice_no || '',
+  supplierName: r.supplier_name || '',
+  supplierAddress: r.supplier_address || '',
+  supplierTin: r.supplier_tin || '',
+  amount: Number(r.amount || 0),
+  vatType: r.vat_type || '',
+  accountTitle: r.account_title || '',
+  transactionDetails: r.transaction_details,
+  inputTax: Number(r.input_tax || 0),
+  exemptAmount: Number(r.exempt_amount || 0),
+  zeroRatedAmount: Number(r.zero_rated_amount || 0),
+  entrySource: r.entry_source || undefined,
+  attachment: r.attachment_name ? {
+    name: r.attachment_name,
+    type: r.attachment_type || '',
+    originalType: r.attachment_original_type || r.attachment_type || '',
+    size: Number(r.attachment_size || 0),
+    originalSize: Number(r.attachment_original_size || r.attachment_size || 0),
+    compression: r.attachment_compression as any,
+    content: '',
+    storagePath: r.attachment_storage_path,
+  } : undefined,
+  withholdingOption: r.withholding_option as any,
+  atcCode: r.atc_code,
+  whtRate: r.wht_rate == null ? null : Number(r.wht_rate),
+  whtAmount: r.wht_amount == null ? undefined : Number(r.wht_amount),
+  ...(Array.isArray(r.payment_entries) && r.payment_entries.length > 1
+    ? { paymentEntries: r.payment_entries, otherPaymentEntries: r.payment_entries }
+    : {}),
+});
+
+const mapSaleRow = (r: any) => ({
+  id: Number(r.id) || r.id,
+  datMonthYear: r.dat_month_year || '',
+  date: rowDate(r.date),
+  ref: r.ref || '',
+  paymentType: r.payment_type || '',
+  buyerTin: r.buyer_tin || '',
+  buyerName: r.buyer_name || '',
+  buyerAddress: r.buyer_address || '',
+  vatType: r.vat_type || '',
+  amount: Number(r.amount || 0),
+  netOfVat: Number(r.net_of_vat || 0),
+  outputTax: Number(r.output_tax || 0),
+  exemptAmount: Number(r.exempt_amount || 0),
+  zeroRatedAmount: Number(r.zero_rated_amount || 0),
+  incomeType: r.income_type || '',
+  desc: r.description || '',
+  attachment: r.attachment_name ? {
+    name: r.attachment_name,
+    type: r.attachment_type || '',
+    originalType: r.attachment_original_type || r.attachment_type || '',
+    size: Number(r.attachment_size || 0),
+    originalSize: Number(r.attachment_original_size || r.attachment_size || 0),
+    compression: r.attachment_compression || null,
+    content: '',
+    storagePath: r.attachment_storage_path,
+  } : undefined,
+  withholdingOption: r.withholding_option as any,
+  atcCode: r.atc_code || undefined,
+  whtRate: r.wht_rate == null ? undefined : Number(r.wht_rate),
+  whtAmount: r.wht_amount == null ? undefined : Number(r.wht_amount),
+});
 
 /** Keep the browser-side cache aligned with a confirmed Supabase mutation.
  * The UI state is updated by the caller, but IndexedDB/in-memory cache must
@@ -668,6 +772,13 @@ const recordNormalizedMutation = async (
 
 // Offline write queue: mutations that fail while offline are persisted to
 // IndexedDB and flushed (in order) when the browser fires `online`.
+const isLikelyNetworkError = (e: unknown): boolean => {
+  if (!navigator.onLine) return true;
+  if (e instanceof TypeError) return true;
+  const msg = String((e as any)?.message || '').toLowerCase();
+  return msg.includes('failed to fetch') || msg.includes('networkerror') || msg.includes('load failed');
+};
+
 const withOfflineQueue = async (
   table: string,
   clientId: string,
@@ -678,7 +789,7 @@ const withOfflineQueue = async (
   try {
     await doWrite();
   } catch (e) {
-    if (!navigator.onLine) {
+    if (isLikelyNetworkError(e)) {
       await queueDirtyWrite(table, clientId, op, row);
       console.info('[localDb] queued offline write to', table);
       return;
@@ -700,23 +811,43 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   // A fresh tab therefore performs a full fetch for the delta tables. Realtime
   // plus in-memory deltas are used only after that authoritative load.
 
-  const deltaQueryPromises = DELTA_SYNC_TABLES.map(({ table, columns }) => {
-    let query = supabase.from(table).select(`${columns},updated_at`).eq('client_id', clientId);
-    if (cacheEntry) query = query.gte('updated_at', cacheEntry.cursor);
-    return query;
-  });
+  const PAGE_SIZE = 1000;
+  const fetchAllRows = async (
+    table: string,
+    columns: string,
+    sinceCursor?: string,
+  ): Promise<{ data: any[]; error: any }> => {
+    const all: any[] = [];
+    let offset = 0;
+    while (true) {
+      let query = supabase
+        .from(table)
+        .select(columns)
+        .eq('client_id', clientId)
+        .order('id', { ascending: true })
+        .range(offset, offset + PAGE_SIZE - 1);
+      if (sinceCursor) query = query.gte('updated_at', sinceCursor);
+      const { data, error } = await query;
+      if (error) return { data: all, error };
+      const batch = data || [];
+      all.push(...batch);
+      if (batch.length < PAGE_SIZE) break;
+      offset += PAGE_SIZE;
+    }
+    return { data: all, error: null };
+  };
 
-  // These 11 tables are lower-volume/lower-churn (settings, folders,
-  // deadlines, etc.) and aren't covered by the Realtime subscription, so
-  // they're kept as plain full fetches - already column-trimmed above.
-  // Cache each in IndexedDB (5-min TTL) so repeated page loads don't
-  // re-download them; any save to a table drops its cache (see
-  // recordNormalizedMutation below).
+  const deltaQueryPromises = DELTA_SYNC_TABLES.map(({ table, columns }) =>
+    fetchAllRows(table, `${columns},updated_at`, cacheEntry?.cursor)
+  );
+
+  // Lower-churn tables cached in IndexedDB (5-min TTL); paginated so active
+  // clients never silently truncate at PostgREST's 1,000-row default limit.
   const cachedFullFetch = async (table: string, columns: string) => {
     const key = `client:${clientId}:${table}:full`;
-    const hit = await getCache<any[]>(key);
+    const hit = await getCache<any[]>(key).catch(() => null);
     if (hit) return { data: hit, error: null };
-    const res = await supabase.from(table).select(columns).eq('client_id', clientId);
+    const res = await fetchAllRows(table, columns);
     if (!res.error && res.data) void setCache(key, res.data);
     return res;
   };
@@ -815,8 +946,8 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   jvlRows.forEach((r:any) => { const a=linesByVoucher.get(r.journal_voucher_id)||[]; a.push({ id:strId(r.id), accountId:r.account_id||'', accountName:r.account_name||'', debit:Number(r.debit||0), credit:Number(r.credit||0) }); linesByVoucher.set(r.journal_voucher_id,a); });
 
   const result: Partial<Client> = {
-    purchases: pRows.map((r:any) => ({ id:Number(r.id) || r.id, createdAt:r.created_at||undefined, datMonthYear:r.dat_month_year||'', date:rowDate(r.date), paymentMethod:r.payment_method||'', checkNumber:r.check_number, bankName:r.bank_name, invoiceNo:r.invoice_no||'', supplierName:r.supplier_name||'', supplierAddress:r.supplier_address||'', supplierTin:r.supplier_tin||'', amount:Number(r.amount||0), vatType:r.vat_type||'', accountTitle:r.account_title||'', transactionDetails:r.transaction_details, inputTax:Number(r.input_tax||0), exemptAmount:Number(r.exempt_amount||0), zeroRatedAmount:Number(r.zero_rated_amount||0), entrySource:r.entry_source||undefined, attachment:r.attachment_name ? { name:r.attachment_name, type:r.attachment_type||'', originalType:r.attachment_original_type||r.attachment_type||'', size:Number(r.attachment_size||0), originalSize:Number(r.attachment_original_size||r.attachment_size||0), compression:r.attachment_compression as any, content:'', storagePath:r.attachment_storage_path } : undefined, withholdingOption:r.withholding_option as any, atcCode:r.atc_code, whtRate:r.wht_rate == null ? null : Number(r.wht_rate), whtAmount:r.wht_amount == null ? undefined : Number(r.wht_amount), ...(Array.isArray(r.payment_entries) && r.payment_entries.length > 1 ? { paymentEntries:r.payment_entries, otherPaymentEntries:r.payment_entries } : {}) })),
-    sales: sRows.map((r:any) => ({ id:Number(r.id)||r.id, datMonthYear:r.dat_month_year||'', date:rowDate(r.date), ref:r.ref||'', paymentType:r.payment_type||'', buyerTin:r.buyer_tin||'', buyerName:r.buyer_name||'', buyerAddress:r.buyer_address||'', vatType:r.vat_type||'', amount:Number(r.amount||0), netOfVat:Number(r.net_of_vat||0), outputTax:Number(r.output_tax||0), exemptAmount:Number(r.exempt_amount||0), zeroRatedAmount:Number(r.zero_rated_amount||0), incomeType:r.income_type||'', desc:r.description||'', attachment:r.attachment_name ? { name:r.attachment_name, type:r.attachment_type||'', originalType:r.attachment_original_type||r.attachment_type||'', size:Number(r.attachment_size||0), originalSize:Number(r.attachment_original_size||r.attachment_size||0), compression:r.attachment_compression||null, content:'', storagePath:r.attachment_storage_path } : undefined, withholdingOption:r.withholding_option as any, atcCode:r.atc_code || undefined, whtRate:r.wht_rate == null ? undefined : Number(r.wht_rate), whtAmount:r.wht_amount == null ? undefined : Number(r.wht_amount) })),
+    purchases: pRows.map((r: any) => mapPurchaseRow(r)),
+    sales: sRows.map((r: any) => mapSaleRow(r)),
      expenses: purchasesToExpenses(pRows),
     coaColumns: ccRows.map((r:any) => ({ id:strId(r.id), name:r.name, isSystem:!!r.is_system })),
     accounts: sortAccountsChronologically(caRows.map((r:any) => ({ id:strId(r.id), name:r.name, type:r.type, normalSide:r.normal_side, parentId:r.parent_id, hidden:!!r.hidden, openingBalance:Number(r.opening_balance||0), ...(r.custom_values||{}) }))),
@@ -1275,6 +1406,27 @@ export function AccountingProvider({
     }
   }, [isSidebarCollapsed, user, isReady, cloudPrefsLoaded]);
 
+  // Clear all tenant-scoped caches when signing out or switching authenticated users
+  const lastAuthUserIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const nextUid = user?.id ?? null;
+    if (lastAuthUserIdRef.current && lastAuthUserIdRef.current !== nextUid) {
+      clearAllLocalTenantCaches();
+      setClients({});
+      setCurrentClientId(null);
+      setBusinessProfile(null);
+    }
+    lastAuthUserIdRef.current = nextUid;
+  }, [user?.id]);
+
+  // Drop in-memory delta cache when another open tab broadcasts a table invalidation
+  useEffect(() => {
+    return setupCacheInvalidationListener((clientId) => {
+      if (clientId) deltaSyncCache.delete(clientId);
+      else deltaSyncCache.clear();
+    });
+  }, []);
+
   // Real-time Supabase Sync (Supabase is the single source of truth — no local database)
   useEffect(() => {
     if (!user) {
@@ -1468,35 +1620,22 @@ export function AccountingProvider({
             };
 
             if (table === 'purchases') {
-              if (eventType === 'DELETE') {
-                replaceRow('purchases', null);
+              if (eventType === 'DELETE' || row.is_voided === true) {
+                const list = Array.isArray(current.purchases) ? current.purchases : [];
+                next.purchases = list.filter((item: any) => String(item.id) !== rowId);
                 next.expenses = purchasesToExpenses(next.purchases || []);
               } else {
-                replaceRow('purchases', {
-                  id: Number(row.id) || row.id, createdAt: row.created_at || current.purchases?.find((p: any) => String(p.id) === rowId)?.createdAt, datMonthYear: row.dat_month_year || '', date: rowDate(row.date),
-                  paymentMethod: row.payment_method || '', checkNumber: row.check_number, bankName: row.bank_name,
-                  invoiceNo: row.invoice_no || '', supplierName: row.supplier_name || '', supplierAddress: row.supplier_address || '',
-                  supplierTin: row.supplier_tin || '', amount: Number(row.amount || 0), vatType: row.vat_type || '',
-                  accountTitle: row.account_title || '', transactionDetails: row.transaction_details,
-                  inputTax: Number(row.input_tax || 0), attachment: row.attachment_name ? {
-                    name: row.attachment_name, type: row.attachment_type || '', originalType: row.attachment_original_type || row.attachment_type || '',
-                    size: Number(row.attachment_size || 0), originalSize: Number(row.attachment_original_size || row.attachment_size || 0),
-                    compression: row.attachment_compression, content: '', storagePath: row.attachment_storage_path
-                  } : undefined,
-                  withholdingOption: row.withholding_option, atcCode: row.atc_code,
-                  whtRate: row.wht_rate == null ? null : Number(row.wht_rate),
-                  whtAmount: row.wht_amount == null ? undefined : Number(row.wht_amount)
-                });
+                const prevCreatedAt = current.purchases?.find((p: any) => String(p.id) === rowId)?.createdAt;
+                replaceRow('purchases', mapPurchaseRow(row, prevCreatedAt));
                 next.expenses = purchasesToExpenses(next.purchases || []);
               }
             } else if (table === 'sales') {
-              replaceRow('sales', eventType === 'DELETE' ? null : {
-                id: Number(row.id) || row.id, datMonthYear: row.dat_month_year || '', date: rowDate(row.date), ref: row.ref || '',
-                paymentType: row.payment_type || '', buyerTin: row.buyer_tin || '', buyerName: row.buyer_name || '', buyerAddress: row.buyer_address || '',
-                vatType: row.vat_type || '', amount: Number(row.amount || 0), netOfVat: Number(row.net_of_vat || 0),
-                outputTax: Number(row.output_tax || 0), incomeType: row.income_type || '', desc: row.description || '',
-                attachment: row.attachment_name ? { name: row.attachment_name, type: row.attachment_type || '', originalType: row.attachment_original_type || row.attachment_type || '', size: Number(row.attachment_size || 0), originalSize: Number(row.attachment_original_size || row.attachment_size || 0), compression: row.attachment_compression || null, content: '', storagePath: row.attachment_storage_path } : undefined
-              });
+              if (eventType === 'DELETE' || row.is_voided === true) {
+                const list = Array.isArray(current.sales) ? current.sales : [];
+                next.sales = list.filter((item: any) => String(item.id) !== rowId);
+              } else {
+                replaceRow('sales', mapSaleRow(row));
+              }
             } else if (table === 'coa_accounts') {
               replaceRow('accounts', eventType === 'DELETE' ? null : {
                 id: String(row.id), name: row.name, type: row.type, normalSide: row.normal_side, parentId: row.parent_id,
@@ -1652,7 +1791,11 @@ export function AccountingProvider({
         .maybeSingle();
 
       if (isCancelled) return;
-      if (!error && data) {
+      if (error) {
+        console.error('Failed to load business_profiles (keeping existing server row intact):', error);
+        return;
+      }
+      if (data) {
         const biz = data.data as BusinessProfile;
         setBusinessProfile(biz);
         syncOwnerFlagsFromBiz(biz);
@@ -3472,16 +3615,25 @@ export function AccountingProvider({
     const onOnline = async () => {
       if ((await pendingDirtyCount()) === 0) return;
       try {
-        const flushed = await flushDirtyQueue(async ({ table, op, row }) => {
-          if (op === 'delete') {
-            const { error } = await supabase.from(table).delete().eq('id', (row as any).id);
-            if (error) throw error;
-          } else {
-            const conflictTarget = table === 'coa_accounts' ? 'client_id,id' : 'id';
-            const { error } = await supabase.from(table).upsert(row as any, { onConflict: conflictTarget });
-            if (error) throw error;
-          }
-        });
+        const flushed = await flushDirtyQueue(
+          async ({ table, client_id, op, row }) => {
+            if (op === 'delete') {
+              const { error } = await supabase
+                .from(table)
+                .delete()
+                .eq('client_id', client_id)
+                .eq('id', (row as any).id);
+              if (error) throw error;
+            } else {
+              const conflictTarget = table === 'coa_accounts' ? 'client_id,id' : 'id';
+              const { error } = await supabase.from(table).upsert(row as any, { onConflict: conflictTarget });
+              if (error) throw error;
+            }
+          },
+          (entry) => {
+            toast.error(`An offline ${entry.table} change could not be synced and was quarantined.`);
+          },
+        );
         if (flushed > 0) showToast(`Flushed ${flushed} offline change(s)`);
       } catch (e) { console.warn('[localDb] offline flush failed', e); }
     };
@@ -3490,27 +3642,34 @@ export function AccountingProvider({
   }, []);
 
   const hydratingClientIds = useRef<Set<string>>(new Set());
+  const activeHydrationTokenRef = useRef<number>(0);
+  const isTargetUnhydrated = Boolean(
+    currentClientId && (clients[currentClientId] as (Client & { __hydrated?: boolean }) | undefined)?.__hydrated === false
+  );
 
   // Persist last active client ID and lazily hydrate unhydrated clients on switch.
   useEffect(() => {
-    if (!currentClientId || !user) return;
+    if (!currentClientId || !user?.id) return;
     try { localStorage.setItem('capot.lastClientId', currentClientId); } catch { /* ignore */ }
-    const target = clients[currentClientId] as (Client & { __hydrated?: boolean }) | undefined;
-    if (!target || target.__hydrated !== false) return;
-    if (hydratingClientIds.current.has(currentClientId)) return;
+    if (!isTargetUnhydrated) {
+      setIsSyncing(false);
+      return;
+    }
+    const targetClientId = currentClientId;
+    if (hydratingClientIds.current.has(targetClientId)) return;
 
-    hydratingClientIds.current.add(currentClientId);
-    let cancelled = false;
+    hydratingClientIds.current.add(targetClientId);
+    const token = ++activeHydrationTokenRef.current;
     setIsSyncing(true);
-    void loadNormalizedClient(currentClientId)
+    void loadNormalizedClient(targetClientId)
       .then((normalized) => {
-        if (cancelled) return;
+        // Always merge hydrated data into its target client slot even if another client updated.
         setClients(prev => {
-          const cur = prev[currentClientId];
+          const cur = prev[targetClientId];
           if (!cur) return prev;
           return {
             ...prev,
-            [currentClientId]: {
+            [targetClientId]: {
               ...cur,
               tinLibrary: normalized.tinLibrary ?? { customers: [], suppliers: [] },
               sales: normalized.sales ?? [],
@@ -3522,13 +3681,17 @@ export function AccountingProvider({
           };
         });
       })
-      .catch((err) => console.error(`On-demand hydration failed for client ${currentClientId}:`, err))
+      .catch((err) => {
+        console.error(`On-demand hydration failed for client ${targetClientId}:`, err);
+        toast.error('Failed to load client workspace data. Tap Sync to retry.');
+      })
       .finally(() => {
-        hydratingClientIds.current.delete(currentClientId);
-        if (!cancelled) setIsSyncing(false);
+        hydratingClientIds.current.delete(targetClientId);
+        if (activeHydrationTokenRef.current === token) {
+          setIsSyncing(false);
+        }
       });
-    return () => { cancelled = true; };
-  }, [currentClientId, clients, user]);
+  }, [currentClientId, user?.id, isTargetUnhydrated]);
 
   // Background-hydrate the firm's own (owner) books when another client is active,
   // so firm-level views (practice hub, billing) have the owner data available.

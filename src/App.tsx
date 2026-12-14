@@ -3,7 +3,6 @@ import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { Dashboard } from './components/Dashboard';
 import { AccountingProvider, useAccounting } from './context/AccountingContext';
-import { AnimatePresence, motion } from 'motion/react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AuthContainer } from './components/AuthContainer';
 import { LandingPage, loadPreselectedOnboardingCategory, type PreselectedOnboardingCategory } from './components/LandingPage';
@@ -429,6 +428,7 @@ function AppLayout() {
             <Route path="/payroll/settings" element={<Swappable slot="page.payroll-settings" Universal={UniversalPayroll} componentProps={{ company: payrollCompany, initialPage: 'settings' as const }} />} />
             <Route path="/ap-workspace" element={<Navigate to="/purchases/invoiced?payment=on-account" replace />} />
             <Route path="/functions" element={<Navigate to="/account-settings" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
           </RequirePermission>
           </Suspense>
@@ -564,20 +564,22 @@ function MainApp() {
   }
 
   return (
-    <AccountingProvider>
-      <SubuserPasswordGate>
+    <SubuserPasswordGate>
+      <AccountingProvider>
         <AppLayout />
-      </SubuserPasswordGate>
-    </AccountingProvider>
+      </AccountingProvider>
+    </SubuserPasswordGate>
   );
 }
 
 export default function App() {
   return (
-    <HashRouter>
-      <AuthProvider>
-        <MainApp />
-      </AuthProvider>
-    </HashRouter>
+    <ErrorBoundary>
+      <HashRouter>
+        <AuthProvider>
+          <MainApp />
+        </AuthProvider>
+      </HashRouter>
+    </ErrorBoundary>
   );
 }
