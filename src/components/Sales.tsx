@@ -382,7 +382,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     }
   }, [withholdingOption, atcCode, vatType, grossAmount, netOfVat, exemptAmount, zeroRatedAmount]);
 
-  const handleAddSale = () => {
+  const handleAddSale = async () => {
     const isEditing = embedded && !!editSale;
     if (isEditing ? !canSalesAction('edit') : !canSalesAction('add')) {
       showToast(isEditing ? 'Your profile does not have permission to edit income entries.' : 'Your profile does not have permission to add income entries.');
