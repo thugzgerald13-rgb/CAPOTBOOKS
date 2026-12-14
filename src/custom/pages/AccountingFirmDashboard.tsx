@@ -146,7 +146,7 @@ function buildMonthlyPhDeadlines(now = new Date()): DeadlineItem[] {
 const STATUTORY_ADVANCE_REGEX =
   /\b(sss|hdmf|pag-?ibig|philhealth|phic|bir|efps|2550|1601|1701|1702|0619|sec|dti|lgu)\b/i;
 
-export default function AccountingFirmDashboard({ Universal }: AccountingFirmDashboardProps) {
+export default function AccountingFirmDashboard({ Universal, ...rest }: AccountingFirmDashboardProps & Record<string, any>) {
   const {
     clients,
     currentClient,
@@ -164,7 +164,8 @@ export default function AccountingFirmDashboard({ Universal }: AccountingFirmDas
   const [engagements, setEngagements] = useState<Record<string, FirmClientEngagement>>({});
   const [isLoadingPortfolio, setIsLoadingPortfolio] = useState(false);
 
-  const todayIso = new Date().toISOString().slice(0, 10);
+  const nowLocal = new Date();
+  const todayIso = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
   const currentYm = todayIso.slice(0, 7);
 
   // Safely convert clients dictionary (`Record<string, Client>`) into Firm Books + External Portfolio
@@ -316,7 +317,7 @@ export default function AccountingFirmDashboard({ Universal }: AccountingFirmDas
     let missingClientProfileTins = 0;
     let missingSupplierTins = 0;
 
-    const soonIso = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+    const soonDate = new Date(Date.now() + 7 * 86400000); const soonIso = `${soonDate.getFullYear()}-${String(soonDate.getMonth() + 1).padStart(2, '0')}-${String(soonDate.getDate()).padStart(2, '0')}`;
 
     for (const c of externalClients) {
       if (!String(c.tin || '').replace(/\D/g, '')) {
@@ -1049,7 +1050,7 @@ export default function AccountingFirmDashboard({ Universal }: AccountingFirmDas
       )}
 
       {/* Existing Universal Entity Financial Dashboard */}
-      {sectionView !== 'practice' && Universal && <Universal />}
+      {sectionView !== 'practice' && Universal && <Universal {...rest} />}
     </div>
   );
 }

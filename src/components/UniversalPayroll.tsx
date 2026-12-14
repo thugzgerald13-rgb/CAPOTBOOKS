@@ -543,7 +543,13 @@ export function UniversalPayroll({ company, initialPage }: UniversalPayrollProps
                                 Post to GL
                               </button>
                             )}
-                            <button type="button" onClick={() => loadRunForEdit(run)} className="p-1 text-slate-400 hover:text-blue-600" title="Edit run">
+                            <button
+                              type="button"
+                              disabled={run.status === 'posted'}
+                              onClick={() => { if (run.status === 'posted') return; loadRunForEdit(run); }}
+                              className="p-1 text-slate-400 hover:text-blue-600 disabled:opacity-40 disabled:cursor-not-allowed"
+                              title={run.status === 'posted' ? 'Posted runs are locked (reverse JV first)' : 'Edit run'}
+                            >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
                             <button type="button" onClick={() => handleDeleteRun(run.id)} className="p-1 text-slate-400 hover:text-rose-600" title="Delete run">

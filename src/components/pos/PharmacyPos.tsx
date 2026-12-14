@@ -270,8 +270,11 @@ export default function PharmacyPos() {
       showToast(`${item.name} is out of stock.`);
       return;
     }
-    if (factor > item.stockLevel) {
-      showToast(`Only ${item.stockLevel} base unit(s) available for ${item.name}.`);
+    const existingBaseQty = cart
+      .filter((l) => l.itemId === item.id)
+      .reduce((sum, l) => sum + (Number(l.baseQty) || 0), 0);
+    if (existingBaseQty + factor > item.stockLevel) {
+      showToast(`Only ${item.stockLevel} base unit(s) available for ${item.name} (${existingBaseQty} already in cart).`);
       return;
     }
     setCart((prev) => {
@@ -307,6 +310,11 @@ export default function PharmacyPos() {
       const factor = item ? factorFor(item, unit, item.packSize) : line.unitFactor;
       const price = item ? priceFor(item, unit, item.packSize) : line.unitPrice;
       const baseQty = baseQuantity(line.qty, factor);
+      const otherLinesBase = prev.filter((l) => l.itemId === line.itemId && l.lineId !== lineId).reduce((s, l) => s + (Number(l.baseQty) || 0), 0);
+      if (item && otherLinesBase + baseQty > item.stockLevel) {
+        showToast(`Only ${item.stockLevel} base unit(s) available for ${item.name}.`);
+        return line;
+      }
       return {
         ...line, sellingUnit: unit, unitFactor: factor, unitPrice: price, baseQty,
         grossLine: round2(line.qty * price), netLine: round2(line.qty * price),
@@ -320,6 +328,12 @@ export default function PharmacyPos() {
       if (line.lineId !== lineId) return line;
       const qty = Math.max(1, line.qty + delta);
       const baseQty = baseQuantity(qty, line.unitFactor);
+      const item = liveCatalog.find((i) => i.id === line.itemId);
+      const otherLinesBase = prev.filter((l) => l.itemId === line.itemId && l.lineId !== lineId).reduce((s, l) => s + (Number(l.baseQty) || 0), 0);
+      if (delta > 0 && item && otherLinesBase + baseQty > item.stockLevel) {
+        showToast(`Only ${item.stockLevel} base unit(s) available for ${item.name}.`);
+        return line;
+      }
       return {
         ...line, qty, baseQty,
         grossLine: round2(qty * line.unitPrice), netLine: round2(qty * line.unitPrice),

@@ -170,28 +170,61 @@ function buildSaleRow(tx: PosTransaction): any {
  * Post one completed sale to the books. Returns the sale row id and movement
  * ids; throws on failure so the caller keeps the transaction queued.
  */
-async function postAccounting(tx: PosTransaction, deps: PosAccountingDeps): Promise<{ saleId: string; movementIds: string[]; conflict?: string }> {
-  const saleId = `pos_sale_${tx.id}`;
-  await deps.saveSale(saleId, buildSaleRow(tx));
+function getLocalIsoDate(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
 
-  const movementIds: string[] = [];
-  let conflict: string | undefined;
-  const today = tx.createdAt.slice(0, 10);
+async function postAccounting(
+  tx: PosTransaction,
+  deps: PosAccountingDeps,
+  runningStock?: Map<string, number>,
+): Promise<{ saleId: string; movementIds: string[]; conflict?: string }> {
+  const stockMap = runningStock || new Map<string, number>();
+  const getOnHand = (item: any) => {
+    const key = String(item.id);
+    if (!stockMap.has(key)) stockMap.set(key, Number(item.stockLevel || 0));
+    return stockMap.get(key)!;
+  };
 
+  // Validate cumulative stock across ALL lines before posting sales or deducting stock
+  const neededByItem = new Map<string, { name: string; needed: number; item: any }>();
   for (const line of tx.lines) {
     const item = deps.inventoryItems.find((i) => String(i.id) === line.itemId);
     if (!item) continue;
-    const onHand = Number(item.stockLevel || 0);
-    if (onHand < line.baseQty) {
-      // Server-side stock validation failed at sync time. Record the sale but
-      // flag the stock conflict; no negative stock level is written.
-      conflict = `Insufficient stock for ${line.name}: on hand ${onHand}, needed ${line.baseQty} ${line.stockOnAdd ? '' : '(base units)'}`;
-      continue;
+    const prev = neededByItem.get(line.itemId) || { name: line.name, needed: 0, item };
+    prev.needed = round2(prev.needed + line.baseQty);
+    neededByItem.set(line.itemId, prev);
+  }
+  for (const [, req] of neededByItem) {
+    const onHand = getOnHand(req.item);
+    if (onHand < req.needed) {
+      return {
+        saleId: `pos_sale_${tx.id}`,
+        movementIds: [],
+        conflict: `Insufficient stock for ${req.name}: on hand ${onHand}, needed ${req.needed} (base units). Sale held to prevent Sales/Inventory desync.`,
+      };
     }
-    const newStock = round2(onHand - line.baseQty);
+  }
+
+  const saleId = `pos_sale_${tx.id}`;
+  const alreadyPostedMovIds = new Set<string>((tx as any).postedMovementIds || []);
+  await deps.saveSale(saleId, buildSaleRow(tx));
+
+  const movementIds: string[] = Array.from(alreadyPostedMovIds);
+  const today = tx.createdAt ? tx.createdAt.slice(0, 10) : getLocalIsoDate();
+
+  for (const line of tx.lines) {
+    const movementId = `pos_mov_${tx.id}_${line.lineId}`;
+    if (alreadyPostedMovIds.has(movementId)) continue; // idempotency guard on retry
+    const item = deps.inventoryItems.find((i) => String(i.id) === line.itemId);
+    if (!item) continue;
+    const onHand = getOnHand(item);
+    const newStock = Math.max(0, round2(onHand - line.baseQty));
+    stockMap.set(String(item.id), newStock);
+    item.stockLevel = newStock;
     await deps.saveInventoryItem({ ...item, stockLevel: newStock });
 
-    const movementId = `pos_mov_${tx.id}_${line.lineId}`;
     await deps.saveInventoryMovement({
       id: movementId,
       itemId: line.itemId,
@@ -205,10 +238,11 @@ async function postAccounting(tx: PosTransaction, deps: PosAccountingDeps): Prom
       reference: tx.receiptNo,
       notes: `POS sale${tx.customer.type !== 'regular' ? ` — ${tx.customer.type} discount` : ''}`,
     });
+    alreadyPostedMovIds.add(movementId);
     movementIds.push(movementId);
   }
 
-  return { saleId, movementIds, conflict };
+  return { saleId, movementIds };
 }
 
 /** Reverse a void/refunded sale: negative sale row + stock restored. */
@@ -231,17 +265,21 @@ export async function postReversal(
     desc: `${kind === 'void' ? 'VOID' : 'REFUND'} of ${original.receiptNo} — ${reason || 'no reason provided'}`,
   });
 
+  const revStock = new Map<string, number>();
   for (const line of original.lines) {
     const item = deps.inventoryItems.find((i) => String(i.id) === line.itemId);
     if (!item) continue;
-    const restored = round2(Number(item.stockLevel || 0) + line.baseQty);
+    const cur = revStock.has(String(item.id)) ? revStock.get(String(item.id))! : Number(item.stockLevel || 0);
+    const restored = round2(cur + line.baseQty);
+    revStock.set(String(item.id), restored);
+    item.stockLevel = restored;
     await deps.saveInventoryItem({ ...item, stockLevel: restored });
     await deps.saveInventoryMovement({
       id: `pos_revmov_${original.id}_${line.lineId}`,
       itemId: line.itemId,
       itemName: line.name,
       itemCode: line.code || line.sku || '',
-      date: new Date().toISOString().slice(0, 10),
+      date: getLocalIsoDate(),
       type: 'Adjustment',
       qty: line.baseQty,
       unitCost: Number(item.costPrice || 0),

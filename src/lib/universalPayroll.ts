@@ -190,11 +190,11 @@ export function computeMonthlyPagIbig(monthlyBasic: number): { employee: number;
 
 /** TRAIN Law (2023+ Revised) Monthly Withholding Tax on Compensation. */
 export function computeMonthlyTrainTax(taxableMonthlyIncome: number): number {
-  if (taxableMonthlyIncome <= 20833) return 0;
-  if (taxableMonthlyIncome <= 33332) return round2((taxableMonthlyIncome - 20833) * 0.15);
-  if (taxableMonthlyIncome <= 66666) return round2(1875 + (taxableMonthlyIncome - 33333) * 0.20);
-  if (taxableMonthlyIncome <= 166666) return round2(8541.80 + (taxableMonthlyIncome - 66667) * 0.25);
-  if (taxableMonthlyIncome <= 666666) return round2(33541.80 + (taxableMonthlyIncome - 166667) * 0.30);
+  if (taxableMonthlyIncome < 20833) return 0;
+  if (taxableMonthlyIncome < 33333) return round2((taxableMonthlyIncome - 20833) * 0.15);
+  if (taxableMonthlyIncome < 66667) return round2(1875 + (taxableMonthlyIncome - 33333) * 0.20);
+  if (taxableMonthlyIncome < 166667) return round2(8541.80 + (taxableMonthlyIncome - 66667) * 0.25);
+  if (taxableMonthlyIncome < 666667) return round2(33541.80 + (taxableMonthlyIncome - 166667) * 0.30);
   return round2(183541.80 + (taxableMonthlyIncome - 666667) * 0.35);
 }
 
@@ -276,14 +276,16 @@ export function computePayRunLine(
   const pagIbigEmployee = round2(piM.employee / periodDivisor);
   const pagIbigEmployer = round2(piM.employer / periodDivisor);
 
-  // 3. TRAIN Withholding Tax (allowance treated as non-taxable de minimis)
+  // 3. TRAIN Withholding Tax — decouple tax annualization factor from statutory split flag
+  const taxAnnualizationFactor =
+    frequency === 'semi_monthly' ? 2 : frequency === 'weekly' ? 52 / 12 : 1;
   const taxablePeriodIncome = Math.max(
     0,
     basicPay + overtimePay + bonus - sssEmployee - philHealthEmployee - pagIbigEmployee
   );
-  const annualizedMonthlyTaxable = taxablePeriodIncome * periodDivisor;
+  const annualizedMonthlyTaxable = taxablePeriodIncome * taxAnnualizationFactor;
   const withholdingTax = emp.applyWithholdingTax
-    ? round2(computeMonthlyTrainTax(annualizedMonthlyTaxable) / periodDivisor)
+    ? round2(computeMonthlyTrainTax(annualizedMonthlyTaxable) / taxAnnualizationFactor)
     : 0;
 
   const otherDeductions = round2(Math.max(0, input.otherDeductions));
@@ -384,12 +386,24 @@ export function buildPayrollJournalVoucher(
     'Compensation Withholding Tax Payable'
   );
 
+  const otherDedAcct = pickAcct(
+    undefined,
+    [/advances to employees/i, /other payroll deductions/i, /employee loan/i, /other payables/i],
+    '112700',
+    'Advances to Employees / Other Payroll Deductions'
+  );
+
   const t = run.totals;
   const totalEmployerStatutory = round2(t.sssEmployer + t.philHealthEmployer + t.pagIbigEmployer);
   const totalStatutoryPayable = round2(
     t.sssEmployee + t.philHealthEmployee + t.pagIbigEmployee + totalEmployerStatutory
   );
-  const cashCredit = round2(t.netPay + t.otherDeductions); // net cash + cash-advance/loan recovery offset
+  const rawDeductions = round2(t.sssEmployee + t.philHealthEmployee + t.pagIbigEmployee + t.withholdingTax + t.otherDeductions);
+  if (rawDeductions > t.grossPay + 0.005) {
+    throw new Error(`Cannot post Payroll JV: total deductions (₱${rawDeductions.toFixed(2)}) exceed gross pay (₱${t.grossPay.toFixed(2)}).`);
+  }
+  const cashCredit = round2(t.netPay);
+  const otherDedCredit = round2(t.otherDeductions);
 
   const lines: JournalVoucher['lines'] = [];
   if (t.grossPay > 0) {
@@ -428,14 +442,28 @@ export function buildPayrollJournalVoucher(
       credit: t.withholdingTax,
     });
   }
+  if (otherDedCredit > 0) {
+    lines.push({
+      id: `jv-otherded-${Date.now() + 4}`,
+      accountId: otherDedAcct.id,
+      accountName: otherDedAcct.name,
+      debit: 0,
+      credit: otherDedCredit,
+    });
+  }
   if (cashCredit > 0) {
     lines.push({
-      id: `jv-cash-${Date.now() + 4}`,
+      id: `jv-cash-${Date.now() + 5}`,
       accountId: cashAcct.id,
       accountName: cashAcct.name,
       debit: 0,
       credit: cashCredit,
     });
+  }
+  const totalDebit = round2(lines.reduce((s, l) => s + l.debit, 0));
+  const totalCredit = round2(lines.reduce((s, l) => s + l.credit, 0));
+  if (Math.abs(totalDebit - totalCredit) >= 0.005) {
+    throw new Error(`Payroll JV is unbalanced (DR ${totalDebit.toFixed(2)} vs CR ${totalCredit.toFixed(2)}).`);
   }
 
   return {

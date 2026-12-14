@@ -181,58 +181,71 @@ export function computePayrollRow(
   emp: EmployeeRecord,
   input?: PayrollInputRecord
 ): PayrollCalculationRecord {
-  const isMonthlyPaid = emp.payType === 'Monthly';
-  const monthlyRate = emp.monthlySalary;
-  const dailyRate = isMonthlyPaid ? Math.round((monthlyRate * 12 / 261) * 100) / 100 : monthlyRate;
-  const hourlyRate = Math.round((dailyRate / 8) * 100) / 100;
-  const isMwe = emp.position === 'Warehouse Assistant' || dailyRate <= 645;
+  const payType = emp.payType || 'Monthly';
+  const isMonthlyPaid = payType === 'Monthly';
+  const isHourlyPaid = payType === 'Hourly';
+  const scheduledDays = Math.max(0, Number(period.totalWorkingDays) || 0);
+  const rawMonthly = Number(emp.monthlySalary) || 0;
+  const rawDaily = Number((emp as any).dailyRate) || 0;
+  const rawHourly = Number((emp as any).hourlyRate) || 0;
 
-  // Base Pay for cut-off (11 working days in Oct 1st Half)
-  const scheduledDays = period.totalWorkingDays;
-  const basicPay = isMonthlyPaid ? Math.round((monthlyRate / 2) * 100) / 100 : Math.round(dailyRate * scheduledDays * 100) / 100;
-
-  // Simulated Timekeeping Deductions based on Employee Grade
-  let absenceDays = 0;
-  let lateMinutes = 0;
-  let undertimeMinutes = 0;
-  let otHours = 0;
-  let ndHours = 0;
-  let paidLeaveHours = 0;
-
-  if (emp.employeeId === 'EMP-2025-0006') {
-    // Machine Operator with 1 absence, 3.5h OT, and 8h Night Shift
-    absenceDays = 0;
-    lateMinutes = 18;
-    otHours = 3.5;
-    ndHours = 7.0;
-  } else if (emp.employeeId === 'EMP-2025-0008') {
-    // QA Inspector with 1 unpaid absence day
-    absenceDays = 1.0;
-    lateMinutes = 35;
-  } else if (emp.employeeId === 'EMP-2025-0010') {
-    // UI Designer with 8h approved Sick Leave
-    paidLeaveHours = 8.0;
-  } else if (emp.employeeId === 'EMP-2025-0011') {
-    // Warehouse Assistant with 2h OT
-    otHours = 2.0;
+  let dailyRate = 0;
+  let hourlyRate = 0;
+  let monthlyRate = rawMonthly;
+  if (isMonthlyPaid) {
+    dailyRate = Math.round((rawMonthly * 12 / 261) * 100) / 100;
+    hourlyRate = Math.round((dailyRate / 8) * 100) / 100;
+  } else if (isHourlyPaid) {
+    hourlyRate = rawHourly > 0 ? rawHourly : (rawDaily > 0 ? Math.round((rawDaily / 8) * 100) / 100 : Math.round((rawMonthly / (22 * 8)) * 100) / 100);
+    dailyRate = Math.round(hourlyRate * 8 * 100) / 100;
+    monthlyRate = rawMonthly > 0 ? rawMonthly : Math.round((dailyRate * 261 / 12) * 100) / 100;
+  } else {
+    // Daily-paid employee
+    dailyRate = rawDaily > 0 ? rawDaily : (rawMonthly > 0 ? Math.round((rawMonthly * 12 / 261) * 100) / 100 : 0);
+    hourlyRate = Math.round((dailyRate / 8) * 100) / 100;
+    monthlyRate = rawMonthly > 0 ? rawMonthly : Math.round((dailyRate * 261 / 12) * 100) / 100;
   }
 
-  const daysWorked = scheduledDays - absenceDays;
+  const isMwe = Boolean((emp as any).isMinimumWageEarner) || (dailyRate > 0 && dailyRate <= 645);
+  const periodFreq = (period.payrollFrequency || 'Semi-Monthly') as 'Monthly' | 'Semi-Monthly' | 'Weekly' | 'Daily';
+
+  // Base Pay for cut-off
+  const basicPay = isMonthlyPaid
+    ? Math.round((periodFreq === 'Monthly' ? monthlyRate : periodFreq === 'Weekly' ? monthlyRate / 4 : monthlyRate / 2) * 100) / 100
+    : isHourlyPaid
+      ? Math.round(hourlyRate * 8 * scheduledDays * 100) / 100
+      : Math.round(dailyRate * scheduledDays * 100) / 100;
+
+  // Timekeeping inputs (no hardcoded demo employee branches)
+  const absenceDays = Math.max(0, Number((input as any)?.absenceDays) || 0);
+  const lateMinutes = Math.max(0, Number((input as any)?.lateMinutes) || 0);
+  const undertimeMinutes = Math.max(0, Number((input as any)?.undertimeMinutes) || 0);
+  const otHours = Math.max(0, Number((input as any)?.otHours) || 0);
+  const ndHours = Math.max(0, Number((input as any)?.ndHours) || 0);
+  const paidLeaveHours = Math.max(0, Number((input as any)?.paidLeaveHours) || 0);
+  const restDayHours = Math.max(0, Number((input as any)?.restDayHours) || 0);
+  const regularHolidayHours = Math.max(0, Number((input as any)?.regularHolidayHours) || 0);
+  const specialHolidayHours = Math.max(0, Number((input as any)?.specialHolidayHours) || 0);
+
+  const daysWorked = Math.max(0, scheduledDays - absenceDays);
   const absenceDeduction = Math.round(dailyRate * absenceDays * 100) / 100;
   const lateDeduction = Math.round((hourlyRate / 60) * lateMinutes * 100) / 100;
   const undertimeDeduction = Math.round((hourlyRate / 60) * undertimeMinutes * 100) / 100;
   const regularPay = Math.max(0, Math.round((basicPay - absenceDeduction - lateDeduction - undertimeDeduction) * 100) / 100);
 
-  // Overtime, Night Differential, Leave
+  // Overtime, Night Differential, DOLE Rest Day (130%), Regular Holiday (+100% / 200% daily), Special Holiday (+30% / 130% daily)
   const overtimePay = Math.round(otHours * hourlyRate * 1.25 * 100) / 100;
   const nightDiffPay = Math.round(ndHours * hourlyRate * 0.10 * 100) / 100;
-  const restDayPay = 0;
-  const holidayPay = 0;
-  const paidLeavePay = Math.round((paidLeaveHours / 8) * dailyRate * 100) / 100;
+  const restDayPay = Math.round(restDayHours * hourlyRate * 1.30 * 100) / 100;
+  const holidayPay = Math.round(
+    (regularHolidayHours * hourlyRate * (isMonthlyPaid ? 1.0 : 2.0) +
+      specialHolidayHours * hourlyRate * (isMonthlyPaid ? 0.30 : 1.30)) * 100
+  ) / 100;
+  const paidLeavePay = isMonthlyPaid ? 0 : Math.round((paidLeaveHours / 8) * dailyRate * 100) / 100;
 
-  // Variable inputs
-  const taxableEarningsInput = input ? (input.taxableAllowances + input.commissions + input.incentivesBonus + input.retroactivePay + input.otherTaxableEarnings) : 0;
-  const nonTaxableEarningsInput = input ? (input.nonTaxableAllowances + input.otherNonTaxableEarnings) : 1000.00; // Standard ₱1K semi-monthly rice subsidy
+  // Variable inputs (default to 0 — never inject phantom rice subsidy)
+  const taxableEarningsInput = input ? ((input.taxableAllowances || 0) + (input.commissions || 0) + (input.incentivesBonus || 0) + (input.retroactivePay || 0) + (input.otherTaxableEarnings || 0)) : 0;
+  const nonTaxableEarningsInput = input ? ((input.nonTaxableAllowances || 0) + (input.otherNonTaxableEarnings || 0)) : 0;
 
   // Gross Pay
   const grossPay = Math.round((regularPay + overtimePay + nightDiffPay + restDayPay + holidayPay + paidLeavePay + taxableEarningsInput + nonTaxableEarningsInput) * 100) / 100;
@@ -251,18 +264,14 @@ export function computePayrollRow(
   // Taxable Compensation
   const taxableCompensation = Math.max(0, Math.round((grossPay - nonTaxableEarningsInput - totalStatutoryEe) * 100) / 100);
 
-  // Withholding Tax under TRAIN Law
-  const taxResult = computeBirWithholdingTax(taxableCompensation, 'Semi-Monthly', isMwe);
+  // Withholding Tax under TRAIN Law (use actual period payrollFrequency)
+  const taxResult = computeBirWithholdingTax(taxableCompensation, periodFreq, isMwe);
   const withholdingTax = taxResult.computedTax;
 
-  // Non-statutory deductions
-  let loanDeductions = 0;
-  let cashAdvanceDeductions = 0;
-  let otherDeductions = input ? input.manualDeductionAmount : 0;
-
-  if (emp.employeeId === 'EMP-2025-0005') loanDeductions = 1250.00; // SSS Salary Loan amortization
-  if (emp.employeeId === 'EMP-2025-0009') cashAdvanceDeductions = 1500.00; // Emergency Cash Advance
-  if (emp.employeeId === 'EMP-2025-0003') otherDeductions += 450.00; // HMO Dependent
+  // Non-statutory deductions (strictly from explicit payroll inputs — no hardcoded demo deductions)
+  const loanDeductions = Number((input as any)?.loanDeductions) || 0;
+  const cashAdvanceDeductions = Number((input as any)?.cashAdvanceDeductions) || 0;
+  const otherDeductions = input ? (Number(input.manualDeductionAmount) || 0) : 0;
 
   const totalDeductions = Math.round((totalStatutoryEe + withholdingTax + loanDeductions + cashAdvanceDeductions + otherDeductions) * 100) / 100;
   const netPay = Math.max(0, Math.round((grossPay - totalDeductions) * 100) / 100);

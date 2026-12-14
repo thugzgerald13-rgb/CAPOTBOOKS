@@ -213,7 +213,29 @@ export function Inventory() {
     }
 
     const savedItem = updatedList.find(item => editingItem ? item.id === editingItem.id : item.id === updatedList[updatedList.length - 1]?.id);
-    if (savedItem) await saveInventoryItem(savedItem);
+    if (savedItem) {
+      await saveInventoryItem(savedItem);
+      if (editingItem && Number(editingItem.stockLevel) !== Number(savedItem.stockLevel)) {
+        const delta = Number(savedItem.stockLevel) - Number(editingItem.stockLevel);
+        const now = new Date();
+        const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const auditMov: InventoryMovement = {
+          id: 'mov_' + Date.now(),
+          itemId: savedItem.id,
+          itemName: savedItem.name,
+          itemCode: savedItem.code,
+          date: localToday,
+          type: 'Adjustment',
+          qty: delta,
+          unitCost: savedItem.costPrice,
+          totalValue: delta * savedItem.costPrice,
+          reference: 'Item Edit Stock Reconciliation',
+          notes: `Stock updated from ${editingItem.stockLevel} to ${savedItem.stockLevel} via item edit`,
+        };
+        await saveInventoryMovement(auditMov);
+        setLoadedMovements(prev => [auditMov, ...prev.filter(m => m.id !== auditMov.id)]);
+      }
+    }
     setIsFormOpen(false);
     setEditingItem(null);
   };
@@ -259,29 +281,30 @@ export function Inventory() {
 
   const handleSaveAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedQty = parseInt(adjQty) || 0;
-    if (parsedQty <= 0 || !adjItemId) return;
+    const parsedQty = parseInt(adjQty, 10) || 0;
+    if (!adjItemId || (adjType === 'Adjustment' ? parsedQty === 0 : parsedQty <= 0)) return;
 
     const targetItem = inventoryItems.find(i => i.id === adjItemId);
     if (!targetItem) return;
 
-    let currentStock = targetItem.stockLevel;
+    const currentStock = targetItem.stockLevel;
     let netQty = parsedQty;
 
     if (adjType === 'Outbound') {
-      netQty = -parsedQty;
+      netQty = -Math.abs(parsedQty);
     } else if (adjType === 'Adjustment') {
-      // Adjustment could be negative or positive
-      netQty = parsedQty; // standard adjustment quantity directly applied
+      // Adjustment supports both positive and negative (shrinkage/spoilage) deltas
+      netQty = parsedQty;
     }
 
     // Safety checks
     if (currentStock + netQty < 0) {
-      alert("Insufficient stock level for this ledger transaction!");
+      showToast('Insufficient stock level for this ledger transaction.');
       return;
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const now = new Date();
+    const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
 
     const newMov: InventoryMovement = {
       id: 'mov_' + Date.now(),

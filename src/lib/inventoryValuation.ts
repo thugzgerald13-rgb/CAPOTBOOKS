@@ -51,7 +51,13 @@ const isOutMovement = (m: InvMovementLike): boolean =>
 function sortedItemMovements(itemId: string, movements: InvMovementLike[]): InvMovementLike[] {
   return movements
     .filter(m => String(m.itemId) === String(itemId))
-    .sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+    .sort((a, b) => {
+      const byDate = String(a.date || '').localeCompare(String(b.date || ''));
+      if (byDate !== 0) return byDate;
+      const byCreated = String(a.createdAt || a.created_at || '').localeCompare(String(b.createdAt || b.created_at || ''));
+      if (byCreated !== 0) return byCreated;
+      return String(a.id || '').localeCompare(String(b.id || ''));
+    });
 }
 
 /**
@@ -127,16 +133,25 @@ export function fifoCogs(
   };
 
   for (const m of ordered) {
-    const qty = getMoveQty(m);
+    const rawQty = Number(m.quantity ?? m.qty ?? 0) || 0;
+    const qty = Math.abs(rawQty);
     if (qty <= 0) continue;
     if (isInMovement(m)) {
       layers.push({ qty, cost: getMoveCost(m, item) });
     } else if (isOutMovement(m)) {
       consumeFromLayers(qty);
+    } else if (/adjust/i.test(String(m.type || ''))) {
+      if (rawQty > 0) layers.push({ qty, cost: getMoveCost(m, item) });
+      else consumeFromLayers(qty);
     }
   }
 
-  const cogs = consumeFromLayers(qtySold);
+  // Fallback to base cost if opening stock had no inbound movement layers
+  const baseCost = getItemBaseCost(item);
+  const layerQtyBefore = layers.reduce((n, l) => n + l.qty, 0);
+  const fromLayers = consumeFromLayers(qtySold);
+  const uncoveredQty = Math.max(0, Math.max(0, qtySold) - layerQtyBefore);
+  const cogs = fromLayers + uncoveredQty * baseCost;
   const remainingQty = layers.reduce((n, l) => n + l.qty, 0);
   const remainingValue = layers.reduce((n, l) => n + l.qty * l.cost, 0);
   return { cogs, remainingQty, remainingValue };
@@ -205,7 +220,8 @@ export function estimatedCogs(items: InvItemLike[], movements: InvMovementLike[]
     let runningAvg = getItemBaseCost(item);
 
     for (const m of ordered) {
-      const qty = getMoveQty(m);
+      const rawQty = Number(m.quantity ?? m.qty ?? 0) || 0;
+      const qty = Math.abs(rawQty);
       if (qty <= 0) continue;
       if (isInMovement(m)) {
         const c = getMoveCost(m, item);
@@ -217,6 +233,17 @@ export function estimatedCogs(items: InvItemLike[], movements: InvMovementLike[]
         const deduct = Math.min(poolQty, qty);
         poolQty -= deduct;
         poolValue = Math.max(0, poolValue - deduct * runningAvg);
+      } else if (/adjust/i.test(String(m.type || ''))) {
+        if (rawQty > 0) {
+          const c = getMoveCost(m, item);
+          poolQty += qty;
+          poolValue += qty * c;
+          if (poolQty > 0) runningAvg = poolValue / poolQty;
+        } else {
+          const deduct = Math.min(poolQty, qty);
+          poolQty -= deduct;
+          poolValue = Math.max(0, poolValue - deduct * runningAvg);
+        }
       }
     }
   }

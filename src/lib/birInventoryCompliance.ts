@@ -312,7 +312,7 @@ export async function fetchCapotInventoryAsAnnexA(
   try {
     const { data, error } = await supabase
       .from('inventory_items')
-      .select('id, code, sku, name, description, unit, unit_cost, cost, quantity, qty_on_hand, stock, valuation_method, location')
+      .select('*')
       .eq('client_id', clientId);
 
     if (error) return { rows: [], error: error.message };
@@ -329,9 +329,9 @@ export async function fetchCapotInventoryAsAnnexA(
           : String(item.valuation_method || '').toLowerCase().includes('standard')
           ? 'Standard Costing'
           : 'Weighted Average',
-      unitPrice: Number(item.unit_cost ?? item.cost ?? 0) || 0,
-      quantityInStock: Number(item.qty_on_hand ?? item.quantity ?? item.stock ?? 0) || 0,
-      unitOfMeasurement: String(item.unit || 'pcs'),
+      unitPrice: Number(item.cost_price ?? item.unit_cost ?? item.cost ?? 0) || 0,
+      quantityInStock: Number(item.stock_level ?? item.qty_on_hand ?? item.quantity ?? item.stock ?? 0) || 0,
+      unitOfMeasurement: String(item.unit_of_measure ?? item.unit ?? 'pcs'),
       totalWeightOrVolume: '',
     }));
     return { rows };

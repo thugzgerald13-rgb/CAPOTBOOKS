@@ -1196,7 +1196,24 @@ export interface SssComputationResult {
 }
 
 export function computeSssContribution(monthlySalary: number): SssComputationResult {
-  const salary = Math.max(0, monthlySalary);
+  const salary = Math.max(0, Number(monthlySalary) || 0);
+  if (salary <= 0) {
+    return {
+      ruleId: 'SSS-2025-V1',
+      salaryBase: 0,
+      totalMsc: 0,
+      regularMsc: 0,
+      wispMsc: 0,
+      ssEe: 0,
+      ssEr: 0,
+      ecEr: 0,
+      wispEe: 0,
+      wispEr: 0,
+      totalEe: 0,
+      totalEr: 0,
+      totalContribution: 0,
+    };
+  }
   let totalMsc: number;
 
   if (salary < 5250) {
@@ -1248,7 +1265,18 @@ export interface PhilHealthComputationResult {
 }
 
 export function computePhilHealthContribution(monthlySalary: number): PhilHealthComputationResult {
-  const salary = Math.max(0, monthlySalary);
+  const salary = Math.max(0, Number(monthlySalary) || 0);
+  if (salary <= 0) {
+    return {
+      ruleId: 'PHIC-2024-V1',
+      salaryBase: 0,
+      monthlyBasicSalary: 0,
+      rate: 0.05,
+      totalPremium: 0,
+      eeShare: 0,
+      erShare: 0,
+    };
+  }
   const mbs = Math.min(Math.max(salary, 10000), 100000);
   const rate = 0.05; // 5.0% under RA 11223
   const totalPremium = Math.round(mbs * rate * 100) / 100;
@@ -1346,7 +1374,9 @@ export function computeBirWithholdingTax(
     }
   }
 
-  const taxableExcess = Math.max(0, income - matchedBracket.compensationFloor);
+  // Subtract whole-peso floor (avoids 1-centavo discontinuity on .01 table floors per BIR RR 11-2018 / RMC 24-2023)
+  const normalizedFloor = Math.floor(matchedBracket.compensationFloor);
+  const taxableExcess = Math.max(0, income - normalizedFloor);
   const excessTax = Math.round(taxableExcess * matchedBracket.excessPercentage * 100) / 100;
   const computedTax = Math.round((matchedBracket.baseTaxAmount + excessTax) * 100) / 100;
 

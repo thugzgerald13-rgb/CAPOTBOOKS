@@ -13,5 +13,6 @@ import React from 'react';
 import { PayrollHub } from '../../payroll/PayrollHub';
 
 export default function EnterprisePayroll(props: any) {
-  return <PayrollHub {...props} />;
+  const { Universal: _Universal, ...rest } = props || {};
+  return <PayrollHub {...rest} />;
 }

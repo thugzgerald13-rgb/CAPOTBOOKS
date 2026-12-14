@@ -121,7 +121,8 @@ export default function AccountingFirmBilling() {
     return <span className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${s.cls}`} title={`EisUniqueId: ${t.eisUniqueId}`}>{s.label}</span>;
   };
 
-  const today = new Date().toISOString().split('T')[0];
+  const getLocalTodayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  const today = getLocalTodayIso();
 
   // Bill creation state. Entered line amounts are VAT-inclusive for VATable invoices.
   const [invoiceStep, setInvoiceStep] = useState<1 | 2 | 3 | 4>(1);
@@ -738,7 +739,7 @@ export default function AccountingFirmBilling() {
   };
 
   const resetInvoiceForm = () => {
-    const nextToday = new Date().toISOString().split('T')[0];
+    const nextToday = getLocalTodayIso();
     setInvoiceStep(1);
     setDate(nextToday);
     setDueDate(addDays(nextToday, 14));
@@ -747,7 +748,7 @@ export default function AccountingFirmBilling() {
     setCustomerName('');
     setCustomerAddress('');
     setCustomerEmail('');
-    setVatType('VATable');
+    setVatType(defaultBillingVatType);
     setLineItems([{ id: crypto.randomUUID(), description: '', natureBilling: 'Income', advanceAccountId: '', advanceAccountTitle: '', postingAccountTitle: defaultIncomeAccountTitle, qty: 1, unitPrice: 0, amount: 0 }]);
     setDiscountPercent('0');
     setIsRecurring(false);
@@ -891,12 +892,20 @@ export default function AccountingFirmBilling() {
 
     const prevPaid = Number(inv.amountPaid || 0);
     const remaining = Math.max(0, roundMoney(inv.amount - prevPaid));
-    const parsedInput = parseFloat(String(payAmountInput || '').replace(/,/g, ''));
-    const payAmt = Number.isFinite(parsedInput) && parsedInput > 0 ? roundMoney(Math.min(parsedInput, remaining)) : remaining;
-    if (payAmt <= 0.004) { showToast('Enter a payment amount greater than zero.'); return; }
+    const rawPayInput = String(payAmountInput || '').replace(/,/g, '').trim();
+    const parsedInput = rawPayInput === '' ? remaining : parseFloat(rawPayInput);
+    if (!Number.isFinite(parsedInput) || parsedInput <= 0.004) {
+      showToast('Enter a valid payment amount greater than zero.');
+      return;
+    }
+    if (parsedInput > remaining + 0.004) {
+      showToast(`Payment amount (${money(parsedInput)}) exceeds the remaining balance (${money(remaining)}).`);
+      return;
+    }
+    const payAmt = roundMoney(parsedInput);
 
     const newAmountPaid = roundMoney(prevPaid + payAmt);
-    const isNowFullyPaid = newAmountPaid >= inv.amount - 0.01;
+    const isNowFullyPaid = newAmountPaid >= inv.amount - 0.004;
     const paymentRecId = String(Date.now());
     const nextPayments = [
       ...(inv.payments || []),
@@ -987,6 +996,12 @@ export default function AccountingFirmBilling() {
 
   const confirmVoidInvoice = async () => {
     if (!voidTarget || isVoiding) return;
+    const paidAlready = Number(voidTarget.amountPaid || 0);
+    if (voidTarget.status === 'Paid' || voidTarget.status === 'Partial' || paidAlready > 0.004 || (voidTarget.payments && voidTarget.payments.length > 0)) {
+      showToast('Cannot void a Paid or Partially Paid invoice because it has linked Cash Receipts (CRJ). Issue a Credit Memo or reverse the payment receipt first.');
+      setVoidTarget(null);
+      return;
+    }
     setIsVoiding(true);
     const reason = voidReason.trim() || 'Voided from Firm Billing workspace';
     try {
@@ -1029,6 +1044,10 @@ export default function AccountingFirmBilling() {
   };
 
   const handleSaveFirmMemo = async () => {
+    if (!canBillingAction('post')) {
+      showToast('Your profile does not have permission to post Credit/Debit Memos.');
+      return;
+    }
     if (isSavingMemo) return;
     const amt = Number(memoAmount || 0);
     if (!memoPartyName.trim() || amt <= 0) {

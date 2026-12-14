@@ -6,6 +6,7 @@ import { downloadBir2316Pdf, printBir2316Html } from '../lib/birCertificatePdf';
 import { parseIsoDateParts } from '../lib/accountingBalances';
 import { getLocalTodayIso } from '../lib/utils';
 import { assertPaidExportAllowed } from '../lib/subscription';
+import { buildPayrollJournalVoucher } from './services/payrollGlPosting';
 import './PayrollHub.css';
 import {
   Calculator,
@@ -404,7 +405,7 @@ function defaultPayrollSettings(company: PayrollCompany) {
 
 export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage = 'dashboard' }) => {
   const canManagePayrollSettings = usePermission('manage_settings');
-  const { currentClientId, currentClient } = useAccounting();
+  const { currentClientId, currentClient, saveJournalVoucher } = useAccounting();
   const { user } = useAuth();
   const [cloudReady, setCloudReady] = useState(false);
   const [loadedCloudClientId, setLoadedCloudClientId] = useState<string | null>(null);
@@ -746,19 +747,33 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
     const overtimeHours = explicitOvertime > 0 ? explicitOvertime : inferredOvertime;
     const nightDiffHours = rows.reduce((sum, item) => sum + Math.max(0, Number(item.nd) || 0), 0);
     const paidLeaveHours = rows.reduce((sum, item) => sum + Math.max(0, Number(item.leaveHours) || 0), 0);
+    const hoursPerDay = Math.max(1, Number(settings.hoursPerDay) || 8);
     const daysWorked = new Set(rows.filter((item, index) => workedHoursByRow[index] > 0).map((item) => item.date)).size;
-    const hourlyRate = Math.round((base.dailyRate / Math.max(1, Number(settings.hoursPerDay) || 8)) * 100) / 100;
+    const totalWorkedHours = workedHoursByRow.reduce((sum, h) => sum + Math.min(h, hoursPerDay), 0);
+    const hourlyRate = Math.round((base.dailyRate / hoursPerDay) * 100) / 100;
+    const paidLeaveDays = paidLeaveHours / hoursPerDay;
+    const scheduledDays = Math.max(0, Number(period.totalWorkingDays) || 0);
+    const unpaidAbsenceDays = Math.max(0, scheduledDays - daysWorked - paidLeaveDays);
+    const isMonthlyPaid = emp.payType === 'Monthly';
+    const regularPay = isMonthlyPaid
+      ? Math.max(0, Math.round((base.basicPay - unpaidAbsenceDays * base.dailyRate) * 100) / 100)
+      : emp.payType === 'Hourly'
+        ? Math.round(totalWorkedHours * hourlyRate * 100) / 100
+        : Math.round(daysWorked * base.dailyRate * 100) / 100;
+    // Monthly-paid employees already have paid leave included in regularPay; only daily/hourly add paidLeavePay separately.
+    const paidLeavePay = isMonthlyPaid ? 0 : Math.round(paidLeaveDays * base.dailyRate * 100) / 100;
     const overtimePay = Math.round(overtimeHours * hourlyRate * (Number(settings.otRate) || 1.25) * 100) / 100;
     const nightDiffPay = Math.round(nightDiffHours * hourlyRate * (Number(settings.ndRate) || 0.10) * 100) / 100;
-    const paidLeavePay = Math.round((paidLeaveHours / Math.max(1, Number(settings.hoursPerDay) || 8)) * base.dailyRate * 100) / 100;
-    const grossPay = Math.round((base.regularPay + overtimePay + nightDiffPay + base.restDayPay + base.holidayPay + paidLeavePay + base.taxableEarningsInput + base.nonTaxableEarningsInput) * 100) / 100;
+    const grossPay = Math.round((regularPay + overtimePay + nightDiffPay + base.restDayPay + base.holidayPay + paidLeavePay + base.taxableEarningsInput + base.nonTaxableEarningsInput) * 100) / 100;
     const taxableCompensation = Math.max(0, Math.round((grossPay - base.nonTaxableEarningsInput - base.totalStatutoryEe) * 100) / 100);
-    const withholdingTax = computeBirWithholdingTax(taxableCompensation, 'Semi-Monthly', base.isMwe).computedTax;
+    const periodFreq = (period.payrollFrequency || 'Semi-Monthly') as 'Monthly' | 'Semi-Monthly' | 'Weekly' | 'Daily';
+    const withholdingTax = computeBirWithholdingTax(taxableCompensation, periodFreq, base.isMwe).computedTax;
     const totalDeductions = Math.round((base.totalStatutoryEe + withholdingTax + base.loanDeductions + base.cashAdvanceDeductions + base.otherDeductions) * 100) / 100;
     const netPay = Math.max(0, Math.round((grossPay - totalDeductions) * 100) / 100);
     const totalEmployerCost = Math.round((grossPay + base.sssEr + base.sssEc + base.philHealthEr + base.pagIbigEr) * 100) / 100;
     return {
       ...base,
+      regularPay,
       hourlyRate,
       daysWorked,
       overtimeHours,
@@ -2094,16 +2109,68 @@ export const PayrollHub: React.FC<EnterpriseHubProps> = ({ company, initialPage 
                   <button
                     className="eh-btn small danger"
                     disabled={!payrolls.some((period) => period.id === currentPayroll.id)}
-                    onClick={() => {
+                    onClick={async () => {
                       if (currentPayroll.status !== 'APPROVED') {
                         alert('Only APPROVED payroll can be locked.');
                         return;
+                      }
+                      const rows = currentPayroll.rows || [];
+                      if (rows.length > 0 && saveJournalVoucher) {
+                        try {
+                          const sum = (fn: (r: PayrollCalculationRecord) => number) =>
+                            Math.round(rows.reduce((acc, r) => acc + (Number(fn(r)) || 0), 0) * 100) / 100;
+                          const jv = buildPayrollJournalVoucher({
+                            periodLabel: `${currentPayroll.id} (${currentPayroll.startDate} to ${currentPayroll.endDate})`,
+                            postingDate: currentPayroll.payDate || getLocalTodayIso(),
+                            grossPay: sum(r => r.grossPay),
+                            employerSss: sum(r => r.sssEr),
+                            employerEc: sum(r => r.sssEc),
+                            employerPhilHealth: sum(r => r.philHealthEr),
+                            employerPagIbig: sum(r => r.pagIbigEr),
+                            employeeSss: sum(r => r.sssEe),
+                            employeePhilHealth: sum(r => r.philHealthEe),
+                            employeePagIbig: sum(r => r.pagIbigEe),
+                            withholdingTax: sum(r => r.withholdingTax),
+                            otherDeductions: sum(r => (r.loanDeductions || 0) + (r.cashAdvanceDeductions || 0) + (r.otherDeductions || 0)),
+                            netPay: sum(r => r.netPay),
+                            clientId: currentClientId || undefined,
+                          });
+                          if (!jv.balanced) {
+                            alert(`Cannot lock payroll: GL Journal Voucher is unbalanced (DR ${jv.totalDebit.toFixed(2)} vs CR ${jv.totalCredit.toFixed(2)}).`);
+                            return;
+                          }
+                          if (jv.lines.length > 0) {
+                            const coa = currentClient?.accounts || [];
+                            const resolveAcctId = (name: string, idx: number) => {
+                              const found = coa.find(a => a.name.toLowerCase() === name.toLowerCase()) ||
+                                coa.find(a => a.name.toLowerCase().includes(name.toLowerCase().split(' ')[0]));
+                              return found?.id || `PAYROLL_${idx + 1}`;
+                            };
+                            await saveJournalVoucher({
+                              id: `jv-ent-payroll-${currentPayroll.id}`,
+                              date: jv.date,
+                              reference: jv.referenceNo,
+                              memo: jv.memo,
+                              lines: jv.lines.map((l, idx) => ({
+                                id: `jv-line-${currentPayroll.id}-${idx}`,
+                                accountId: resolveAcctId(l.accountName, idx),
+                                accountName: l.accountName,
+                                debit: l.debit,
+                                credit: l.credit,
+                              })),
+                              createdAt: new Date().toISOString(),
+                            } as any);
+                          }
+                        } catch (glErr: any) {
+                          alert(glErr?.message || 'Failed to post Payroll Journal Voucher to General Ledger.');
+                          return;
+                        }
                       }
                       const updated = payrolls.map((p) =>
                         p.id === currentPayroll.id ? { ...p, status: 'LOCKED' as const, locked: true } : p
                       );
                       setPayrolls(updated);
-                      logAction('Lock Payroll Immutability', currentPayroll.id);
+                      logAction('Lock Payroll Immutability & Post GL JV', currentPayroll.id);
                     }}
                   >
                     Lock

@@ -60,32 +60,45 @@ export function computeSaleTotals(
 
   let gross = 0;
   let discountAmount = 0;
+  let totalNet = 0;
+  const divisor = 1 + POS_CONFIG.vatRate;
+
   const enriched = lines.map((line) => {
     const grossLine = round2(line.qty * line.unitPrice);
-    const discountLine = discounted ? round2(grossLine * rate) : 0;
-    const netLine = round2(grossLine - discountLine);
+    const itemAlreadyVatExempt = Boolean((line as any).isVatExempt) || (vatType === 'VAT Exempt' && (line as any).isVatExempt !== false);
+    if (discounted) {
+      // RA 9994 / RA 10754 / RR 7-2010: For SC/PWD on VATable goods, strip 12% VAT first before 20% discount.
+      // For already VAT-exempt maintenance medicines (TRAIN/CREATE list), apply 20% directly to grossLine.
+      const discountBase = itemAlreadyVatExempt ? grossLine : round2(grossLine / divisor);
+      const discountLine = round2(discountBase * rate);
+      const netLine = round2(discountBase - discountLine);
+      gross += grossLine;
+      discountAmount += discountLine;
+      totalNet += netLine;
+      return { ...line, grossLine, discountLine, netLine, vatType: effectiveVat };
+    }
     gross += grossLine;
-    discountAmount += discountLine;
-    return { ...line, grossLine, discountLine, netLine, vatType: effectiveVat };
+    totalNet += grossLine;
+    return { ...line, grossLine, discountLine: 0, netLine: grossLine, vatType: effectiveVat };
   });
 
   gross = round2(gross);
   discountAmount = round2(discountAmount);
+  totalNet = round2(totalNet);
 
   let vatAmount = 0;
   let exemptAmount = 0;
-  let net = gross;
+  let net = totalNet;
 
   if (effectiveVat === 'VATable') {
-    const divisor = 1 + POS_CONFIG.vatRate;
     const netOfVat = round2(gross / divisor);
     vatAmount = round2(gross - netOfVat);
     net = gross; // customer pays VAT-inclusive gross; journal records net + output tax
   } else if (effectiveVat === 'VAT Exempt') {
-    exemptAmount = round2(gross - discountAmount);
-    net = round2(gross - discountAmount);
+    exemptAmount = totalNet;
+    net = totalNet;
   } else {
-    net = round2(gross - discountAmount);
+    net = totalNet;
   }
 
   return {

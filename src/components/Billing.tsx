@@ -611,6 +611,10 @@ export function Billing() {
   };
 
   const handleSaveMemo = async () => {
+    if (!canBillingAction('post')) {
+      showToast('Your profile does not have permission to post Credit/Debit Memos.');
+      return;
+    }
     if (isSavingMemo) return;
     const amt = Number(memoAmount || 0);
     if (!memoPartyName.trim() || amt <= 0) {
@@ -836,6 +840,12 @@ export function Billing() {
 
   const confirmVoidInvoice = async () => {
     if (!voidTarget || isVoiding) return;
+    const paidAlready = Number((voidTarget as any).amountPaid || 0);
+    if (voidTarget.status === 'Paid' || voidTarget.status === 'Partial' || paidAlready > 0.004) {
+      showToast('Cannot void a Paid or Partially Paid invoice because it has linked Cash Receipts (CRJ). Issue a Credit Memo or reverse the payment receipt first.');
+      setVoidTarget(null);
+      return;
+    }
     setIsVoiding(true);
     const reason = voidReason.trim() || 'Voided from Billing workspace';
     try {
