@@ -209,6 +209,8 @@ export function estimatePhilippineIncomeTax(
   preTaxIncome: number,
   grossRevenue: number,
   blueprint: ResolvedComplianceBlueprint | null,
+  grossProfit?: number,
+  totalAssets?: number,
 ): { tax: number; regimeLabel: string } {
   if (!blueprint) {
     return {
@@ -218,28 +220,35 @@ export function estimatePhilippineIncomeTax(
   }
 
   const regime = blueprint.workflow.incomeTaxRegime;
+  const gpBase = grossProfit !== undefined ? grossProfit : preTaxIncome;
   if (regime === 'corp_gpp_exempt') {
     return { tax: 0, regimeLabel: 'Tax-Exempt / GPP (0%)' };
   }
   if (regime === 'corp_special_5') {
+    // 5% SCIT / Gross Income Earned (GIE) applies to Gross Profit (Gross Sales less Direct Costs)
     return {
-      tax: preTaxIncome > 0 ? round2(preTaxIncome * 0.05) : 0,
+      tax: gpBase > 0 ? round2(gpBase * 0.05) : 0,
       regimeLabel: 'Special 5% GIE / Preferential',
     };
   }
   if (regime === 'corp_20_msme' || regime === 'corp_20_osd') {
-    // CREATE MSME 20% applies when net taxable income <= ₱5M (and assets <= ₱100M);
-    // if projected taxable income exceeds ₱5M, step up to 25% RCIT automatically.
-    const rate = preTaxIncome > 5_000_000 ? 0.25 : 0.20;
+    // Corporate OSD deducts 40% of Gross Income (leaving 60% taxable base).
+    // CREATE MSME 20% requires BOTH net taxable income <= ₱5M AND total assets (excl. land) <= ₱100M.
+    const taxableBase = regime === 'corp_20_osd' ? Math.max(0, gpBase * 0.60) : preTaxIncome;
+    const exceedsAssetsCap = totalAssets !== undefined && totalAssets > 100_000_000;
+    const rate = taxableBase > 5_000_000 || exceedsAssetsCap ? 0.25 : 0.20;
     return {
-      tax: preTaxIncome > 0 ? round2(preTaxIncome * rate) : 0,
-      regimeLabel: rate === 0.20 ? 'CREATE MSME 20%' : 'CREATE RCIT 25% (>₱5M)',
+      tax: taxableBase > 0 ? round2(taxableBase * rate) : 0,
+      regimeLabel: rate === 0.20
+        ? (regime === 'corp_20_osd' ? 'CREATE MSME 20% (40% OSD)' : 'CREATE MSME 20%')
+        : (exceedsAssetsCap ? 'CREATE RCIT 25% (>₱100M Assets)' : 'CREATE RCIT 25% (>₱5M)'),
     };
   }
   if (regime === 'corp_25_regular' || regime === 'corp_25_osd') {
+    const taxableBase = regime === 'corp_25_osd' ? Math.max(0, gpBase * 0.60) : preTaxIncome;
     return {
-      tax: preTaxIncome > 0 ? round2(preTaxIncome * 0.25) : 0,
-      regimeLabel: 'CREATE RCIT 25%',
+      tax: taxableBase > 0 ? round2(taxableBase * 0.25) : 0,
+      regimeLabel: regime === 'corp_25_osd' ? 'CREATE RCIT 25% (40% OSD)' : 'CREATE RCIT 25%',
     };
   }
   if (regime === '8_percent_flat') {
@@ -761,7 +770,7 @@ export function runFinancialForecast(
       incomeTax = ebt > 0 ? round2(ebt * (clamp(assumptions.customTaxRatePct, 0, 100) / 100)) : 0;
       taxRegimeLabel = `Custom Rate (${assumptions.customTaxRatePct}%)`;
     } else {
-      const est = estimatePhilippineIncomeTax(ebt, revenue, blueprint);
+      const est = estimatePhilippineIncomeTax(ebt, revenue, blueprint, grossProfit, prev.totalAssets);
       incomeTax = est.tax;
       taxRegimeLabel = est.regimeLabel;
     }

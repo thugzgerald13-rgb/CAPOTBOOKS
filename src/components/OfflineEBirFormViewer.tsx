@@ -557,7 +557,7 @@ export function OfflineEBirFormViewer({
             justifyContent: 'flex-end',
           }}
         >
-          <Pdf417BarcodeSvg code={`${meta.barcodeCode} P${pageNumber}`} formId={meta.id} pageNumber={pageNumber} />
+          <Pdf417BarcodeSvg code={`${meta.barcodeCode || meta.id} P${pageNumber}`} formId={meta.id} pageNumber={pageNumber} />
         </div>
       </div>
     </div>

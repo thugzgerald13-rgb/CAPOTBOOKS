@@ -586,19 +586,19 @@ export function Relief() {
       // record's explicit exemptAmount / zeroRatedAmount fields. When those
       // are not set, fall back to vat-type bucketing (non-vat / exempt ->
       // exempt; zero-rated -> zero-rated). The remainder is taxable.
+      if (p.isVoided || p.is_voided) continue;
       const explicitExempt = Number(p.exemptAmount || 0);
       const explicitZero = Number(p.zeroRatedAmount || 0);
-      const isExemptType = vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat');
-      const isZeroType = vt.includes('zero');
-      const exemptAmt = explicitExempt > 0 ? explicitExempt : (isExemptType ? amt : 0);
-      const zeroAmt = explicitZero > 0 ? explicitZero : (isZeroType ? amt : 0);
+      const isMixedVat = vt === 'vat-nonvat';
+      const isPureExempt = !isMixedVat && (vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat'));
+      const isPureZero = !isMixedVat && vt.includes('zero');
+      const exemptAmt = explicitExempt > 0 ? explicitExempt : (isPureExempt ? amt : 0);
+      const zeroAmt = explicitZero > 0 ? explicitZero : (isPureZero ? amt : 0);
       cur.exempt += exemptAmt;
       cur.zeroRated += zeroAmt;
-      // `amount` on a purchase record is the VATable NET amount only — exempt
-      // and zero-rated values live in their own fields (exemptAmount /
-      // zeroRatedAmount) and are bucketed above. They must NOT be subtracted
-      // again from the net-of-VAT taxable amount (services / capital / goods).
-      const taxableAmt = Math.max(0, amt);
+      // `amount` on VAT / mixed `vat-nonvat` purchases is VATable net-of-VAT only.
+      // For pure exempt/zero-rated legacy rows, never also count `amt` as taxable.
+      const taxableAmt = (isPureExempt || isPureZero) ? 0 : Math.max(0, amt);
       if (taxableAmt > 0) {
         if (et.includes('service')) cur.services += taxableAmt;
         else if (et.includes('capital') || et.includes('asset')) cur.capital += taxableAmt;
@@ -762,10 +762,18 @@ export function Relief() {
         lines.push(`D,P,${party(r)},${[r.exempt, r.zeroRated, r.services, r.capital, r.goodsOther, r.inputTax].map(fmtD).join(',')},${ownerTin},${tmd}`);
       }
     } else {
-      // D,I (unchanged): entryNo,assessDate,regName,country,landCost,dutiable,charges,geImport,gtImport,vat,orNumber,vatPayDate,ownerTin,taxMonthDate
+      // D,I: entryNo,assessDate,regName,country,landCost,dutiable,charges,geImport,gtImport,vat,orNumber,vatPayDate,ownerTin,taxMonthDate
       for (const r of activeRows) {
-        lines.push(`D,I,${r.entryNo},${r.assessDate || ''},${r.registeredName},${r.country},,` +
-          `${fmt(r.dutiableValue)},${fmt(r.charges)},,,${fmt(r.vat)},${r.orNumber},${r.vatPaymentDate || ''},${ownerTin},${tmd}`);
+        const dutiable = Number(r.dutiableValue || 0);
+        const charges = Number(r.charges || 0);
+        const landedCost = Number(r.landedCost ?? (dutiable + charges));
+        const exemptImport = Number(r.exemptImport || 0);
+        const taxableImport = Number(r.taxableImport ?? Math.max(0, landedCost - exemptImport));
+        lines.push(
+          `D,I,${q(up(r.entryNo || ''), 20)},${r.assessDate || ''},${q(up(r.registeredName || ''), 50)},${q(up(r.country || ''), 30)},` +
+          `${fmtD(landedCost)},${fmtD(dutiable)},${fmtD(charges)},${fmtD(exemptImport)},${fmtD(taxableImport)},${fmtD(r.vat || 0)},` +
+          `${q(up(r.orNumber || ''), 20)},${r.vatPaymentDate || ''},${ownerTin},${tmd}`
+        );
       }
     }
     return lines.join('\r\n') + '\r\n';

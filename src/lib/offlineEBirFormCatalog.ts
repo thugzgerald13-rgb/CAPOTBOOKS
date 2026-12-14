@@ -178,7 +178,7 @@ export const OFFICIAL_BIR_FORM_META: Record<string, OfficialBirFormMeta> = {
     title: 'Monthly Remittance Form',
     subtitle: 'of Final Income Taxes Withheld',
     windowTitle: 'BIR Form 0619-F January 2018',
-    barcodeBase: '0619-F 01/18',
+    barcodeCode: '0619-F 01/18',
     pages: 1,
     periodKind: 'monthly',
   },

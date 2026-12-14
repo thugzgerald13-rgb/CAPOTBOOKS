@@ -248,9 +248,47 @@ export function downloadBir2307Pdf(data: Bir2307CertificateData) {
   y += 20;
 
   let totM1 = 0, totM2 = 0, totM3 = 0, totAll = 0, totTax = 0;
+  const rawRows = data.rows.length ? data.rows : [{ incomePayment: 'No income payments recorded', atc: '—', month1: 0, month2: 0, month3: 0, total: 0, taxWithheld: 0 }];
+  // Group by ATC + incomePayment when > 18 rows (matches BIR Form 2307 quarterly ATC grouping)
+  const groupedRows = rawRows.length > 18
+    ? Array.from(
+        rawRows.reduce((acc, r) => {
+          const key = `${String(r.atc || '—').toUpperCase()}|${String(r.incomePayment || 'Income Payment').trim()}`;
+          const prev = acc.get(key) || { incomePayment: r.incomePayment || 'Income Payment', atc: r.atc || '—', month1: 0, month2: 0, month3: 0, total: 0, taxWithheld: 0 };
+          prev.month1 += Number(r.month1 || 0);
+          prev.month2 += Number(r.month2 || 0);
+          prev.month3 += Number(r.month3 || 0);
+          prev.total += Number(r.total || 0);
+          prev.taxWithheld += Number(r.taxWithheld || 0);
+          acc.set(key, prev);
+          return acc;
+        }, new Map<string, typeof rawRows[number]>()).values()
+      )
+    : rawRows;
+
+  const drawTableHeader = () => {
+    doc.setFillColor(248, 250, 252);
+    doc.rect(margin, y, contentW, 20, 'FD');
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(7);
+    for (const c of cols) {
+      if (c.align === 'right') doc.text(c.label, c.x + c.w - 2, y + 13, { align: 'right' });
+      else doc.text(c.label, c.x + 2, y + 13);
+    }
+    y += 20;
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5);
+  };
+
   doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5);
-  const rows = data.rows.length ? data.rows : [{ incomePayment: 'No income payments recorded', atc: '—', month1: 0, month2: 0, month3: 0, total: 0, taxWithheld: 0 }];
-  for (const r of rows.slice(0, 18)) {
+  const pageMaxY = doc.internal.pageSize.getHeight() - 120;
+  for (const r of groupedRows) {
+    if (y + 20 > pageMaxY) {
+      doc.addPage();
+      y = margin;
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(8);
+      doc.text('BIR Form No. 2307 — Continuation Sheet (Part III Details of Monthly Income Payments and Taxes Withheld)', margin, y + 10);
+      y += 18;
+      drawTableHeader();
+    }
     totM1 += Number(r.month1 || 0);
     totM2 += Number(r.month2 || 0);
     totM3 += Number(r.month3 || 0);

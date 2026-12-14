@@ -570,6 +570,7 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
   const revAccounts = getRevenueCoaAccounts(client);
   return (client.sales || [])
     .filter((sale: any) => {
+      if (sale?.isVoided || sale?.is_voided) return false;
       const payment = String(sale.paymentType ?? sale.payment_type ?? '').trim().toLowerCase();
       return payment !== 'credit card' && payment !== 'on account';
     })
@@ -580,11 +581,13 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
       const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with')
         ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0)
         : 0;
-      const netCash = Math.max(0, gross - wht);
+      const netCash = round2(gross - wht);
       const vatType = String(sale.vatType ?? sale.vat_type ?? '');
+      const vtLower = vatType.toLowerCase();
+      const isAdvances = vtLower === 'advances' || vtLower.includes('advance');
       const isExempt = vatType === 'VAT Exempt' || vatType === 'Non-VAT';
       const isZeroRated = vatType === 'Zero-Rated';
-      const isVatable = !isExempt && !isZeroRated;
+      const isVatable = !isExempt && !isZeroRated && !isAdvances;
 
       return {
         id: `income_${sale.id}`,
@@ -595,16 +598,18 @@ function incomeSalesToCrjEntries(client: Client): JournalEntry[] {
           reference: sale.ref || '',
           payor: sale.buyerName || sale.buyer_name || '',
           post_ref: sale.buyerTin || sale.buyer_tin || '',
-          description: resolveCoaIncomeCategory(sale, revAccounts).accountTitle || sale.desc || sale.description || 'Sales',
-          cash: netCash ? two(netCash) : '',
-          cwt: wht > 0 ? two(wht) : '',
+          description: isAdvances
+            ? (sale.desc || sale.description || 'Advances to Clients')
+            : (resolveCoaIncomeCategory(sale, revAccounts).accountTitle || sale.desc || sale.description || 'Sales'),
+          cash: netCash !== 0 ? two(netCash) : '',
+          cwt: wht !== 0 ? two(wht) : '',
           sales_disc: '',
           ar: '',
-          sales: isVatable && net > 0 ? two(net) : '',
-          vat_exempt_sales: isExempt && gross > 0 ? two(gross) : '',
-          zero_rated_sales: isZeroRated && gross > 0 ? two(gross) : '',
-          output_vat: isVatable && vat > 0 ? two(vat) : '',
-          sundry: '',
+          sales: isVatable && net !== 0 ? two(net) : '',
+          vat_exempt_sales: isExempt && gross !== 0 ? two(gross) : '',
+          zero_rated_sales: isZeroRated && gross !== 0 ? two(gross) : '',
+          output_vat: isVatable && vat !== 0 ? two(vat) : '',
+          sundry: isAdvances && gross !== 0 ? two(gross) : '',
         },
       } as JournalEntry;
     });
@@ -619,6 +624,7 @@ function incomeSalesToSjEntries(client: Client): JournalEntry[] {
 
   return (client.sales || [])
     .filter((sale: any) => {
+      if (sale?.isVoided || sale?.is_voided) return false;
       const payment = String(sale.paymentType ?? sale.payment_type ?? '').trim().toLowerCase();
       return payment === 'credit card' || payment === 'on account';
     })
@@ -627,13 +633,15 @@ function incomeSalesToSjEntries(client: Client): JournalEntry[] {
       const net = Number(sale.netOfVat ?? sale.net_of_vat ?? gross) || 0;
       const vat = Number(sale.outputTax ?? sale.output_tax ?? 0) || 0;
       const vatType = String(sale.vatType ?? sale.vat_type ?? '');
+      const vtLower = vatType.toLowerCase();
+      const isAdvances = vtLower === 'advances' || vtLower.includes('advance');
       const isExempt = vatType === 'VAT Exempt' || vatType === 'Non-VAT';
       const isZeroRated = vatType === 'Zero-Rated';
-      const isVatable = !isExempt && !isZeroRated;
+      const isVatable = !isExempt && !isZeroRated && !isAdvances;
       const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with')
         ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0)
         : 0;
-      const netReceivable = Math.max(0, gross - wht);
+      const netReceivable = round2(gross - wht);
       const payment = String(sale.paymentType ?? sale.payment_type ?? '').trim().toLowerCase();
 
       const values: Record<string, any> = {};
@@ -644,27 +652,27 @@ function incomeSalesToSjEntries(client: Client): JournalEntry[] {
           case 'customer_tin': values.customer_tin = sale.buyerTin || sale.buyer_tin || ''; break;
           case 'customer_name': values.customer_name = sale.buyerName || sale.buyer_name || ''; break;
           case 'customer_address': values.customer_address = sale.buyerAddress || sale.buyer_address || ''; break;
-          case 'account_title': values.account_title = resolveCoaIncomeCategory(sale, revAccounts).accountTitle || 'Sales'; break;
+          case 'account_title': values.account_title = isAdvances ? 'Advances to Clients' : (resolveCoaIncomeCategory(sale, revAccounts).accountTitle || 'Sales'); break;
           case 'accounts_receivable':
-            values.accounts_receivable = payment === 'on account' && netReceivable > 0 ? two(netReceivable) : '';
+            values.accounts_receivable = payment === 'on account' && netReceivable !== 0 ? two(netReceivable) : '';
             break;
           case 'credit_card':
-            values.credit_card = payment === 'credit card' && netReceivable > 0 ? two(netReceivable) : '';
+            values.credit_card = payment === 'credit card' && netReceivable !== 0 ? two(netReceivable) : '';
             break;
           case 'cwt':
-            values.cwt = wht > 0 ? two(wht) : '';
+            values.cwt = wht !== 0 ? two(wht) : '';
             break;
           case 'net_of_vat':
-            values.net_of_vat = isVatable && net > 0 ? two(net) : '';
+            values.net_of_vat = isVatable && net !== 0 ? two(net) : '';
             break;
           case 'vat_exempt':
-            values.vat_exempt = isExempt && gross > 0 ? two(gross) : '';
+            values.vat_exempt = isExempt && gross !== 0 ? two(gross) : '';
             break;
           case 'zero_rated':
-            values.zero_rated = isZeroRated && gross > 0 ? two(gross) : '';
+            values.zero_rated = isZeroRated && gross !== 0 ? two(gross) : '';
             break;
           case 'output_vat':
-            values.output_vat = isVatable && vat > 0 ? two(vat) : '';
+            values.output_vat = isVatable && vat !== 0 ? two(vat) : '';
             break;
           default: break;
         }
@@ -1353,9 +1361,9 @@ function dateSortKey(entry: GeneralLedgerEntry): number {
   const raw = entry.dateDr || entry.dateCr;
   if (!raw) return Number.MAX_SAFE_INTEGER;
   const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
-  if (iso) return new Date(`${iso[1]}-${iso[2]}-${iso[3]}`).getTime();
+  if (iso) return Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
   const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(raw);
-  if (mdy) return new Date(`${mdy[3]}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}`).getTime();
+  if (mdy) return Date.UTC(Number(mdy[3]), Number(mdy[1]) - 1, Number(mdy[2]));
   const parsed = Date.parse(raw);
   return isNaN(parsed) ? Number.MAX_SAFE_INTEGER : parsed;
 }
@@ -1794,14 +1802,17 @@ function resolveDbAccountId(
  * Excludes non-revenue Client Advances if amount <= 0.
  */
 export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPostingLine[] {
-  const gross = round2(Number(sale?.amount || 0));
-  if (gross <= 0) return [];
+  if (sale?.isVoided || sale?.is_voided) return [];
+  const rawGross = round2(Number(sale?.amount || 0));
+  if (rawGross === 0) return [];
 
+  const isCreditNote = rawGross < 0;
+  const gross = Math.abs(rawGross);
   const vatType = String(sale?.vatType || '').toLowerCase();
   const isVatable = vatType === 'vatable' || vatType === 'vat' || vatType === 'vatable sales';
-  const outputTax = isVatable ? round2(Number(sale?.outputTax || 0)) : 0;
+  const outputTax = isVatable ? Math.abs(round2(Number(sale?.outputTax || 0))) : 0;
   const whtAmount = String(sale?.withholdingOption || '').toLowerCase() === 'with'
-    ? round2(Number(sale?.whtAmount || 0))
+    ? Math.abs(round2(Number(sale?.whtAmount || 0)))
     : 0;
   const netRevenue = round2(gross - outputTax);
   const netDebit = round2(gross - whtAmount);
@@ -1812,7 +1823,7 @@ export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPo
 
   const lines: DbGlPostingLine[] = [];
 
-  // Debit leg: Cash / Bank / Accounts Receivable
+  // Cash / Bank / Accounts Receivable (DR on normal sale, CR on credit note)
   const debitAcctId = isCreditSale
     ? resolveDbAccountId('Accounts Receivable', accounts, '112000', ['Accounts Receivable', 'Receivable'])
     : resolveDbAccountId(sale?.paymentType, accounts, '111000', ['Cash on Hand', 'Cash in Bank', 'Cash']);
@@ -1820,50 +1831,52 @@ export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPo
   if (netDebit > 0) {
     lines.push({
       account_id: debitAcctId,
-      debit: netDebit,
-      credit: 0,
+      debit: isCreditNote ? 0 : netDebit,
+      credit: isCreditNote ? netDebit : 0,
       party_type: buyerName ? 'customer' : null,
       party_name: buyerName,
       particulars,
     });
   }
 
-  // Optional Debit leg: Creditable Withholding Tax (BIR Form 2307)
+  // Optional Creditable Withholding Tax (DR on normal sale, CR reversal on credit note)
   if (whtAmount > 0) {
     const cwtId = resolveDbAccountId('Creditable Withholding Tax', accounts, '112500', ['Creditable Withholding Tax', 'CWT']);
     lines.push({
       account_id: cwtId,
-      debit: whtAmount,
-      credit: 0,
+      debit: isCreditNote ? 0 : whtAmount,
+      credit: isCreditNote ? whtAmount : 0,
       party_type: buyerName ? 'customer' : null,
       party_name: buyerName,
       particulars: `CWT — ${particulars}`,
     });
   }
 
-  // Credit leg: Revenue / Income (or Advances Receivable if advances)
+  // Revenue / Sales Returns / Advances (CR on normal sale, DR on credit note)
   const revenueAcctId = vatType === 'advances'
     ? resolveDbAccountId(sale?.incomeType, accounts, '112800', ['Advances to Clients', 'Due from Clients', 'Accounts Receivable'])
-    : resolveDbAccountId(sale?.incomeType, accounts, '410000', ['Sales', 'Service Revenue', 'Professional Fees', 'Revenue']);
+    : isCreditNote
+      ? resolveDbAccountId('Sales Returns and Allowances', accounts, '410500', ['Sales Returns', 'Sales Discounts', 'Sales', 'Service Revenue', 'Revenue'])
+      : resolveDbAccountId(sale?.incomeType, accounts, '410000', ['Sales', 'Service Revenue', 'Professional Fees', 'Revenue']);
 
   if (netRevenue > 0) {
     lines.push({
       account_id: revenueAcctId,
-      debit: 0,
-      credit: netRevenue,
+      debit: isCreditNote ? netRevenue : 0,
+      credit: isCreditNote ? 0 : netRevenue,
       party_type: buyerName ? 'customer' : null,
       party_name: buyerName,
       particulars,
     });
   }
 
-  // Optional Credit leg: Output VAT Payable
+  // Optional Output VAT Payable (CR on normal sale, DR reversal on credit note)
   if (outputTax > 0) {
     const vatId = resolveDbAccountId('Output VAT', accounts, '212000', ['Output VAT', 'Output Tax', 'VAT Payable']);
     lines.push({
       account_id: vatId,
-      debit: 0,
-      credit: outputTax,
+      debit: isCreditNote ? outputTax : 0,
+      credit: isCreditNote ? 0 : outputTax,
       party_type: buyerName ? 'customer' : null,
       party_name: buyerName,
       particulars: `Output VAT — ${particulars}`,

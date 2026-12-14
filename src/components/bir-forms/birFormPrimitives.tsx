@@ -320,7 +320,7 @@ export function OfficialPageHeader({ meta, pageNumber }: { meta: OfficialBirForm
           )}
         </div>
         <div style={{ borderLeft: CELL_BORDER, padding: '4px 6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <ScannableCode128Barcode code={`${meta.barcodeCode} P${pageNumber}`} formId={meta.id} pageNumber={pageNumber} />
+          <ScannableCode128Barcode code={`${meta.barcodeCode || meta.id} P${pageNumber}`} formId={meta.id} pageNumber={pageNumber} />
         </div>
       </div>
     </div>

@@ -12,7 +12,7 @@
 // exact per-entry classification used by src/components/Relief.tsx so the
 // figures on the official return match the RELIEF SLSP filing.
 
-export const LATEST_2550Q_EDITION = 'January 2023 (ENCS)';
+export const LATEST_2550Q_EDITION = 'April 2024 (ENCS)';
 export const LATEST_EBIRFORMS_PACKAGE = 'v7.9.6.2';
 
 export interface ReliefQuarterTotals {
@@ -42,14 +42,18 @@ const qMonthsOf = (quarter: number): number[] => [
   (quarter - 1) * 3 + 3,
 ];
 
-const monthNum = (date: any): number => {
+const parseDatePartsUtc = (date: any): { year: number; month: number } | null => {
+  const s = String(date || '').trim();
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) return { year: Number(iso[1]), month: Number(iso[2]) };
+  const mdy = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (mdy) return { year: Number(mdy[3]), month: Number(mdy[1]) };
   const d = date ? new Date(date) : null;
-  return d && !isNaN(d.getTime()) ? d.getMonth() + 1 : 0;
+  return d && !isNaN(d.getTime()) ? { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1 } : null;
 };
-const yearNum = (date: any): number => {
-  const d = date ? new Date(date) : null;
-  return d && !isNaN(d.getTime()) ? d.getFullYear() : 0;
-};
+const monthNum = (date: any): number => parseDatePartsUtc(date)?.month || 0;
+const yearNum = (date: any): number => parseDatePartsUtc(date)?.year || 0;
+const isActiveRec = (r: any): boolean => Boolean(r && !r.isVoided && !r.is_voided && !r.voidedAt && !r.voided_at);
 
 /**
  * Aggregate a quarter of transactions the SAME WAY the RELIEF module builds its
@@ -70,9 +74,12 @@ export function aggregateReliefQuarter(
 
   let taxableSales = 0, zeroRatedSales = 0, exemptSales = 0, outputTax = 0, salesCount = 0;
   for (const s of sales || []) {
-    if (!inQ(s)) continue;
-    salesCount++;
+    if (!isActiveRec(s) || !inQ(s)) continue;
     const vt = String(s.vatType || '').toLowerCase();
+    const desc = String(s.desc || s.description || s.incomeType || '').toLowerCase();
+    // Exclude Client Advances / Billing Reimbursements from SLS & 2550Q (mirrors Relief.tsx)
+    if (vt.includes('advance') || /client\s*advance|reimburse/i.test(desc)) continue;
+    salesCount++;
     const amt = Number(s.amount || 0);
     if (vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat')) exemptSales += amt;
     else if (vt.includes('zero')) zeroRatedSales += amt;
@@ -85,20 +92,20 @@ export function aggregateReliefQuarter(
   let purchasesGoods = 0, purchasesServices = 0, purchasesCapital = 0;
   let inputTaxGoods = 0, inputTaxServices = 0, inputTaxCapital = 0, purchaseCount = 0;
   for (const p of purchases || []) {
-    if (!inQ(p)) continue;
+    if (!isActiveRec(p) || !inQ(p)) continue;
     purchaseCount++;
     const amt = Number(p.amount || 0);
     const vt = String(p.vatType || '').toLowerCase();
     const et = String(p.accountTitle || p.category || '').toLowerCase();
-    const explicitExempt = Number(p.exemptAmount || 0);
-    const explicitZero = Number(p.zeroRatedAmount || 0);
-    const isExemptType = vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat');
-    const isZeroType = vt.includes('zero');
-    const exemptAmt = explicitExempt > 0 ? explicitExempt : (isExemptType ? amt : 0);
-    const zeroAmt = explicitZero > 0 ? explicitZero : (isZeroType ? amt : 0);
-    const taxableAmt = Math.max(0, amt - exemptAmt - zeroAmt);
-    const inputTax = Number(p.inputTax || (vt === 'vat' ? amt * 0.12 : 0));
-    if (taxableAmt > 0) {
+    const isMixedVat = vt === 'vat-nonvat';
+    const isPureExempt = !isMixedVat && (vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat'));
+    const isPureZero = !isMixedVat && vt.includes('zero');
+    // Purchases.tsx stores `p.amount` as VATable net-of-VAT only (exemptAmount / zeroRatedAmount live in separate fields).
+    const taxableAmt = (isPureExempt || isPureZero) ? 0 : Math.max(0, amt);
+    const inputTax = p.inputTax != null
+      ? Number(p.inputTax)
+      : ((vt === 'vat' || isMixedVat) ? round2(taxableAmt * 0.12) : 0);
+    if (taxableAmt > 0 || inputTax > 0) {
       if (et.includes('service')) { purchasesServices += taxableAmt; inputTaxServices += inputTax; }
       else if (et.includes('capital') || et.includes('asset')) { purchasesCapital += taxableAmt; inputTaxCapital += inputTax; }
       else { purchasesGoods += taxableAmt; inputTaxGoods += inputTax; }

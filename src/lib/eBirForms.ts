@@ -609,7 +609,7 @@ export function computeEBirFormValues(
     lineItems.push({ itemNo: '18B', label: 'Input Tax on Purchases of Services', value: isVat || isZeroRated ? ledger.servicesInputTax : 0 });
     lineItems.push({ itemNo: '18C', label: 'Input Tax on Capital Goods', value: isVat || isZeroRated ? ledger.capitalGoodsInputTax : 0 });
     lineItems.push({ itemNo: '20', label: 'Total Allowable Input Tax', value: inputTax });
-    totalTaxPayable = Math.max(0, outputTax - inputTax);
+    totalTaxPayable = Math.round((outputTax - inputTax) * 100) / 100;
     lineItems.push({ itemNo: '21', label: 'VAT Payable / (Overpayment)', value: totalTaxPayable });
   } else if (formType === '2551Q') {
     const busTax = computeBusinessTax({

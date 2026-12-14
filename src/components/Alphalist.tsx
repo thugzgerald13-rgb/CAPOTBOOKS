@@ -169,7 +169,7 @@ function saveLocalEntriesFallback(clientId: string, mod: AlphaModule, period: st
 function parseTin9AndBranch(rawTin: string): { tin9: string; branchCode: string } {
   const digits = (rawTin || '').replace(/\D/g, '');
   const tin9 = digits.slice(0, 9);
-  const branchCode = digits.length > 9 ? digits.slice(9, 13).padEnd(4, '0') : '0000';
+  const branchCode = digits.length > 9 ? digits.slice(9, 13).padStart(4, '0') : '0000';
   return { tin9, branchCode };
 }
 
@@ -927,24 +927,29 @@ export function Alphalist() {
     if (!canExport) { showToast('You do not have permission to export.'); return; }
     if (!entries.length) { showToast('No entries to export for this period.'); return; }
     const { tin9: agentTin, branchCode: agentBranch } = parseTin9AndBranch(currentClient?.tin || '000000000');
-    const mmddyyyy = `${String(month).padStart(2, '0')}/${new Date(year, month, 0).getDate().toString().padStart(2, '0')}/${year}`;
-    const agentName = (currentClient?.registeredName || currentClient?.tradeName || currentClient?.name || 'TAXPAYER').replace(/"/g, '');
-    const rdo = (currentClient?.rdoCode || '000').slice(0, 3).padStart(3, '0');
+    const lastDayUtc = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const mmddyyyy = `${String(month).padStart(2, '0')}/${String(lastDayUtc).padStart(2, '0')}/${year}`;
+    const agentName = (currentClient?.registeredName || currentClient?.tradeName || currentClient?.name || 'TAXPAYER').replace(/"/g, '').slice(0, 50);
+    const rdo = (currentClient?.rdoCode || '000').replace(/\D/g, '').slice(0, 3).padStart(3, '0');
+    const normSchedDigits = (raw?: string) => (String(raw || '1').trim().replace(/^[DC]/i, '') || '1');
+    const cleanField = (val: string, maxLen: number) => String(val || '').replace(/[\r\n]+/g, ' ').trim().slice(0, maxLen).replace(/"/g, '""');
 
     const lines: string[] = [
-      `H${module},${agentTin || '000000000'},${agentBranch || '0000'},"${agentName}",${mmddyyyy},${rdo}`,
+      `H${module},${agentTin || '000000000'},${(agentBranch || '0000').replace(/\D/g, '').slice(0, 4).padStart(4, '0')},"${agentName}",${mmddyyyy},${rdo}`,
     ];
     entries.forEach(e => {
+      const schedDigits = normSchedDigits(e.scheduleNum);
+      const payeeBranch = (e.branchCode || '0000').replace(/\D/g, '').slice(0, 4).padStart(4, '0');
       lines.push([
-        `D${e.scheduleNum || 'D1'}`,
+        `D${schedDigits}`,
         e.formType,
         String(e.sequenceNum),
         (e.tin || '').replace(/\D/g, '').slice(0, 9),
-        (e.branchCode || '0000').padEnd(4, '0').slice(0, 4),
-        `"${(e.registeredName || '').replace(/"/g, '""')}"`,
-        `"${(e.lastName || '').replace(/"/g, '""')}"`,
-        `"${(e.firstName || '').replace(/"/g, '""')}"`,
-        `"${(e.middleName || '').replace(/"/g, '""')}"`,
+        payeeBranch,
+        `"${cleanField(e.registeredName || '', 50)}"`,
+        `"${cleanField(e.lastName || '', 30)}"`,
+        `"${cleanField(e.firstName || '', 30)}"`,
+        `"${cleanField(e.middleName || '', 30)}"`,
         mmddyyyy,
         e.atcCode,
         fmt202(e.taxRate * 100),
@@ -952,12 +957,13 @@ export function Alphalist() {
         fmt202(e.actualAmtWthld),
       ].join(','));
     });
+    const ctrlSchedDigits = normSchedDigits(entries[0]?.scheduleNum);
     lines.push(
-      `C${entries[0]?.scheduleNum || 'D1'},${module},${agentTin || '000000000'},${agentBranch || '0000'},${mmddyyyy},${fmt202(totals.income)},${fmt202(totals.withheld)}`
+      `C${ctrlSchedDigits},${module},${agentTin || '000000000'},${(agentBranch || '0000').replace(/\D/g, '').slice(0, 4).padStart(4, '0')},${mmddyyyy},${fmt202(totals.income)},${fmt202(totals.withheld)}`
     );
 
-    const fileName = `${agentTin || '000000000'}${agentBranch || '0000'}${String(month).padStart(2, '0')}${year}${module}.DAT`;
-    const blob = new Blob([lines.join('\r\n')], { type: 'text/plain;charset=utf-8' });
+    const fileName = `${agentTin || '000000000'}${(agentBranch || '0000').replace(/\D/g, '').slice(0, 4).padStart(4, '0')}${String(month).padStart(2, '0')}${year}${module}.DAT`;
+    const blob = new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

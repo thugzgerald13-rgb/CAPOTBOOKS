@@ -30,14 +30,26 @@ export interface ComplianceStatusInfo {
  * Pending/Processing: shows urgency countdown (overdue / due today / due in N days).
  * Filed/Paid: shows whether filing and payment happened on time or late.
  */
+function parseIsoDayUtcMs(iso: string): number {
+  const m = String(iso || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? Date.UTC(1970, 0, 1) : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function formatLocalIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 export function getComplianceStatusInfo(deadline: TaxDeadline, today: Date = new Date()): ComplianceStatusInfo {
-  const todayMid = new Date(today);
-  todayMid.setHours(0, 0, 0, 0);
+  const todayIso = formatLocalIsoDate(today);
+  const todayUtcMs = parseIsoDayUtcMs(todayIso);
+  const dueUtcMs = parseIsoDayUtcMs(deadline.dueDate);
 
-  const dueDate = new Date(deadline.dueDate);
-  dueDate.setHours(0, 0, 0, 0);
-
-  const diffDays = Math.ceil((dueDate.getTime() - todayMid.getTime()) / (1000 * 60 * 60 * 24));
+  const diffDays = Math.round((dueUtcMs - todayUtcMs) / 86400000);
 
   if (deadline.status === 'Pending' || deadline.status === 'Processing') {
     const base = deadline.status === 'Processing' ? 'In Progress — ' : '';
@@ -54,7 +66,7 @@ export function getComplianceStatusInfo(deadline: TaxDeadline, today: Date = new
   }
 
   // Filed or Paid — evaluate on-time/late for both filing and payment
-  const isFiledOnTime = (deadline.dateFiled || todayMid.toISOString().split('T')[0]) <= deadline.dueDate;
+  const isFiledOnTime = (deadline.dateFiled || todayIso) <= deadline.dueDate;
   const isNoPayable = deadline.taxStatus === 'W/O Payable';
 
   if (isNoPayable) {

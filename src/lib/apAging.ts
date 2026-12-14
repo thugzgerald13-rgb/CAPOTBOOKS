@@ -27,6 +27,10 @@ export function computeApAging(
     zeroRatedAmount?: number;
     withholdingOption?: string;
     whtAmount?: number;
+    paidAmount?: number;
+    status?: string;
+    isVoided?: boolean;
+    is_voided?: boolean;
   }>,
   todayISO: string
 ): ApAgingResult {
@@ -39,6 +43,8 @@ export function computeApAging(
   ];
   let total = 0, count = 0;
   for (const p of purchases) {
+    if (p.isVoided || p.is_voided) continue;
+    if (String(p.status || '').trim().toLowerCase() === 'paid') continue;
     const pm = String(p.paymentMethod || '').trim().toLowerCase();
     const isApBill = pm === 'on account' || (pm === '' && String(p.entrySource || '').toLowerCase() === 'ap');
     if (!isApBill) continue;
@@ -48,7 +54,9 @@ export function computeApAging(
       (Number(p.exemptAmount) || 0) +
       (Number(p.zeroRatedAmount) || 0);
     const wht = p.withholdingOption === 'with' ? (Number(p.whtAmount) || 0) : 0;
-    const amt = Math.max(0, Math.round((gross - wht) * 100) / 100);
+    const paid = Math.max(0, Number(p.paidAmount) || 0);
+    const amt = Math.max(0, Math.round((gross - wht - paid) * 100) / 100);
+    if (amt < 0.005) continue;
     const billMs = parseIsoDayUtc(p.date);
     if (billMs === null) {
       buckets[0].amount += amt; buckets[0].count++; total += amt; count++; continue;

@@ -426,7 +426,7 @@ export function getAccountBalancesForRange(
     const g = gl.find(x => x.accountId === account.id || x.id === account.id);
     const openingRaw = isNominalAccountType(account.type) ? 0 : glOpeningBalance(account);
     const normal = account.normalSide || getNormalSide(account.type || '');
-    let beginningBalance = normal === 'credit' ? -Math.abs(openingRaw) : Math.abs(openingRaw);
+    let beginningBalance = normal === 'credit' ? -openingRaw : openingRaw;
     let periodDebit = 0;
     let periodCredit = 0;
     let unadjDebit = 0;
@@ -514,4 +514,33 @@ export function getProfitAndLossForRange(
   const netIncome = grossIncome - expenseTotal;
 
   return { year: yr, balances, revenue, costs, expenses, revenueTotal, costTotal, expenseTotal, grossIncome, netIncome };
+}
+
+/**
+ * Defensive guard to exclude voided records from tax, aging, and GL aggregators.
+ */
+export function isActiveRecord(r: any): boolean {
+  if (!r) return false;
+  return !r.isVoided && !r.is_voided && !r.voidedAt && !r.voided_at;
+}
+
+/**
+ * Computes net unclosed nominal (P&L) earnings prior to `beforeISO` (credit - debit)
+ * so multi-year Balance Sheets stay balanced even when prior-year closing JVs were not posted.
+ */
+export function getPriorUnclosedEarnings(client: Client, beforeISO: string): number {
+  const gl = client.glAccounts || [];
+  let net = 0;
+  for (const account of getCoaAccounts(client)) {
+    if (!isNominalAccountType(account.type)) continue;
+    const g = gl.find(x => x.accountId === account.id || x.id === account.id);
+    if (!g?.entries?.length) continue;
+    for (const e of g.entries) {
+      const d = entryDateKey(e);
+      if (d && d < beforeISO) {
+        net += num(e.credit) - num(e.debit);
+      }
+    }
+  }
+  return Math.round(net * 100) / 100;
 }

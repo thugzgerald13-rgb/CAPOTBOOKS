@@ -585,7 +585,7 @@ export function extractSourceRows(
         const totalDebit = entries.reduce((s, e) => s + toNum(e.debit), 0);
         const totalCredit = entries.reduce((s, e) => s + toNum(e.credit), 0);
         const opening = toNum(acct.openingBalance);
-        const signedOpening = acct.normalSide === 'credit' ? -Math.abs(opening) : opening;
+        const signedOpening = acct.normalSide === 'credit' ? -opening : opening;
         const endingBalance = signedOpening + totalDebit - totalCredit;
         return {
           _rowKey: accountId,

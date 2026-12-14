@@ -6,7 +6,7 @@ import { usePermission } from '../lib/teamPermissions';
 import {
   formatAccountAmount,
   getAccountBalances,
-  getAccountBalancesForRange,
+  getAccountBalancesForRange, getPriorUnclosedEarnings, lastDayOfMonthUtc,
   getClientLegalDisplayName,
   getCoaAccounts,
   getCurrentYear,
@@ -110,51 +110,53 @@ export function BalanceSheet() {
       return;
     }
 
-    if (customAsOf) {
-      const yrStart = `${effectiveYear}-01-01`;
-      const priorYear = effectiveYear - 1;
-      const priorAsOf = `${priorYear}${effectiveAsOf.slice(4)}`;
-      const curRange = getAccountBalancesForRange(currentClient, yrStart, effectiveAsOf);
-      const priorRange = getAccountBalancesForRange(currentClient, `${priorYear}-01-01`, priorAsOf);
-      const priorById = new Map(priorRange.map(b => [String(b.account.id), b]));
+    // Always compute real (Asset/Liability/Equity) accounts cumulatively as of effectiveAsOf
+    // so multi-year postings are never omitted, and clamp leap-day dates for the prior year.
+    const activeAsOf = customAsOf ? effectiveAsOf : `${year}-12-31`;
+    const activeYr = customAsOf ? effectiveYear : year;
+    const yrStart = `${activeYr}-01-01`;
+    const priorYear = activeYr - 1;
+    const asOfMonth = Number(activeAsOf.slice(5, 7)) || 12;
+    const asOfDay = Number(activeAsOf.slice(8, 10)) || 31;
+    const clampedPriorDay = Math.min(asOfDay, lastDayOfMonthUtc(priorYear, asOfMonth));
+    const priorAsOf = `${priorYear}-${String(asOfMonth).padStart(2, '0')}-${String(clampedPriorDay).padStart(2, '0')}`;
 
-      const mapped: Line[] = curRange.map(b => {
-        const pr = priorById.get(String(b.account.id));
-        return {
-          account_id: String(b.account.id),
-          account_name: String(b.account.name || ''),
-          account_type: String(b.account.type || ''),
-          balance: b.endingBalance,
-          period_debit: b.periodDebit,
-          period_credit: b.periodCredit,
-          period_balance: b.periodDebit - b.periodCredit,
-          prior_period_debit: pr?.periodDebit || 0,
-          prior_period_credit: pr?.periodCredit || 0,
-        };
-      });
-      setBalances(mapped);
-      setReportError(mapped.length ? null : 'No accounts found.');
-      return;
-    }
+    const curRange = getAccountBalancesForRange(currentClient, yrStart, activeAsOf);
+    const priorRange = getAccountBalancesForRange(currentClient, `${priorYear}-01-01`, priorAsOf);
+    const priorById = new Map(priorRange.map(b => [String(b.account.id), b]));
 
-    const currentBalances = getAccountBalances(currentClient, year);
-    const priorBalances = getAccountBalances(currentClient, year - 1);
-    const priorById = new Map(priorBalances.map(b => [String(b.account.id), b]));
-
-    const mapped: Line[] = currentBalances.map(b => {
-      const prior = priorById.get(String(b.account.id));
+    const mapped: Line[] = curRange.map(b => {
+      const pr = priorById.get(String(b.account.id));
       return {
         account_id: String(b.account.id),
         account_name: String(b.account.name || ''),
         account_type: String(b.account.type || ''),
-        balance: b.currentYearBalance,
-        period_debit: b.currentYearDebit,
-        period_credit: b.currentYearCredit,
-        period_balance: b.currentYearDebit - b.currentYearCredit,
-        prior_period_debit: prior?.currentYearDebit || 0,
-        prior_period_credit: prior?.currentYearCredit || 0,
+        balance: b.endingBalance,
+        period_debit: b.periodDebit,
+        period_credit: b.periodCredit,
+        period_balance: b.periodDebit - b.periodCredit,
+        prior_period_debit: pr?.periodDebit || 0,
+        prior_period_credit: pr?.periodCredit || 0,
       };
     });
+
+    // Roll forward any unclosed prior-year nominal earnings into Equity so Assets = L + E
+    const priorUnclosedCur = getPriorUnclosedEarnings(currentClient, yrStart);
+    const priorUnclosedPrior = getPriorUnclosedEarnings(currentClient, `${priorYear}-01-01`);
+    if (Math.abs(priorUnclosedCur) > 0.004 || Math.abs(priorUnclosedPrior) > 0.004) {
+      mapped.push({
+        account_id: '__PRIOR_UNCLOSED_EARNINGS__',
+        account_name: 'Retained Earnings (Prior Years Unclosed)',
+        account_type: 'Equity',
+        balance: -priorUnclosedCur,
+        period_debit: 0,
+        period_credit: priorUnclosedCur - priorUnclosedPrior,
+        period_balance: -(priorUnclosedCur - priorUnclosedPrior),
+        prior_period_debit: 0,
+        prior_period_credit: 0,
+      });
+    }
+
     setBalances(mapped);
     setReportError(mapped.length ? null : 'No accounts found.');
   }, [currentClientId, currentClient, year, customAsOf, effectiveAsOf, effectiveYear]);

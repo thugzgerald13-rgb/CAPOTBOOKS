@@ -454,15 +454,20 @@ export function BIRForms() {
         ? (ebirDef?.period || 'quarterly')
         : (['1601-C', '0619-E'].includes(activeFormType) ? 'monthly' : 'quarterly');
 
+      const isCumulativeYtdForm = isEbirTab
+        ? (ebirForm === '1701Q' || ebirForm === '1702Q')
+        : (activeFormType === '1701Q');
       const startMonth = periodKind === 'monthly'
         ? effMonth
-        : periodKind === 'quarterly'
-          ? (effQuarter - 1) * 3 + 1
-          : 1;
+        : isCumulativeYtdForm
+          ? 1
+          : periodKind === 'quarterly'
+            ? (effQuarter - 1) * 3 + 1
+            : 1;
       const endMonth = periodKind === 'monthly'
         ? effMonth
         : periodKind === 'quarterly'
-          ? startMonth + 2
+          ? effQuarter * 3
           : 12;
       const startDate = `${effYear}-${String(startMonth).padStart(2, '0')}-01`;
       const endDay = lastDayOfMonthUtc(effYear, endMonth);
@@ -472,13 +477,13 @@ export function BIRForms() {
       const [salesRes, purchasesRes, payrollRes] = await Promise.all([
         supabase
           .from('sales')
-          .select('id,date,amount,vat_type,net_of_vat,output_tax,customer_name')
+          .select('id,date,amount,vat_type,net_of_vat,output_tax,customer_name,is_voided')
           .eq('client_id', currentClientId)
           .gte('date', startDate)
           .lte('date', endDateString),
         supabase
           .from('purchases')
-          .select('id,date,amount,vat_type,input_tax,exempt_amount,zero_rated_amount,account_title,transaction_details,wht_amount,wht_rate,atc_code,supplier_name')
+          .select('id,date,amount,vat_type,input_tax,exempt_amount,zero_rated_amount,account_title,transaction_details,wht_amount,wht_rate,atc_code,supplier_name,is_voided')
           .eq('client_id', currentClientId)
           .gte('date', startDate)
           .lte('date', endDateString),
@@ -504,7 +509,7 @@ export function BIRForms() {
 
       if (cancelled) return;
 
-      setBirSales((salesRes.data || []).map((s: any) => ({
+      setBirSales((salesRes.data || []).filter((s: any) => !s.is_voided).map((s: any) => ({
         id: s.id,
         date: s.date,
         amount: Number(s.amount || 0),
@@ -513,7 +518,7 @@ export function BIRForms() {
         outputTax: s.output_tax == null ? undefined : Number(s.output_tax),
         customerName: s.customer_name || '',
       })));
-      setBirPurchases((purchasesRes.data || []).map((p: any) => ({
+      setBirPurchases((purchasesRes.data || []).filter((p: any) => !p.is_voided).map((p: any) => ({
         id: p.id,
         date: p.date,
         amount: Number(p.amount || 0),
@@ -539,6 +544,11 @@ export function BIRForms() {
     if (!currentClient) {
       return {
         salesTotal: 0,
+        vatableNetSales: 0,
+        zeroRatedSales: 0,
+        exemptSales: 0,
+        ytdSalesTotal: 0,
+        ytdExpensesTotal: 0,
         purchasesTotal: 0,
         vatPurchasesTotal: 0,
         purchasesInputTax: 0,
@@ -548,12 +558,21 @@ export function BIRForms() {
         ewtMonth2: 0,
         ewtMonth3: 0,
         quarterlyAtcList: [] as { atcCode: string; description: string; baseAmount: number; rate: number; taxWithheld: number }[],
-        quarterlyTotalTaxesWithheld: 0
+        quarterlyTotalTaxesWithheld: 0,
+        payrollGrossTotal: 0,
+        payrollNonTaxableTotal: 0,
+        payrollWithholdingTax: 0,
+        payrollEmployeeCount: 0,
       };
     }
 
-    // Filter Sales (excluding non-revenue Client Advances reimbursements; UTC-safe ISO parsing)
+    const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    const isNotVoided = (r: any) => !r?.isVoided && !r?.is_voided && !r?.voidedAt;
+    const maxYtdMonth = selectedQuarter * 3;
+
+    // Filter Sales (excluding non-revenue Client Advances & voided rows; UTC-safe ISO parsing)
     const salesList = birSales.filter(s => {
+      if (!isNotVoided(s)) return false;
       if (String(s.vatType || '').toLowerCase() === 'advances') return false;
       const parts = parseIsoDateParts(s.date);
       if (!parts) return false;
@@ -565,8 +584,17 @@ export function BIRForms() {
       }
     });
 
-    // Filter Purchases (UTC-safe ISO parsing)
+    // Cumulative YTD sales for 1701Q (Q1..selectedQuarter)
+    const ytdSalesList = birSales.filter(s => {
+      if (!isNotVoided(s)) return false;
+      if (String(s.vatType || '').toLowerCase() === 'advances') return false;
+      const parts = parseIsoDateParts(s.date);
+      return Boolean(parts && parts.year === selectedYear && parts.month >= 1 && parts.month <= maxYtdMonth);
+    });
+
+    // Filter Purchases (UTC-safe ISO parsing, excluding voided rows)
     const purchasesList = birPurchases.filter(p => {
+      if (!isNotVoided(p)) return false;
       const parts = parseIsoDateParts(p.date);
       if (!parts) return false;
       const isYear = parts.year === selectedYear;
@@ -577,25 +605,69 @@ export function BIRForms() {
       }
     });
 
-    // Expenses are derived from normalized purchases; there is no standalone expenses table.
-    const expensesList = purchasesList.map(p => ({ id: p.id, date: p.date, amount: p.amount }));
+    // Cumulative YTD purchases/expenses for 1701Q (includes VATable, Non-VAT, Exempt, Other Payments, Zero-Rated)
+    const ytdPurchasesList = birPurchases.filter(p => {
+      if (!isNotVoided(p)) return false;
+      const parts = parseIsoDateParts(p.date);
+      return Boolean(parts && parts.year === selectedYear && parts.month >= 1 && parts.month <= maxYtdMonth);
+    });
 
-    const salesTotal = salesList.reduce((sum, s) => sum + s.amount, 0);
-    // VAT-taxable base for 2550Q: net-of-VAT amount for VATable entries only (excludes
-    // VAT Exempt / Zero-Rated). Legacy entries (saved before per-entry VAT breakdown existed)
-    // stored `amount` as already-net with a flat 12% assumed, so they fall back to their
-    // full amount here, matching prior behavior for that data.
-    const vatableNetSales = salesList
-      .filter(s => !s.vatType || s.vatType === 'VATable')
-      .reduce((sum, s) => sum + (s.netOfVat !== undefined ? s.netOfVat : s.amount), 0);
-    const purchasesTotal = purchasesList.reduce((sum, p) => sum + p.amount, 0);
-    const vatPurchasesTotal = purchasesList
-      .filter(p => p.vatType === 'vat')
-      .reduce((sum, p) => sum + p.amount, 0);
-    const purchasesInputTax = purchasesList
-      .filter(p => p.vatType === 'vat')
-      .reduce((sum, p) => sum + (p.inputTax || (p.amount / 1.12) * 0.12), 0);
-    const expensesTotal = expensesList.reduce((sum, e) => sum + e.amount, 0);
+    const purchaseFullExpense = (p: any) =>
+      (Number(p.amount) || 0) + (Number(p.exemptAmount) || 0) + (Number(p.zeroRatedAmount) || 0);
+
+    const salesTotal = round2(salesList.reduce((sum, s) => sum + (Number(s.amount) || 0), 0));
+    const ytdSalesTotal = round2(ytdSalesList.reduce((sum, s) => sum + (Number(s.amount) || 0), 0));
+    const vatableNetSales = round2(
+      salesList
+        .filter(s => {
+          const vt = String(s.vatType || '').toLowerCase();
+          return !vt || vt === 'vatable';
+        })
+        .reduce((sum, s) => sum + (s.netOfVat !== undefined ? Number(s.netOfVat) : Number(s.amount || 0)), 0)
+    );
+    const zeroRatedSales = round2(
+      salesList
+        .filter(s => String(s.vatType || '').toLowerCase().includes('zero'))
+        .reduce((sum, s) => sum + (Number(s.amount) || 0), 0)
+    );
+    const exemptSales = round2(
+      salesList
+        .filter(s => {
+          const vt = String(s.vatType || '').toLowerCase();
+          return vt.includes('exempt') || vt.includes('non-vat') || vt.includes('nonvat');
+        })
+        .reduce((sum, s) => sum + (Number(s.amount) || 0), 0)
+    );
+    const purchasesTotal = round2(purchasesList.reduce((sum, p) => sum + purchaseFullExpense(p), 0));
+    const isVatPurchase = (p: any) => p.vatType === 'vat' || p.vatType === 'vat-nonvat';
+    const vatPurchasesTotal = round2(
+      purchasesList
+        .filter(isVatPurchase)
+        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    );
+    // `p.amount` is already stored net-of-VAT by Purchases.tsx; never divide by 1.12.
+    const purchasesInputTax = round2(
+      purchasesList
+        .filter(isVatPurchase)
+        .reduce((sum, p) => sum + (p.inputTax != null ? Number(p.inputTax) : round2((Number(p.amount) || 0) * 0.12)), 0)
+    );
+    const expensesTotal = purchasesTotal;
+    const ytdExpensesTotal = round2(ytdPurchasesList.reduce((sum, p) => sum + purchaseFullExpense(p), 0));
+
+    // Per-employee payroll aggregation for 1601-C (prevents single-employee bracket distortion)
+    const monthPrefix = `PR-${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+    const monthPayrolls = birPayrollCalcs.filter((pr: any) => {
+      const pid = String(pr.payrollId || pr.calcId || '');
+      return pid.startsWith(monthPrefix);
+    });
+    const payrollGrossTotal = round2(monthPayrolls.reduce((s, pr) => s + (Number(pr.grossPay) || 0), 0));
+    const payrollNonTaxableTotal = round2(monthPayrolls.reduce((s, pr) => {
+      const statutory = Number(pr.totalStatutoryEe) || ((Number(pr.sssEe) || 0) + (Number(pr.philHealthEe) || 0) + (Number(pr.pagIbigEe) || 0));
+      const mwePart = pr.isMwe ? (Number(pr.regularPay || pr.basicPay) || 0) + (Number(pr.overtimePay) || 0) + (Number(pr.nightDiffPay) || 0) + (Number(pr.restDayPay) || 0) + (Number(pr.holidayPay) || 0) : 0;
+      return s + statutory + (Number(pr.nonTaxableEarningsInput) || 0) + mwePart;
+    }, 0));
+    const payrollWithholdingTax = round2(monthPayrolls.reduce((s, pr) => s + (Number(pr.withholdingTax) || 0), 0));
+    const payrollEmployeeCount = monthPayrolls.length;
 
     // Monthly / quarterly Expanded Withholding Tax (EWT) is sourced from normalized purchases.
     const monthlyEwtTotal = purchasesList.reduce((sum, p) => sum + (p.whtAmount || 0), 0);
@@ -636,6 +708,10 @@ export function BIRForms() {
     return {
       salesTotal,
       vatableNetSales,
+      zeroRatedSales,
+      exemptSales,
+      ytdSalesTotal,
+      ytdExpensesTotal,
       purchasesTotal,
       vatPurchasesTotal,
       purchasesInputTax,
@@ -645,64 +721,59 @@ export function BIRForms() {
       ewtMonth2,
       ewtMonth3,
       quarterlyAtcList,
-      quarterlyTotalTaxesWithheld
+      quarterlyTotalTaxesWithheld,
+      payrollGrossTotal,
+      payrollNonTaxableTotal,
+      payrollWithholdingTax,
+      payrollEmployeeCount,
     };
-  }, [currentClient, birSales, birPurchases, selectedYear, selectedQuarter, selectedMonth, activeFormType]);
+  }, [currentClient, birSales, birPurchases, birPayrollCalcs, selectedYear, selectedQuarter, selectedMonth, activeFormType]);
 
   // Clean values combining manual overrides and compiled values.
   // Uses vatableNetSales (net-of-VAT, VATable entries only) rather than the gross
   // salesTotal, since output tax must be computed on the net taxable base, not gross.
   const activeVatSales = manualVatSales !== '' ? parseFloat(manualVatSales) || 0 : compiledData.vatableNetSales;
-  const activeZeroSales = parseFloat(manualZeroSales) || 0;
-  const activeExemptSales = parseFloat(manualExemptSales) || 0;
+  const activeZeroSales = manualZeroSales !== '' ? parseFloat(manualZeroSales) || 0 : compiledData.zeroRatedSales;
+  const activeExemptSales = manualExemptSales !== '' ? parseFloat(manualExemptSales) || 0 : compiledData.exemptSales;
   const activeTotalSalesLine = activeVatSales + activeZeroSales + activeExemptSales;
-  const activeOutputTax = activeVatSales * 0.12;
+  const activeOutputTax = Math.round(activeVatSales * 0.12 * 100) / 100;
 
   const activeCarryOver = parseFloat(manualCarryOverInput) || 0;
   const activeInputTax = compiledData.purchasesInputTax;
   const totalAvailableInput = activeCarryOver + activeInputTax;
   const activeWithholding = parseFloat(manualWithholdingCredits) || 0;
 
-  // Final VAT Payable
-  const vatPayableValue = Math.max(0, activeOutputTax - totalAvailableInput - activeWithholding);
+  // Final Net VAT Payable / (Excess Input Tax Overpayment) — preserve signed negative carry-over
+  const vatPayableValue = Math.round((activeOutputTax - totalAvailableInput - activeWithholding) * 100) / 100;
 
-  // Form 1701Q calculations (Quarterly Income)
-  const grossIncome1701 = compiledData.salesTotal;
-  const operatingCost1701 = manualOperatingCost !== '' ? parseFloat(manualOperatingCost) || 0 : compiledData.expensesTotal;
-  
-  // 1701Q Tax computed
+  // Form 1701Q calculations (Cumulative YTD per NIRC / BIR Form 1701Q)
+  const grossIncome1701 = compiledData.ytdSalesTotal;
+  const operatingCost1701 = manualOperatingCost !== '' ? parseFloat(manualOperatingCost) || 0 : compiledData.ytdExpensesTotal;
+
+  // 1701Q Cumulative YTD Tax Due (before subtracting prior-quarter payments)
   const taxDue1701 = useMemo(() => {
     if (is8PercentRate) {
-      // 8% tax rate option on gross revenues over 250k
+      // 8% flat rate on cumulative YTD gross sales/receipts in excess of ₱250,000 (applied once per year)
       const taxable = Math.max(0, grossIncome1701 - 250000);
-      return taxable * 0.08;
+      return Math.round(taxable * 0.08 * 100) / 100;
     } else {
-      // Graduated Income Tax Rates (simplification based on 2026 TRAIN Law Graduated Rates)
-      // Annualized/Quarterly threshold:
-      // - Under 250k: 0
-      // - 250k to 400k: 15% of excess over 250k
-      // - 400k to 800k: 22,500 + 20% of excess over 400k
-      // - 800k to 2M: 102,500 + 25% of excess over 800k
-      // - 2M to 8M: 402,500 + 30% of excess over 2M
-      // - Over 8M: 2,202,500 + 35% of excess over 8M
-      // (Quarterly amounts scaled to quarter since it is quarterly return)
-      const quarterlyNet = Math.max(0, grossIncome1701 - operatingCost1701);
-      const annualEquiv = quarterlyNet * 4;
-      let annualTax = 0;
-      if (annualEquiv <= 250000) {
-        annualTax = 0;
-      } else if (annualEquiv <= 400000) {
-        annualTax = (annualEquiv - 250000) * 0.15;
-      } else if (annualEquiv <= 800000) {
-        annualTax = 22500 + (annualEquiv - 400000) * 0.20;
-      } else if (annualEquiv <= 2000000) {
-        annualTax = 102500 + (annualEquiv - 800000) * 0.25;
-      } else if (annualEquiv <= 8000000) {
-        annualTax = 402500 + (annualEquiv - 2000000) * 0.30;
+      // Cumulative YTD Net Taxable Income under 2023+ TRAIN Graduated Table
+      const ytdNet = Math.max(0, grossIncome1701 - operatingCost1701);
+      let ytdTax = 0;
+      if (ytdNet <= 250000) {
+        ytdTax = 0;
+      } else if (ytdNet <= 400000) {
+        ytdTax = (ytdNet - 250000) * 0.15;
+      } else if (ytdNet <= 800000) {
+        ytdTax = 22500 + (ytdNet - 400000) * 0.20;
+      } else if (ytdNet <= 2000000) {
+        ytdTax = 102500 + (ytdNet - 800000) * 0.25;
+      } else if (ytdNet <= 8000000) {
+        ytdTax = 402500 + (ytdNet - 2000000) * 0.30;
       } else {
-        annualTax = 2202500 + (annualEquiv - 8000000) * 0.35;
+        ytdTax = 2202500 + (ytdNet - 8000000) * 0.35;
       }
-      return annualTax / 4;
+      return Math.round(ytdTax * 100) / 100;
     }
   }, [grossIncome1701, operatingCost1701, is8PercentRate]);
 
@@ -710,25 +781,28 @@ export function BIRForms() {
   const grossIncome2551Q = manualPercentageSales !== '' ? parseFloat(manualPercentageSales) || 0 : compiledData.salesTotal;
   const rawPctRate = Number((currentClient as any)?.percentageTaxRate);
   const percentageTaxRate = Number.isFinite(rawPctRate) && rawPctRate > 0 ? (rawPctRate > 1 ? rawPctRate / 100 : rawPctRate) : 0.03;
-  const percentageTaxDue = grossIncome2551Q * percentageTaxRate;
+  const percentageTaxDue = Math.round(grossIncome2551Q * percentageTaxRate * 100) / 100;
 
-  // Form 1601-C Compensation Calculation
-  const totalSalaries = parseFloat(manualTotalSalaries) || 0;
-  const nonTaxableSalaries = parseFloat(manualNonTaxableSalaries) || 0;
+  // Form 1601-C Compensation Calculation — source from per-employee payroll runs when available
+  const hasManualSalaries = manualTotalSalaries !== '' || manualNonTaxableSalaries !== '';
+  const totalSalaries = manualTotalSalaries !== '' ? (parseFloat(manualTotalSalaries) || 0) : compiledData.payrollGrossTotal;
+  const nonTaxableSalaries = manualNonTaxableSalaries !== '' ? (parseFloat(manualNonTaxableSalaries) || 0) : compiledData.payrollNonTaxableTotal;
   const taxableCompensation = Math.max(0, totalSalaries - nonTaxableSalaries);
-  
-  // Tax withheld estimate (graduated table for payroll)
+
+  // Use actual per-employee withheld tax from payroll runs; only fall back to single-earner estimate on manual override
   const compensationTaxDue = useMemo(() => {
+    if (!hasManualSalaries && compiledData.payrollEmployeeCount > 0) {
+      return compiledData.payrollWithholdingTax;
+    }
     if (taxableCompensation <= 0) return 0;
-    // Average monthly withholding estimate
     const avgMonthlyComp = taxableCompensation;
     if (avgMonthlyComp <= 20833) return 0;
-    if (avgMonthlyComp <= 33333) return (avgMonthlyComp - 20833) * 0.15;
-    if (avgMonthlyComp <= 66667) return 1875 + (avgMonthlyComp - 33333) * 0.20;
-    if (avgMonthlyComp <= 166667) return 8541.67 + (avgMonthlyComp - 66667) * 0.25;
-    if (avgMonthlyComp <= 666667) return 33541.67 + (avgMonthlyComp - 166667) * 0.30;
-    return 183541.67 + (avgMonthlyComp - 666667) * 0.35;
-  }, [taxableCompensation]);
+    if (avgMonthlyComp <= 33333) return Math.round((avgMonthlyComp - 20833) * 0.15 * 100) / 100;
+    if (avgMonthlyComp <= 66667) return Math.round((1875 + (avgMonthlyComp - 33333) * 0.20) * 100) / 100;
+    if (avgMonthlyComp <= 166667) return Math.round((8541.67 + (avgMonthlyComp - 66667) * 0.25) * 100) / 100;
+    if (avgMonthlyComp <= 666667) return Math.round((33541.67 + (avgMonthlyComp - 166667) * 0.30) * 100) / 100;
+    return Math.round((183541.67 + (avgMonthlyComp - 666667) * 0.35) * 100) / 100;
+  }, [hasManualSalaries, compiledData.payrollEmployeeCount, compiledData.payrollWithholdingTax, taxableCompensation]);
 
   // Form 0619-E Calculations (Monthly Remittance Form of Creditable Income Taxes Withheld (Expanded))
   const active0619EAmount = manual0619EAmount !== '' ? parseFloat(manual0619EAmount) || 0 : compiledData.monthlyEwtTotal;

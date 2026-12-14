@@ -310,11 +310,11 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     }
   }, [buyerTin, currentClient]);
 
-  // Computed VAT breakdown from the entered gross Amount and VAT classification
-  const grossAmount = parseFloat(amount) || 0;
+  // Computed VAT breakdown (rounded to centavos to match GL/RELIEF/2550Q)
+  const grossAmount = Math.round((parseFloat(amount) || 0) * 100) / 100;
   const isVatable = vatType === 'VATable';
-  const netOfVat = isVatable ? grossAmount / 1.12 : grossAmount;
-  const outputTax = isVatable ? grossAmount - netOfVat : 0;
+  const netOfVat = isVatable ? Math.round((grossAmount / 1.12) * 100) / 100 : grossAmount;
+  const outputTax = isVatable ? Math.round((grossAmount - netOfVat) * 100) / 100 : 0;
 
   // Default ATC based on Taxpayer Classification, Sub-Classification, and Counterparty Category:
   // - Government counterparty -> GMP services/goods (WC157 / WI157)
@@ -355,13 +355,20 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       const entry = ATC_SCHEDULE.find(e => e.code === atcCode);
       const exempt = parseFloat(String(exemptAmount).replace(/,/g, '')) || 0;
       const zeroRated = parseFloat(String(zeroRatedAmount).replace(/,/g, '')) || 0;
-      const ewtBase = Math.abs(netOfVat) + exempt + zeroRated;
+      // Compute EWT base strictly from the active VAT classification so VAT Exempt / Zero-Rated never double-counts grossAmount.
+      const ewtBase = vatType === 'VAT Exempt' || vatType === 'Non-VAT'
+        ? (exempt > 0 ? exempt : Math.abs(grossAmount))
+        : vatType === 'Zero-Rated'
+          ? (zeroRated > 0 ? zeroRated : Math.abs(grossAmount))
+          : vatType === 'Advances'
+            ? 0
+            : Math.abs(netOfVat) + exempt + zeroRated;
       const rate = entry?.rate ?? 0;
       setWhtAmount(Math.round(ewtBase * rate * 100) / 100);
     } else {
       setWhtAmount(0);
     }
-  }, [withholdingOption, atcCode, netOfVat, exemptAmount, zeroRatedAmount]);
+  }, [withholdingOption, atcCode, vatType, grossAmount, netOfVat, exemptAmount, zeroRatedAmount]);
 
   const handleAddSale = () => {
     const isEditing = embedded && !!editSale;
@@ -423,7 +430,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       withholdingOption,
       atcCode: withholdingOption === 'with' ? atcCode : null,
       whtRate: withholdingOption === 'with' ? (ATC_SCHEDULE.find(e => e.code === atcCode)?.rate ?? null) : null,
-      whtAmount: withholdingOption === 'with' ? whtAmount : 0,
+      whtAmount: withholdingOption === 'with' ? (creditNote ? -Math.abs(whtAmount) : whtAmount) : 0,
       attachment,
       _previousAttachmentStoragePath: embedded && editSale?.attachment?.storagePath ? editSale.attachment.storagePath : null,
     };
@@ -594,7 +601,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         </div>
         <div>
           <label className="form-label">VAT / Exempt / 0-Rated</label>
-          <select value={vatType} onChange={e => setVatType(e.target.value)} className="form-input" disabled={vatTypeOptions.length === 0}>
+          <select value={vatType} onChange={e => { const next = e.target.value; setVatType(next); if (next !== 'VAT Exempt' && next !== 'Non-VAT') setExemptAmount(''); if (next !== 'Zero-Rated') setZeroRatedAmount(''); }} className="form-input" disabled={vatTypeOptions.length === 0}>
             {vatTypeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </div>
