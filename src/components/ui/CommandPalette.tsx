@@ -38,7 +38,7 @@ const COMMAND_ROUTE: Record<string, string> = {
   alphalist: '/alphalist', 'eis-center': '/eis-center',
   trialbalance: '/trialbalance', balancesheet: '/balancesheet', pl: '/pl', assetlapsing: '/assetlapsing',
   files: '/files', inventory: '/inventory', clients: '/clients', business: '/business',
-  'account-settings': '/account-settings', pos: '/pos',
+  'account-settings': '/account-settings', pos: '/pos', 'specialized-books': '/specialized-books',
 };
 
 /** Commands visible only to the developer account (isAdmin) until built out. */
@@ -88,6 +88,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       { id: 'purchase-journal', label: 'Purchase Journal', hint: 'Books', icon: <ShoppingCart className="w-4 h-4" />, keywords: 'purchase journal book', action: () => navigateToPage('purchase-journal') },
       { id: 'cash-disbursement', label: 'Cash Disbursement Book', hint: 'Books', icon: <CreditCard className="w-4 h-4" />, keywords: 'cash disbursement cdb book', action: () => navigateToPage('cash-disbursement') },
       { id: 'cash-receipt', label: 'Cash Receipt Journal', hint: 'Books', icon: <Wallet className="w-4 h-4" />, keywords: 'cash receipt crj book', action: () => navigateToPage('cash-receipt') },
+      { id: 'specialized-books', label: 'Specialized & Auxiliary Books', hint: 'Books · Dev', icon: <BookText className="w-4 h-4" />, keywords: 'specialized auxiliary sales returns credit memo purchase returns debit memo cash book bank ledger petty cash check voucher register project cost center loan equity dev', action: () => navigateToPage('specialized-books') },
       { id: 'trialbalance', label: 'Trial Balance', hint: 'Reports', icon: <Scale className="w-4 h-4" />, keywords: 'trial balance tb report', action: () => navigateToPage('trialbalance') },
       { id: 'balancesheet', label: 'Balance Sheet', hint: 'Reports', icon: <Landmark className="w-4 h-4" />, keywords: 'balance sheet bs statement financial position', action: () => navigateToPage('balancesheet') },
       { id: 'pl', label: 'Profit & Loss', hint: 'Reports', icon: <TrendingUp className="w-4 h-4" />, keywords: 'profit loss pnl income statement report', action: () => navigateToPage('pl') },

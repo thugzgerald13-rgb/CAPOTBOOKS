@@ -110,6 +110,8 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   '/bir-inventory-compliance',
   // Financial Statements Forecasting (up to 3-Year 3-Statement Model): developer account only first
   '/financial-forecasting',
+  // Specialized & Auxiliary Accounting Books (Sales/Purchase Returns, Cash Book, Petty Cash, Check/Voucher Register, Project Ledger, Loan & Equity): developer account only
+  '/specialized-books',
 ]);
 
 /** Canonical page IDs restricted to the developer account (shared by Sidebar & CommandPalette). */

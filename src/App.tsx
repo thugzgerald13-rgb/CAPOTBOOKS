@@ -79,6 +79,7 @@ const UniversalPayroll = lazy(() => import('./components/UniversalPayroll').then
 const PharmacyPos = lazy(() => import('./components/pos/PharmacyPos').then(m => ({ default: m.default })));
 const BirInventoryCompliance = lazy(() => import('./components/BirInventoryCompliance').then(m => ({ default: m.BirInventoryCompliance })));
 const FinancialForecasting = lazy(() => import('./components/FinancialForecasting').then(m => ({ default: m.FinancialForecasting })));
+const SpecializedBooks = lazy(() => import('./components/SpecializedBooks').then(m => ({ default: m.SpecializedBooks })));
 
 /**
  * Route-level permission + module guard (Goal A). Wraps the whole <Routes> block so a
@@ -378,6 +379,8 @@ function AppLayout() {
             <Route path="/subsidiary-ledger" element={<Swappable slot="page.subsidiary-ledger" Universal={SubsidiaryGeneralLedger} />} />
             <Route path="/aging-reports" element={<Swappable slot="page.aging-reports" Universal={AgingReports} />} />
             <Route path="/bank-reconciliation" element={<Swappable slot="page.bank-reconciliation" Universal={BankReconciliation} />} />
+            {/* Specialized & Auxiliary Accounting Books — developer-only (ADMIN_ONLY_ROUTES) */}
+            <Route path="/specialized-books" element={<SpecializedBooks />} />
             <Route path="/pl" element={<Swappable slot="page.pl" Universal={ProfitAndLoss} />} />
             {/* AFS Draft entries currently use the existing report components.
                 Explicit routes prevent navigation to these sidebar entries from
