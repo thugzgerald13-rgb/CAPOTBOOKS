@@ -100,7 +100,7 @@ export function SalesExcelImportModal({
     const perSheet = sheetAccountOverrides[sh.sheetName];
     if (perSheet) return perSheet;
     if (incomeTypeOverride) return incomeTypeOverride;
-    if (vatSplitAccounts.hasSplit) {
+    if (vatSplitAccounts.hasSplit || vatSplitAccounts.exemptAccounts.length > 0) {
       const hasVatable = sh.totalVatable > 0 || sh.rows.some((r) => r.vatType === 'VATable');
       const hasExempt = sh.totalExempt > 0 || sh.rows.some((r) => r.vatType === 'VAT Exempt' || r.vatType === 'Non-VAT');
       if (hasVatable && hasExempt) {

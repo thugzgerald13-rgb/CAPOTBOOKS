@@ -568,7 +568,7 @@ export function buildSalePayloadsForSheet(
     clientId: string;
     paymentType: string;
     incomeTypeOverride?: string;
-    resolveRowIncomeType?: (row: ParsedExcelSaleRow) => string | undefined;
+    resolveRowIncomeType?: (row: ParsedExcelInvoiceRow) => string | undefined;
     existingRefsLower?: Set<string>;
     skipExistingRefs?: boolean;
   }

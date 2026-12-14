@@ -115,7 +115,7 @@ export function getCoaAccounts(client: Client): CoaAccount[] {
  * Returns postable Revenue / Income accounts from the active client's Chart of Accounts
  * (excluding pure parent/group headers when child revenue accounts exist).
  */
-export function getRevenueCoaAccounts(client: Client | null | undefined): CoaAccount[] {
+export function getRevenueCoaAccounts(client: Partial<Client> | null | undefined): CoaAccount[] {
   if (!client) return [];
   const all = getCoaAccounts(client);
   const rev = all.filter(a => {
@@ -186,7 +186,8 @@ export function findVatSeparatedRevenueAccounts(
   const nonContra = (revenueAccounts || []).filter((a) => !CONTRA_REVENUE_RE.test(a.name || ''));
   const exemptAccounts: CoaAccount[] = [];
   const zeroRatedAccounts: CoaAccount[] = [];
-  const vatableAccounts: CoaAccount[] = [];
+  const explicitVatableAccounts: CoaAccount[] = [];
+  const generalAccounts: CoaAccount[] = [];
 
   for (const acct of nonContra) {
     const name = String(acct.name || '');
@@ -195,9 +196,16 @@ export function findVatSeparatedRevenueAccounts(
     } else if (EXEMPT_OR_NONVAT_ACCOUNT_RE.test(name)) {
       exemptAccounts.push(acct);
     } else if (VATABLE_ACCOUNT_RE.test(name)) {
-      vatableAccounts.push(acct);
+      explicitVatableAccounts.push(acct);
+    } else {
+      generalAccounts.push(acct);
     }
   }
+
+  // If the COA has an Exempt / Non-VAT revenue account (e.g. "Exempt Revenue")
+  // alongside general revenue account(s) (e.g. "Sales" / "Service Income"),
+  // treat those general accounts as the VATable bucket so the split still works.
+  const vatableAccounts = explicitVatableAccounts.length > 0 ? explicitVatableAccounts : generalAccounts;
 
   return {
     hasSplit: vatableAccounts.length > 0 && exemptAccounts.length > 0,
@@ -258,13 +266,13 @@ export function resolveVatAwareRevenueAccount(
     return pickBestFromBucket(split.zeroRatedAccounts, hint);
   }
 
-  if (!split.hasSplit) return undefined;
-
   const isNonVat = vt === 'non vat' || vt === 'non-vat' || vt === 'nonvat';
   const isExempt = vt === 'vat exempt' || vt === 'vat-exempt' || vt === 'vat_exempt' || vt === 'exempt';
-  if (isNonVat || isExempt) {
+  if ((isNonVat || isExempt) && split.exemptAccounts.length > 0) {
     return pickBestFromBucket(split.exemptAccounts, hint, isNonVat);
   }
+
+  if (!split.hasSplit) return undefined;
 
   const isVatable = vt === 'vatable' || vt === 'vat' || vt === 'vatable sales';
   if (isVatable) {
@@ -1979,20 +1987,48 @@ export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPo
   }
 
   // Revenue / Sales Returns / Advances (CR on normal sale, DR on credit note)
+  const revCoa = getRevenueCoaAccounts({ accounts });
+  const vatPrevailingAcct = (vatType !== 'advances' && !isCreditNote)
+    ? resolveVatAwareRevenueAccount(sale?.vatType, revCoa, sale?.incomeType)
+    : undefined;
+  const resolvedIncomeLabel = vatPrevailingAcct?.name || sale?.incomeType;
+
   const revenueAcctId = vatType === 'advances'
     ? resolveDbAccountId(sale?.incomeType, accounts, '112800', ['Advances to Clients', 'Due from Clients', 'Accounts Receivable'])
     : isCreditNote
       ? resolveDbAccountId('Sales Returns and Allowances', accounts, '410500', ['Sales Returns', 'Sales Discounts', 'Sales', 'Service Revenue', 'Revenue'])
-      : resolveDbAccountId(sale?.incomeType, accounts, '410000', ['Sales', 'Service Revenue', 'Professional Fees', 'Revenue']);
+      : (vatPrevailingAcct?.id || resolveDbAccountId(resolvedIncomeLabel, accounts, '410000', ['Sales', 'Service Revenue', 'Professional Fees', 'Revenue']));
 
-  if (netRevenue > 0) {
+  // If a VATable invoice also carries a VAT-Exempt portion and the COA has an Exempt Revenue
+  // account, split the revenue credit between the VATable and Exempt revenue accounts.
+  const exemptPortionRaw = isVatable && !isCreditNote ? Math.abs(round2(Number(sale?.exemptAmount || 0))) : 0;
+  const exemptCoaAcct = exemptPortionRaw > 0
+    ? resolveVatAwareRevenueAccount('VAT Exempt', revCoa, sale?.incomeType)
+    : undefined;
+  const exemptPortion = exemptCoaAcct && exemptCoaAcct.id !== revenueAcctId
+    ? Math.min(exemptPortionRaw, netRevenue)
+    : 0;
+  const primaryNetRevenue = round2(netRevenue - exemptPortion);
+
+  if (primaryNetRevenue > 0) {
     lines.push({
       account_id: revenueAcctId,
-      debit: isCreditNote ? netRevenue : 0,
-      credit: isCreditNote ? 0 : netRevenue,
+      debit: isCreditNote ? primaryNetRevenue : 0,
+      credit: isCreditNote ? 0 : primaryNetRevenue,
       party_type: buyerName ? 'customer' : null,
       party_name: buyerName,
       particulars,
+    });
+  }
+
+  if (exemptPortion > 0 && exemptCoaAcct) {
+    lines.push({
+      account_id: exemptCoaAcct.id,
+      debit: 0,
+      credit: exemptPortion,
+      party_type: buyerName ? 'customer' : null,
+      party_name: buyerName,
+      particulars: `VAT-Exempt — ${particulars}`,
     });
   }
 
