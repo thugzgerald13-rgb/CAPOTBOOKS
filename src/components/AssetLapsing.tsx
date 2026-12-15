@@ -10,7 +10,6 @@ import { categoryTitleKey } from '../lib/coaCategory';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, glOpeningBalance } from '../lib/journalDefaults';
 import {
   Wrench,
-  Plus,
   Trash2,
   Calculator,
   X,
@@ -287,7 +286,6 @@ function formatDisplayDate(iso: string): string {
 
 export function AssetLapsing() {
   const canEdit = usePermission('edit_transactions');
-  const canDelete = usePermission('delete_transactions');
 
   const { currentClient, currentClientId, saveAssetLapsingSchedule, showToast } = useAccounting();
   const [asOfDate, setAsOfDate] = useState<string>(() => getLocalTodayISO());
@@ -301,7 +299,6 @@ export function AssetLapsing() {
   const [disposeTarget, setDisposeTarget] = useState<AssetLapsingEntry | null>(null);
   const [disposalDateInput, setDisposalDateInput] = useState<string>('');
   const [disposalProceedsInput, setDisposalProceedsInput] = useState<string>('0');
-  const [deleteTarget, setDeleteTarget] = useState<AssetLapsingEntry | null>(null);
 
   const remoteSchedule: AssetLapsingEntry[] = currentClient?.assetLapsingSchedule || [];
   const [schedule, setSchedule] = useState<AssetLapsingEntry[]>(() =>
@@ -466,12 +463,8 @@ export function AssetLapsing() {
       }
     }
 
-    // Preserve any non-GL manually created rows so existing user entries are never lost
-    const manualRows: GlSourcedAssetEntry[] = schedule
-      .filter((r) => !r.id.startsWith('gl:') && !r.id.startsWith('gl-open:') && !seenIds.has(r.id))
-      .map((r) => ({ ...r, fromGl: false }));
-
-    return [...glRows, ...manualRows];
+    // Asset Lapsing Schedule data is strictly sourced from the General Ledger (PPE hierarchy) only
+    return glRows;
   }, [ppeCoaAccounts, currentClient.glAccounts, schedule, currentClientId, asOfDate]);
 
   // Helper to upsert a row into persisted `schedule` (handles both existing manual rows and GL-sourced rows)
@@ -498,21 +491,6 @@ export function AssetLapsing() {
       ? schedule.map((r) => (r.id === targetRow.id ? merged : r))
       : [...schedule, merged];
     commitSchedule(next, immediate);
-  };
-
-  const handleAddRow = (presetDescription = '') => {
-    if (!canEdit) return;
-    const newEntry: AssetLapsingEntry = {
-      id: crypto.randomUUID(),
-      datePurchased: asOfDate,
-      invoiceNo: '',
-      description: presetDescription,
-      cost: 0,
-      usefulLifeYears: 5,
-      salvageValue: 0,
-      method: 'straight-line',
-    };
-    commitSchedule([...schedule, newEntry], true);
   };
 
   const handleUpdateRow = <K extends keyof AssetLapsingEntry>(id: string, field: K, value: AssetLapsingEntry[K]) => {
@@ -552,15 +530,6 @@ export function AssetLapsing() {
     const target = effectiveSchedule.find((r) => r.id === row.id) || (row as GlSourcedAssetEntry);
     upsertScheduleRow(target, { disposed: false, disposalDate: undefined, disposalProceeds: undefined }, true);
     showToast(`Restored "${row.description || 'asset'}" to active schedule`);
-  };
-
-  const confirmDelete = () => {
-    if (!deleteTarget || !canDelete) return;
-    commitSchedule(
-      schedule.filter((row) => row.id !== deleteTarget.id),
-      true
-    );
-    setDeleteTarget(null);
   };
 
   const formatCurrency = (val: number) =>
@@ -1063,7 +1032,7 @@ export function AssetLapsing() {
                 <tr>
                   <td colSpan={12} className="text-center py-14 text-slate-400">
                     {effectiveSchedule.length === 0
-                      ? 'No PPE postings found in the General Ledger yet. Post an asset acquisition under Property, Plant & Equipment or click "Add Manual Asset" below.'
+                      ? 'No PPE postings found in the General Ledger yet. Post an asset acquisition under Property, Plant & Equipment in your journals/General Ledger.'
                       : 'No assets match the current filter.'}
                   </td>
                 </tr>
@@ -1091,16 +1060,7 @@ export function AssetLapsing() {
                                 {group.rows.length} {group.rows.length === 1 ? 'asset' : 'assets'}
                               </span>
                             </button>
-                            {canEdit && (
-                              <button
-                                type="button"
-                                onClick={() => handleAddRow(group.label === 'Uncategorized Assets' ? '' : group.label)}
-                                className="no-print inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-900/40"
-                                title={`Add manual asset under ${group.label}`}
-                              >
-                                <Plus className="w-3 h-3" /> Add Manual
-                              </button>
-                            )}
+
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white">
@@ -1292,11 +1252,7 @@ export function AssetLapsing() {
                                     <RotateCcw className="w-4 h-4" />
                                   </button>
                                 )}
-                                {!row.fromGl && (
-                                  <button type="button" onClick={() => setDeleteTarget(row)} disabled={!canDelete} title={canDelete ? 'Delete manual asset row' : 'Delete Transactions permission not granted'} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed">
-                                    <X className="w-4 h-4" />
-                                  </button>
-                                )}
+
                               </td>
                             </tr>
                           );
@@ -1359,6 +1315,7 @@ export function AssetLapsing() {
                 })
               ) : filteredRows.map(({ row, calc, salvageExceedsCost }) => {
                 const locked = !canEdit || calc.isDisposedAsOf;
+                const glLocked = true;
                 return (
                   <tr
                     key={row.id}
@@ -1369,7 +1326,7 @@ export function AssetLapsing() {
                     <td className="px-1 py-1">
                       <input
                         type="date"
-                        disabled={locked}
+                        disabled={locked || !row.isOpeningBalance}
                         value={row.datePurchased}
                         onChange={(e) => handleUpdateRow(row.id, 'datePurchased', e.target.value)}
                         className="w-full bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
@@ -1378,7 +1335,7 @@ export function AssetLapsing() {
                     <td className="px-1 py-1">
                       <input
                         type="text"
-                        disabled={locked}
+                        disabled={glLocked}
                         value={row.invoiceNo}
                         onChange={(e) => handleUpdateRow(row.id, 'invoiceNo', e.target.value)}
                         placeholder="INV-001"
@@ -1389,7 +1346,7 @@ export function AssetLapsing() {
                       <div className="flex items-center gap-1.5">
                         <input
                           type="text"
-                          disabled={locked}
+                          disabled={glLocked}
                           value={row.description}
                           onChange={(e) => handleUpdateRow(row.id, 'description', e.target.value)}
                           placeholder="Asset description"
@@ -1421,7 +1378,7 @@ export function AssetLapsing() {
                         type="number"
                         min={0}
                         step="0.01"
-                        disabled={locked}
+                        disabled={glLocked}
                         value={row.cost || ''}
                         onChange={(e) => handleUpdateRow(row.id, 'cost', parseFloat(e.target.value) || 0)}
                         placeholder="0.00"
@@ -1512,15 +1469,7 @@ export function AssetLapsing() {
                           <RotateCcw className="w-4 h-4" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setDeleteTarget(row)}
-                        disabled={!canDelete}
-                        title={canDelete ? 'Delete asset row' : 'Delete Transactions permission not granted'}
-                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+
                     </td>
                   </tr>
                 );
@@ -1577,16 +1526,7 @@ export function AssetLapsing() {
           </table>
         </div>
 
-        {canEdit && (
-          <button
-            type="button"
-            onClick={() => handleAddRow()}
-            className="no-print mt-4 inline-flex items-center gap-1.5 px-4 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold rounded-xl transition shadow-sm shadow-orange-500/20"
-          >
-            <Plus className="w-4 h-4" />
-            Add Manual Asset
-          </button>
-        )}
+
       </div>
 
       {/* Dispose Asset Modal */}
@@ -1669,36 +1609,7 @@ export function AssetLapsing() {
         )}
       </Modal>
 
-      {/* Delete Confirmation Modal */}
-      <Modal
-        open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        title="Delete Fixed Asset"
-        description={`Remove "${deleteTarget?.description || 'this asset'}" permanently from the lapsing schedule?`}
-        size="sm"
-        footer={
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setDeleteTarget(null)}
-              className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={confirmDelete}
-              className="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
-            >
-              Delete Asset
-            </button>
-          </div>
-        }
-      >
-        <p className="text-xs text-slate-600 dark:text-slate-300">
-          If the asset was sold or retired, use <b>Dispose</b> instead so prior and current-year depreciation history is preserved.
-        </p>
-      </Modal>
+
     </div>
   );
 }
