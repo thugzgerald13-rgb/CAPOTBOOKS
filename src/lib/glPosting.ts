@@ -1133,12 +1133,18 @@ function postGeneralJournal(client: Client, accounts: CoaAccount[]): Posting[] {
     const date = String(v.date || '');
     const ref = String(v.ref_no || v.reference || '');
     const particularsRaw = String(v.particulars || '');
-    // Derived/legacy GJ rows embed the account name after the last " - ".
-    // Manual rows typically type the account title directly. Try both.
-    const accountName = particularsRaw.includes(' - ')
+    // Match by explicit PR / Account Code first, then full account title (preserving
+    // hyphenated titles like "Depreciation Expense - Office Equipment" or
+    // "Accumulated Depreciation - Delivery Equipment"), and only fall back to
+    // splitting on " - " for derived/legacy GJ rows.
+    const prCode = String(v.pr || '').trim();
+    const byPr = prCode ? accounts.find((a) => String(a.id) === prCode) : undefined;
+    const byFullName = particularsRaw.trim() ? findAccountByLabel(particularsRaw.trim(), accounts) : undefined;
+    const suffixName = particularsRaw.includes(' - ')
       ? particularsRaw.split(' - ').pop()!.trim()
-      : particularsRaw.trim();
-    const account = findAccountByLabel(accountName, accounts);
+      : '';
+    const bySuffix = !byFullName && suffixName ? findAccountByLabel(suffixName, accounts) : undefined;
+    const account = byPr || byFullName || bySuffix;
     if (!account) return;
     const debitRaw = String(v.debit || '').replace(/,/g, '');
     const creditRaw = String(v.credit || '').replace(/,/g, '');

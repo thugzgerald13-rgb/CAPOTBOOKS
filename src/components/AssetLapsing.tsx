@@ -230,6 +230,7 @@ const DEPR_CATEGORY_META: Record<
 };
 
 const PPE_DEPR_MAP_STORAGE_PREFIX = 'capot_asset_lapsing_depr_map_v1_';
+const PPE_ACCUM_MAP_STORAGE_PREFIX = 'capot_asset_lapsing_accum_map_v1_';
 
 function loadPpeDeprAccountMap(clientId: string): Record<string, string> {
   if (!clientId) return {};
@@ -247,6 +248,27 @@ function savePpeDeprAccountMap(clientId: string, map: Record<string, string>) {
   if (!clientId) return;
   try {
     window.localStorage.setItem(`${PPE_DEPR_MAP_STORAGE_PREFIX}${clientId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadPpeAccumAccountMap(clientId: string): Record<string, string> {
+  if (!clientId) return {};
+  try {
+    const raw = window.localStorage.getItem(`${PPE_ACCUM_MAP_STORAGE_PREFIX}${clientId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePpeAccumAccountMap(clientId: string, map: Record<string, string>) {
+  if (!clientId) return;
+  try {
+    window.localStorage.setItem(`${PPE_ACCUM_MAP_STORAGE_PREFIX}${clientId}`, JSON.stringify(map));
   } catch {
     // Ignore storage quota errors
   }
@@ -628,6 +650,9 @@ export function AssetLapsing() {
   const [ppeDeprAccountMap, setPpeDeprAccountMap] = useState<Record<string, string>>(() =>
     currentClientId ? loadPpeDeprAccountMap(currentClientId) : {},
   );
+  const [ppeAccumAccountMap, setPpeAccumAccountMap] = useState<Record<string, string>>(() =>
+    currentClientId ? loadPpeAccumAccountMap(currentClientId) : {},
+  );
   const [disposalDateInput, setDisposalDateInput] = useState<string>('');
   const [disposalProceedsInput, setDisposalProceedsInput] = useState<string>('0');
 
@@ -651,6 +676,7 @@ export function AssetLapsing() {
     if (!currentClientId) return;
     setOpeningComps(loadOpeningCompositions(currentClientId));
     setPpeDeprAccountMap(loadPpeDeprAccountMap(currentClientId));
+    setPpeAccumAccountMap(loadPpeAccumAccountMap(currentClientId));
     if (!dirtyRef.current) {
       setSchedule(mergeWithLocalMeta(currentClientId, remoteSchedule));
     }
@@ -1194,6 +1220,43 @@ export function AssetLapsing() {
     savePpeDeprAccountMap(currentClientId, next);
   };
 
+  // Discover all postable Accumulated Depreciation (contra-asset) accounts from the user's COA
+  const coaAccumDeprAccounts = useMemo(() => {
+    const postable = getPostableCoaAccounts(allCoaAccounts);
+    return postable.filter((a) => /accumulated\s+depreciation|accum\.?\s+depr/i.test(a.name || ''));
+  }, [allCoaAccounts]);
+
+  const handleSetPpeAccumAccount = (ppeKey: string, accumAccountId: string) => {
+    const next = { ...ppeAccumAccountMap };
+    if (accumAccountId) {
+      next[ppeKey] = accumAccountId;
+    } else {
+      delete next[ppeKey];
+    }
+    setPpeAccumAccountMap(next);
+    savePpeAccumAccountMap(currentClientId, next);
+  };
+
+  const resolvePpeAccumAccount = (ppeTitle: string): { accountId: string; accountName: string } => {
+    const ppeKey = (ppeTitle || '').trim().toLowerCase();
+    const mappedId = ppeAccumAccountMap[ppeKey];
+    if (mappedId) {
+      const found = coaAccumDeprAccounts.find((a) => a.id === mappedId);
+      if (found) return { accountId: found.id, accountName: found.name };
+    }
+    const matchedContra = (glAccumDepr.byDescKey.get(ppeKey) || [])[0];
+    if (matchedContra?.accountId) {
+      return { accountId: matchedContra.accountId, accountName: matchedContra.accountName };
+    }
+    const generalAccum =
+      coaAccumDeprAccounts.find((a) => categoryTitleKey(a.name) === 'accumulateddepreciation') ||
+      coaAccumDeprAccounts[0];
+    if (generalAccum) {
+      return { accountId: generalAccum.id, accountName: generalAccum.name };
+    }
+    return { accountId: '', accountName: `Accumulated Depreciation - ${ppeTitle}` };
+  };
+
   const resolvePpeDeprExpense = (ppeTitle: string): {
     accountId: string;
     accountName: string;
@@ -1331,7 +1394,7 @@ export function AssetLapsing() {
       .map((item) => {
         const ppeKey = item.ppeTitle.toLowerCase();
         const resolvedExp = resolvePpeDeprExpense(item.ppeTitle);
-        const matchedContra = (glAccumDepr.byDescKey.get(ppeKey) || [])[0];
+        const resolvedAccum = resolvePpeAccumAccount(item.ppeTitle);
         categoryTotals[resolvedExp.category] =
           Math.round((categoryTotals[resolvedExp.category] + item.monthlyAmount) * 100) / 100;
         return {
@@ -1343,15 +1406,15 @@ export function AssetLapsing() {
           expenseCategoryLabel: resolvedExp.categoryLabel,
           expenseShortLabel: resolvedExp.shortLabel,
           unmappedInCoa: resolvedExp.unmappedInCoa,
-          accumAccountId: matchedContra?.accountId || '',
-          accumAccountName: matchedContra?.accountName || `Accumulated Depreciation - ${item.ppeTitle}`,
+          accumAccountId: resolvedAccum.accountId,
+          accumAccountName: resolvedAccum.accountName,
         };
       });
 
     const totalMonthly = Math.round(groups.reduce((s, g) => s + g.monthlyAmount, 0) * 100) / 100;
     const jvReference = `JV-DEPR-${monthKey.replace('-', '')}`;
     return { monthKey, monthEndIso, jvReference, groups, totalMonthly, categoryTotals };
-  }, [computedRows, asOfDate, coaDeprAccounts, ppeDeprAccountMap, glAccumDepr]);
+  }, [computedRows, asOfDate, coaDeprAccounts, coaAccumDeprAccounts, ppeDeprAccountMap, ppeAccumAccountMap, glAccumDepr]);
 
   const alreadyPostedMonthlyJv = useMemo(
     () => (currentClient.journalVouchers || []).some((v) => v.reference === monthlyDeprPerPpe.jvReference),
@@ -1407,11 +1470,29 @@ export function AssetLapsing() {
       return;
     }
     if (alreadyPostedMonthlyJv) {
-      showToast(`Monthly depreciation JV (${monthlyDeprPerPpe.jvReference}) is already posted.`);
+      showToast(`Monthly depreciation JV (${monthlyDeprPerPpe.jvReference}) is already posted to GJ & GL.`);
       return;
     }
+
+    // Ensure every Debit (Cost / Admin / Selling) and Credit (Accumulated Depreciation) line
+    // resolves to a valid postable COA accountId so the entry posts cleanly to both GJ and GL.
+    const unmappedLines = jeLines.filter((l) => !l.accountId);
+    if (unmappedLines.length > 0) {
+      const sample = unmappedLines[0];
+      setShowJE(true);
+      showToast(
+        `Missing COA account for "${sample.accountName}". Select a valid COA account in the Monthly JE panel (or add it in Chart of Accounts) before posting to GJ & GL.`,
+      );
+      return;
+    }
+
     setPostingJv(true);
     try {
+      const voucherId = crypto.randomUUID();
+      const memoText = `Monthly Depreciation (${monthlyDeprPerPpe.monthKey}) — ${DEPR_CATEGORY_ORDER.filter((c) => monthlyDeprPerPpe.categoryTotals[c] > 0)
+        .map((c) => `${DEPR_CATEGORY_META[c].shortLabel}: ₱${formatCurrency(monthlyDeprPerPpe.categoryTotals[c])}`)
+        .join(' | ')}`;
+
       const voucherLines: JournalVoucherLine[] = jeLines.map((l, idx) => ({
         id: `depr-line-${idx + 1}-${crypto.randomUUID().slice(0, 8)}`,
         accountId: l.accountId,
@@ -1419,18 +1500,36 @@ export function AssetLapsing() {
         debit: l.debit,
         credit: l.credit,
       }));
+
       const voucher: JournalVoucher = {
-        id: crypto.randomUUID(),
+        id: voucherId,
         date: monthlyDeprPerPpe.monthEndIso,
         reference: monthlyDeprPerPpe.jvReference,
-        memo: `Monthly Depreciation (${monthlyDeprPerPpe.monthKey}) — ${DEPR_CATEGORY_ORDER.filter((c) => monthlyDeprPerPpe.categoryTotals[c] > 0)
-          .map((c) => `${DEPR_CATEGORY_META[c].shortLabel}: ₱${formatCurrency(monthlyDeprPerPpe.categoryTotals[c])}`)
-          .join(' | ')}`,
+        memo: memoText,
         lines: voucherLines,
       };
-      await saveJournalVoucher(currentClientId, voucher);
+
+      // Build matching General Journal rows (auto-linked to this JV; saveJournalVoucher
+      // atomically persists JV + GJ rows and posts balanced double-entry lines directly to GL).
+      const gjEntries = voucherLines.map((vl, idx) => {
+        const isCredit = vl.credit > 0 && vl.debit === 0;
+        const isLast = idx === voucherLines.length - 1;
+        return {
+          id: `${voucherId}__${vl.id}`,
+          values: {
+            date: monthlyDeprPerPpe.monthEndIso,
+            ref_no: monthlyDeprPerPpe.jvReference,
+            particulars: `${isCredit ? '    ' : ''}${vl.accountName}${isLast ? `  —  (${memoText})` : ''}`,
+            pr: vl.accountId,
+            debit: vl.debit > 0 ? vl.debit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '',
+            credit: vl.credit > 0 ? vl.credit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '',
+          },
+        };
+      });
+
+      await saveJournalVoucher(currentClientId, voucher, gjEntries);
       showToast(
-        `Posted ${monthlyDeprPerPpe.jvReference} (${monthlyDeprPerPpe.groups.length} PPE ${monthlyDeprPerPpe.groups.length === 1 ? 'account' : 'accounts'} · ₱${formatCurrency(monthlyDeprPerPpe.totalMonthly)}) to Journal Vouchers.`,
+        `Posted ${monthlyDeprPerPpe.jvReference} to General Journal & General Ledger (${monthlyDeprPerPpe.groups.length} PPE ${monthlyDeprPerPpe.groups.length === 1 ? 'account' : 'accounts'} · ₱${formatCurrency(monthlyDeprPerPpe.totalMonthly)}).`,
       );
       setShowJE(true);
     } catch (err: any) {
@@ -1874,6 +1973,20 @@ export function AssetLapsing() {
                                 ({l.ppeTitle})
                               </span>
                             </div>
+                          ) : l.credit > 0 && canEdit && !alreadyPostedMonthlyJv && coaAccumDeprAccounts.length > 0 ? (
+                            <select
+                              value={l.accountId}
+                              onChange={(e) => handleSetPpeAccumAccount(l.ppeKey, e.target.value)}
+                              className="no-print max-w-[280px] rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] italic text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500"
+                              title={`Select COA Accumulated Depreciation account for ${l.ppeTitle}`}
+                            >
+                              {!l.accountId && <option value="">— Select Accumulated Depreciation COA —</option>}
+                              {coaAccumDeprAccounts.map((accOpt) => (
+                                <option key={accOpt.id} value={accOpt.id}>
+                                  {accOpt.name}
+                                </option>
+                              ))}
+                            </select>
                           ) : (
                             <span>
                               {l.accountName}
@@ -1914,17 +2027,29 @@ export function AssetLapsing() {
                   <Check className="w-3.5 h-3.5" />
                   Balanced — Total Dr ₱{formatCurrency(jeTotals.dr)} / Cr ₱{formatCurrency(jeTotals.cr)} across {monthlyDeprPerPpe.groups.length} postable PPE {monthlyDeprPerPpe.groups.length === 1 ? 'account' : 'accounts'}
                 </div>
-                {canEdit && !alreadyPostedMonthlyJv && (
-                  <button
-                    type="button"
-                    onClick={() => { void handleAutoPostMonthlyJv(); }}
-                    disabled={postingJv}
-                    className="no-print inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
-                  >
-                    <Send className="w-3.5 h-3.5" />
-                    {postingJv ? 'Posting...' : `Post ${monthlyDeprPerPpe.jvReference} to JV`}
-                  </button>
-                )}
+                <div className="no-print flex items-center gap-2">
+                  {canEdit && !alreadyPostedMonthlyJv && (
+                    <button
+                      type="button"
+                      onClick={() => { void handleAutoPostMonthlyJv(); }}
+                      disabled={postingJv}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {postingJv ? 'Posting...' : `Post ${monthlyDeprPerPpe.jvReference} to GJ & GL`}
+                    </button>
+                  )}
+                  {alreadyPostedMonthlyJv && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/general-ledger')}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Posted to GJ & GL · View GL
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
