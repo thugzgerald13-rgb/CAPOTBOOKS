@@ -28,8 +28,9 @@ import {
   BookOpen,
   Eye,
   ExternalLink,
+  Send,
 } from 'lucide-react';
-import type { AssetLapsingEntry, CoaAccount, GeneralLedgerAccount } from '../types';
+import type { AssetLapsingEntry, CoaAccount, GeneralLedgerAccount, JournalVoucher, JournalVoucherLine } from '../types';
 import {
   DEPRECIATION_METHODS,
   computeAssetLapsingRow,
@@ -430,9 +431,10 @@ export function AssetLapsing() {
   const navigate = useNavigate();
   const canEdit = usePermission('edit_transactions');
 
-  const { currentClient, currentClientId, saveAssetLapsingSchedule, showToast } = useAccounting();
+  const { currentClient, currentClientId, saveAssetLapsingSchedule, saveJournalVoucher, showToast } = useAccounting();
   const [asOfDate, setAsOfDate] = useState<string>(() => getLocalTodayISO());
   const [showJE, setShowJE] = useState(false);
+  const [postingJv, setPostingJv] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disposed'>('all');
   const [groupByDescription, setGroupByDescription] = useState<boolean>(true);
@@ -993,15 +995,156 @@ export function AssetLapsing() {
     );
   }, [computedRows]);
 
+  // Compute exact Monthly Depreciation for the asOfDate month, grouped per postable PPE account title
+  const monthlyDeprPerPpe = useMemo(() => {
+    const [yStr, mStr] = (asOfDate || getLocalTodayISO()).split('-');
+    const yr = Number(yStr) || new Date().getFullYear();
+    const mo = Number(mStr) || 1;
+    const monthKey = `${yr}-${String(mo).padStart(2, '0')}`;
+    const lastDayNum = new Date(yr, mo, 0).getDate();
+    const monthEndIso = `${yr}-${String(mo).padStart(2, '0')}-${String(lastDayNum).padStart(2, '0')}`;
+    const prevDate = new Date(yr, mo - 1, 0);
+    const prevMonthEndIso = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, '0')}-${String(prevDate.getDate()).padStart(2, '0')}`;
+    const isJan = mo === 1;
+
+    const byPpe = new Map<string, { ppeTitle: string; monthlyAmount: number; assetCount: number }>();
+
+    for (const { row } of computedRows) {
+      if (row.hasCompositions || row.nonDepreciable) continue;
+      const cost = Math.max(0, Number(row.cost) || 0);
+      const salvage = Math.max(0, Math.min(cost, Number(row.salvageValue) || 0));
+      const depreciable = Math.max(0, cost - salvage);
+      if (depreciable <= 0) continue;
+
+      const endCalc = computeAssetLapsingRow(row as DepreciableAsset, monthEndIso);
+      const prevCalc = isJan
+        ? { endingAccumulated: 0, currentYearDepreciation: 0 }
+        : computeAssetLapsingRow(row as DepreciableAsset, prevMonthEndIso);
+
+      let monthly = 0;
+      if ((row.isOpeningBalance || row.isOpeningComposition) && (row.glBeginningAccumDepr || 0) > 0) {
+        const begAccum = Math.min(depreciable, Number(row.glBeginningAccumDepr) || 0);
+        const remDep = Math.max(0, depreciable - begAccum);
+        const cumEnd = Math.min(remDep, endCalc.currentYearDepreciation);
+        const cumPrev = isJan ? 0 : Math.min(remDep, prevCalc.currentYearDepreciation);
+        monthly = Math.max(0, Math.round((cumEnd - cumPrev) * 100) / 100);
+      } else {
+        monthly = Math.max(0, Math.round((endCalc.endingAccumulated - prevCalc.endingAccumulated) * 100) / 100);
+      }
+
+      if (monthly < 0.005) continue;
+      const ppeTitle = (row.description || '').trim() || 'Property, Plant & Equipment';
+      const key = ppeTitle.toLowerCase();
+      const existing = byPpe.get(key) || { ppeTitle, monthlyAmount: 0, assetCount: 0 };
+      existing.monthlyAmount = Math.round((existing.monthlyAmount + monthly) * 100) / 100;
+      existing.assetCount += 1;
+      byPpe.set(key, existing);
+    }
+
+    // Resolve COA Depreciation Expense & Accumulated Depreciation accounts per postable PPE title
+    const postableCoa = getPostableCoaAccounts(allCoaAccounts);
+    const deprExpenseAccounts = postableCoa.filter((a) =>
+      /depreciation\s+expense|depr\.?\s+expense/i.test(a.name || '') && !isContraDepreciationAccount(a.name, a.normalSide),
+    );
+    const generalDeprExp =
+      deprExpenseAccounts.find((a) => categoryTitleKey(a.name) === 'depreciationexpense') || deprExpenseAccounts[0];
+
+    const groups = Array.from(byPpe.values())
+      .sort((a, b) => a.ppeTitle.localeCompare(b.ppeTitle))
+      .map((item) => {
+        const ppeKey = item.ppeTitle.toLowerCase();
+        const ppeNorm = categoryTitleKey(item.ppeTitle);
+        const matchedExpense =
+          deprExpenseAccounts.find((a) => {
+            const k = categoryTitleKey(a.name).replace(/^depreciationexpense/, '').replace(/^deprexpense/, '');
+            return k && (k === ppeNorm || k.includes(ppeNorm) || ppeNorm.includes(k));
+          }) || generalDeprExp;
+        const matchedContra = (glAccumDepr.byDescKey.get(ppeKey) || [])[0];
+        return {
+          ...item,
+          expenseAccountId: matchedExpense?.id || '',
+          expenseAccountName: matchedExpense?.name || `Depreciation Expense - ${item.ppeTitle}`,
+          accumAccountId: matchedContra?.accountId || '',
+          accumAccountName: matchedContra?.accountName || `Accumulated Depreciation - ${item.ppeTitle}`,
+        };
+      });
+
+    const totalMonthly = Math.round(groups.reduce((s, g) => s + g.monthlyAmount, 0) * 100) / 100;
+    const jvReference = `JV-DEPR-${monthKey.replace('-', '')}`;
+    return { monthKey, monthEndIso, jvReference, groups, totalMonthly };
+  }, [computedRows, asOfDate, allCoaAccounts, glAccumDepr]);
+
+  const alreadyPostedMonthlyJv = useMemo(
+    () => (currentClient.journalVouchers || []).some((v) => v.reference === monthlyDeprPerPpe.jvReference),
+    [currentClient.journalVouchers, monthlyDeprPerPpe.jvReference],
+  );
+
+  // Build balanced multi-line Monthly Depreciation JV preview (1 Dr + 1 Cr per postable PPE account title)
   const jeLines = useMemo(() => {
-    const totalCy = Math.round(totals.currentYearDepreciation * 100) / 100;
-    if (totalCy <= 0) return [];
-    return [
-      { accountName: 'Depreciation Expense', debit: totalCy, credit: 0 },
-      { accountName: 'Accumulated Depreciation', debit: 0, credit: totalCy },
-    ];
-  }, [totals.currentYearDepreciation]);
-  const jeBalanced = jeLines.length === 2 && Math.abs(jeLines[0].debit - jeLines[1].credit) < 0.01;
+    const lines: Array<{ accountId: string; accountName: string; ppeTitle: string; debit: number; credit: number }> = [];
+    for (const g of monthlyDeprPerPpe.groups) {
+      lines.push({
+        accountId: g.expenseAccountId,
+        accountName: g.expenseAccountName,
+        ppeTitle: g.ppeTitle,
+        debit: g.monthlyAmount,
+        credit: 0,
+      });
+      lines.push({
+        accountId: g.accumAccountId,
+        accountName: g.accumAccountName,
+        ppeTitle: g.ppeTitle,
+        debit: 0,
+        credit: g.monthlyAmount,
+      });
+    }
+    return lines;
+  }, [monthlyDeprPerPpe]);
+
+  const jeTotals = useMemo(() => {
+    const dr = Math.round(jeLines.reduce((s, l) => s + l.debit, 0) * 100) / 100;
+    const cr = Math.round(jeLines.reduce((s, l) => s + l.credit, 0) * 100) / 100;
+    return { dr, cr, balanced: jeLines.length >= 2 && Math.abs(dr - cr) < 0.01 };
+  }, [jeLines]);
+  const jeBalanced = jeTotals.balanced;
+
+  const handleAutoPostMonthlyJv = async () => {
+    if (!canEdit || postingJv) return;
+    if (monthlyDeprPerPpe.groups.length === 0 || monthlyDeprPerPpe.totalMonthly <= 0) {
+      showToast('No monthly depreciation to post for the selected period.');
+      return;
+    }
+    if (alreadyPostedMonthlyJv) {
+      showToast(`Monthly depreciation JV (${monthlyDeprPerPpe.jvReference}) is already posted.`);
+      return;
+    }
+    setPostingJv(true);
+    try {
+      const voucherLines: JournalVoucherLine[] = jeLines.map((l, idx) => ({
+        id: `depr-line-${idx + 1}-${crypto.randomUUID().slice(0, 8)}`,
+        accountId: l.accountId,
+        accountName: l.accountName,
+        debit: l.debit,
+        credit: l.credit,
+      }));
+      const voucher: JournalVoucher = {
+        id: crypto.randomUUID(),
+        date: monthlyDeprPerPpe.monthEndIso,
+        reference: monthlyDeprPerPpe.jvReference,
+        memo: `Monthly Depreciation (${monthlyDeprPerPpe.monthKey}) — ${monthlyDeprPerPpe.groups.map((g) => g.ppeTitle).join(', ')}`,
+        lines: voucherLines,
+      };
+      await saveJournalVoucher(currentClientId, voucher);
+      showToast(
+        `Posted ${monthlyDeprPerPpe.jvReference} (${monthlyDeprPerPpe.groups.length} PPE ${monthlyDeprPerPpe.groups.length === 1 ? 'account' : 'accounts'} · ₱${formatCurrency(monthlyDeprPerPpe.totalMonthly)}) to Journal Vouchers.`,
+      );
+      setShowJE(true);
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to post Monthly Depreciation JV.');
+    } finally {
+      setPostingJv(false);
+    }
+  };
 
   const legalName = getClientLegalDisplayName(currentClient);
   const clientAddress = [
@@ -1336,8 +1479,32 @@ export function AssetLapsing() {
               }`}
             >
               <Calculator className="w-3.5 h-3.5" />
-              Auto-JE
+              Monthly JE ({monthlyDeprPerPpe.groups.length})
             </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => { void handleAutoPostMonthlyJv(); }}
+                disabled={postingJv || monthlyDeprPerPpe.totalMonthly <= 0 || alreadyPostedMonthlyJv}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition-colors disabled:opacity-50 ${
+                  alreadyPostedMonthlyJv
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300'
+                    : 'bg-blue-600 hover:bg-blue-700 text-white'
+                }`}
+                title={
+                  alreadyPostedMonthlyJv
+                    ? `Already posted as ${monthlyDeprPerPpe.jvReference}`
+                    : `Auto-post monthly depreciation JV per postable PPE account (${monthlyDeprPerPpe.monthKey})`
+                }
+              >
+                {alreadyPostedMonthlyJv ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
+                {alreadyPostedMonthlyJv
+                  ? `Posted (${monthlyDeprPerPpe.jvReference})`
+                  : postingJv
+                    ? 'Posting...'
+                    : 'Auto-Post Monthly JV'}
+              </button>
+            )}
             <label className="text-xs font-bold text-slate-500 uppercase tracking-wider">As of</label>
             <input
               type="date"
@@ -1353,7 +1520,7 @@ export function AssetLapsing() {
           <div className="mb-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 p-4">
             <div className="flex items-center justify-between mb-2">
               <div className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-300">
-                Auto-Generated Depreciation Journal Entry (As of {asOfDate})
+                Monthly Depreciation Journal Entry per Postable PPE Account ({monthlyDeprPerPpe.monthKey} · Ref: {monthlyDeprPerPpe.jvReference})
               </div>
               <button
                 type="button"
@@ -1392,9 +1559,22 @@ export function AssetLapsing() {
               </table>
             )}
             {jeBalanced && (
-              <div className="mt-2 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" />
-                Balanced — Dr Depreciation Expense / Cr Accumulated Depreciation (matches Total CY Depreciation)
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-blue-200 dark:border-blue-900/60 pt-2">
+                <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                  <Check className="w-3.5 h-3.5" />
+                  Balanced — Total Dr ₱{formatCurrency(jeTotals.dr)} / Cr ₱{formatCurrency(jeTotals.cr)} across {monthlyDeprPerPpe.groups.length} postable PPE {monthlyDeprPerPpe.groups.length === 1 ? 'account' : 'accounts'}
+                </div>
+                {canEdit && !alreadyPostedMonthlyJv && (
+                  <button
+                    type="button"
+                    onClick={() => { void handleAutoPostMonthlyJv(); }}
+                    disabled={postingJv}
+                    className="no-print inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-bold disabled:opacity-50"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    {postingJv ? 'Posting...' : `Post ${monthlyDeprPerPpe.jvReference} to JV`}
+                  </button>
+                )}
               </div>
             )}
           </div>
