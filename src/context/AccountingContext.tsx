@@ -334,14 +334,14 @@ const purchasesToExpenses = (purchases: any[] = []) => purchases.map((p:any) => 
 // 19 tables on every single client load, which is pure wasted PostgREST
 // egress. Each list below is exactly the set of columns actually consumed
 // further down in this function.
-const PURCHASES_BASE_COLUMNS = 'id,dat_month_year,date,payment_method,check_number,bank_name,invoice_no,supplier_name,supplier_address,supplier_tin,amount,vat_type,account_title,transaction_details,input_tax,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,entry_source,payment_entries,created_at';
+const PURCHASES_BASE_COLUMNS = 'id,dat_month_year,date,payment_method,check_number,bank_name,invoice_no,supplier_name,supplier_address,supplier_tin,amount,vat_type,account_title,transaction_details,input_tax,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,entry_source,payment_entries,created_at,is_voided';
 const PURCHASES_COLUMNS = `${PURCHASES_BASE_COLUMNS},is_recurring,recurrence_frequency,next_date,parent_purchase_id`;
-const SALES_COLUMNS = 'id,dat_month_year,date,ref,payment_type,buyer_tin,buyer_name,buyer_address,vat_type,amount,net_of_vat,output_tax,income_type,description,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount';
+const SALES_COLUMNS = 'id,dat_month_year,date,ref,payment_type,buyer_tin,buyer_name,buyer_address,vat_type,amount,net_of_vat,output_tax,income_type,description,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,is_voided';
 const COA_COLUMNS_COLUMNS = 'id,name,is_system';
 const COA_ACCOUNTS_COLUMNS = 'id,name,type,normal_side,parent_id,hidden,opening_balance,custom_values';
 const JOURNAL_COLUMNS_COLUMNS = 'id,journal_type,name,type,category,is_system';
 const JOURNAL_ENTRIES_COLUMNS = 'id,journal_type,values,auto,auto_source';
-const JOURNAL_VOUCHERS_BASE_COLUMNS = 'id,date,reference,memo';
+const JOURNAL_VOUCHERS_BASE_COLUMNS = 'id,date,reference,memo,is_voided';
 const JOURNAL_VOUCHERS_COLUMNS = `${JOURNAL_VOUCHERS_BASE_COLUMNS},is_recurring,recurrence_frequency,next_date,parent_voucher_id`;
 
 type RecurringMeta = {
@@ -405,10 +405,10 @@ const TIN_ENTRIES_COLUMNS = 'id,party_type,tin,name,address';
 const TAX_DEADLINES_COLUMNS = 'id,form_type,title,period,due_date,status,tax_status,amount_due,date_filed,date_paid,reference_no,confirmation_no,notes';
 const BANK_ACCOUNTS_COLUMNS = 'id,bank_name,account_number,balance';
 const ASSET_LAPSING_COLUMNS = 'id,date_purchased,invoice_no,description,cost,useful_life_years,salvage_value';
-const BILLING_INVOICES_BASE_COLUMNS = 'id,date,due_date,invoice_no,customer_tin,customer_name,customer_address,customer_email,vat_type,line_items,discount_percent,template_id,amount,net_of_vat,output_tax,description,status,payment_type,date_paid,is_recurring,recurrence_frequency,next_billing_date,parent_invoice_id';
+const BILLING_INVOICES_BASE_COLUMNS = 'id,date,due_date,invoice_no,customer_tin,customer_name,customer_address,customer_email,vat_type,line_items,discount_percent,template_id,amount,net_of_vat,output_tax,description,status,payment_type,date_paid,is_recurring,recurrence_frequency,next_billing_date,parent_invoice_id,is_voided';
 const BILLING_INVOICES_COLUMNS = BILLING_INVOICES_BASE_COLUMNS + ',amount_paid,payments,customer_classification,sc_pwd_id_no,sc_pwd_name,sc_pwd_discount';
 const DEBIT_CREDIT_MEMOS_BASE_COLUMNS = 'id,type,invoice_id,invoice_number,supplier_name,date,amount,reason,created_at';
-const DEBIT_CREDIT_MEMOS_COLUMNS = DEBIT_CREDIT_MEMOS_BASE_COLUMNS + ',memo_no,party_type,customer_name,customer_tin,customer_address,vat_type,net_of_vat,vat_amount';
+const DEBIT_CREDIT_MEMOS_COLUMNS = DEBIT_CREDIT_MEMOS_BASE_COLUMNS + ',memo_no,party_type,customer_name,customer_tin,customer_address,vat_type,net_of_vat,vat_amount,is_voided,voided_at,void_reason,status';
 const BILLING_PARTIAL_CACHE_KEY = 'capot.billingPartialCache.v1';
 const isMissingBillingPartialColumn = (error: any) => /amount_paid|payments|customer_classification|sc_pwd_id_no|sc_pwd_name|sc_pwd_discount/i.test(String(error?.message || error?.details || '')) || error?.code === '42703' || error?.code === 'PGRST204';
 const isMissingOptionalTableOrColumn = (error: any) => error?.code === '42703' || error?.code === '42P01' || error?.code === 'PGRST204' || error?.code === 'PGRST205';
@@ -896,6 +896,16 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   // A fresh tab therefore performs a full fetch for the delta tables. Realtime
   // plus in-memory deltas are used only after that authoritative load.
 
+  const stripVoidCols = (cols: string) =>
+    cols
+      .split(',')
+      .map(c => c.trim())
+      .filter(c => c && c !== 'is_voided' && c !== 'voided_at' && c !== 'void_reason')
+      .join(',');
+  const isMissingVoidColError = (err: any) =>
+    /is_voided|voided_at|void_reason/i.test(String(err?.message || err?.details || '')) &&
+    (err?.code === '42703' || err?.code === 'PGRST204' || /does not exist|could not find/i.test(String(err?.message || '')));
+
   const PAGE_SIZE = 1000;
   const fetchAllRows = async (
     table: string,
@@ -904,8 +914,8 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   ): Promise<{ data: any[]; error: any }> => {
     let activeColumns = columns;
     if (unsupportedRecurringTables.has(table)) {
-      if (table === 'purchases') activeColumns = PURCHASES_BASE_COLUMNS;
-      else if (table === 'journal_vouchers') activeColumns = JOURNAL_VOUCHERS_BASE_COLUMNS;
+      if (table === 'purchases') activeColumns = `${PURCHASES_BASE_COLUMNS},updated_at`;
+      else if (table === 'journal_vouchers') activeColumns = `${JOURNAL_VOUCHERS_BASE_COLUMNS},updated_at`;
     }
     const all: any[] = [];
     let offset = 0;
@@ -919,6 +929,10 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
       if (sinceCursor) query = query.gte('updated_at', sinceCursor);
       const { data, error } = await query;
       if (error) {
+        if (offset === 0 && activeColumns.includes('is_voided') && isMissingVoidColError(error)) {
+          activeColumns = stripVoidCols(activeColumns);
+          continue;
+        }
         if (
           offset === 0 &&
           (table === 'purchases' || table === 'journal_vouchers') &&
@@ -926,7 +940,8 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
           isMissingRecurringColError(error)
         ) {
           unsupportedRecurringTables.add(table);
-          activeColumns = table === 'purchases' ? PURCHASES_BASE_COLUMNS : JOURNAL_VOUCHERS_BASE_COLUMNS;
+          const base = table === 'purchases' ? PURCHASES_BASE_COLUMNS : JOURNAL_VOUCHERS_BASE_COLUMNS;
+          activeColumns = activeColumns.includes('updated_at') ? `${base},updated_at` : base;
           continue;
         }
         return { data: all, error };
@@ -1090,7 +1105,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     bankAccounts: baRows.map((r:any)=>({id:strId(r.id),bankName:r.bank_name,accountNumber:r.account_number,balance:Number(r.balance||0)})),
     assetLapsingSchedule: alsRows.map((r:any)=>({id:strId(r.id),datePurchased:rowDate(r.date_purchased),invoiceNo:r.invoice_no||'',description:r.description,cost:Number(r.cost||0),usefulLifeYears:Number(r.useful_life_years||0),salvageValue:Number(r.salvage_value||0)})),
     billingInvoices: biRows.map((r:any)=>({id:strId(r.id),date:rowDate(r.date),dueDate:rowDate(r.due_date),invoiceNo:r.invoice_no,customerTin:r.customer_tin||'',customerName:r.customer_name||'',customerAddress:r.customer_address||'',customerEmail:r.customer_email||undefined,vatType:r.vat_type||'',lineItems:Array.isArray(r.line_items)?r.line_items:[],discountPercent:Number(r.discount_percent||0),templateId:r.template_id||undefined,amount:Number(r.amount||0),netOfVat:Number(r.net_of_vat||0),outputTax:Number(r.output_tax||0),description:r.description||undefined,status:r.status,paymentType:r.payment_type||undefined,datePaid:rowDate(r.date_paid)||undefined,isRecurring:!!r.is_recurring,recurrenceFrequency:r.recurrence_frequency||undefined,nextBillingDate:rowDate(r.next_billing_date)||undefined,parentInvoiceId:r.parent_invoice_id||undefined,amountPaid:r.amount_paid!=null?Number(r.amount_paid):(readBillingPartialCache()[strId(r.id)]?.amountPaid),payments:Array.isArray(r.payments)?r.payments:(readBillingPartialCache()[strId(r.id)]?.payments),customerClassification:r.customer_classification||'regular',scPwdIdNo:r.sc_pwd_id_no||undefined,scPwdName:r.sc_pwd_name||undefined,scPwdDiscount:r.sc_pwd_discount!=null?Number(r.sc_pwd_discount):undefined})),
-    debitCreditMemos: dcmRows.map((r:any)=>({id:strId(r.id),type:r.type==='debit'?'debit':'credit',memoNo:r.memo_no||undefined,partyType:r.party_type==='supplier'?'supplier':'customer',invoiceId:r.invoice_id||'',invoiceNumber:r.invoice_number||'',supplierName:r.supplier_name||'',customerName:r.customer_name||r.supplier_name||'',customerTin:r.customer_tin||'',customerAddress:r.customer_address||'',vatType:r.vat_type||'VATable',netOfVat:r.net_of_vat!=null?Number(r.net_of_vat):undefined,vatAmount:r.vat_amount!=null?Number(r.vat_amount):undefined,date:rowDate(r.date),amount:Number(r.amount||0),reason:r.reason||'',createdAt:r.created_at||undefined})),
+    debitCreditMemos: dcmRows.map((r:any)=>({id:strId(r.id),type:r.type==='debit'?'debit':'credit',memoNo:r.memo_no||undefined,partyType:r.party_type==='supplier'?'supplier':'customer',invoiceId:r.invoice_id||'',invoiceNumber:r.invoice_number||'',supplierName:r.supplier_name||'',customerName:r.customer_name||r.supplier_name||'',customerTin:r.customer_tin||'',customerAddress:r.customer_address||'',vatType:r.vat_type||'VATable',netOfVat:r.net_of_vat!=null?Number(r.net_of_vat):undefined,vatAmount:r.vat_amount!=null?Number(r.vat_amount):undefined,date:rowDate(r.date),amount:Number(r.amount||0),reason:r.reason||'',createdAt:r.created_at||undefined,isVoided:!!r.is_voided,is_voided:!!r.is_voided,voidedAt:r.voided_at||undefined,voidReason:r.void_reason||undefined,status:r.is_voided?'Voided':(r.status||undefined)})),
   };
 
   snapshotRows.forEach((r:any)=>{
@@ -2894,6 +2909,8 @@ export function AccountingProvider({
     }
     const { error: gjError } = await supabase.from('journal_entries').delete().eq('client_id', clientId).eq('journal_type', 'GJ').eq('auto_source', `journal_voucher:${voucherId}`);
     if (gjError) throw gjError;
+    await recordNormalizedMutation('journal_vouchers', clientId, 'delete', { id: String(voucherId) });
+    invalidateQueries('journal_vouchers', clientId).catch(() => {});
     updateClientState(clientId, {
       journalVouchers: ((clients[clientId]?.journalVouchers || []) as any[]).filter(v => String(v.id) !== String(voucherId)),
       gjEntries: ((clients[clientId]?.gjEntries || []) as any[]).filter(e => e.autoSource !== `journal_voucher:${voucherId}`),
@@ -3018,6 +3035,8 @@ export function AccountingProvider({
         details: `Removed billing invoice ${prevInv?.invoiceNo || id}`,
       });
     }
+    void broadcastInvalidate(currentClientId, ['billing_invoices']);
+    invalidateQueries('billing_invoices', currentClientId).catch(() => {});
     updateClientState(currentClientId, { billingInvoices: ((clients[currentClientId]?.billingInvoices || []) as any[]).filter(i => String(i.id) !== String(id)) });
   };
 
@@ -3121,6 +3140,8 @@ export function AccountingProvider({
       details: `Voided Credit/Debit Memo #${id}: ${voidReason}`,
     });
 
+    void broadcastInvalidate(currentClientId, ['debit_credit_memos']);
+    invalidateQueries('debit_credit_memos', currentClientId).catch(() => {});
     updateClientState(currentClientId, {
       debitCreditMemos: ((clients[currentClientId]?.debitCreditMemos || []) as any[]).map(m =>
         String(m.id) === String(id)
