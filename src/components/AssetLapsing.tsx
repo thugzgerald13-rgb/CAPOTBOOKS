@@ -4,7 +4,7 @@ import { Modal } from './ui/Modal';
 import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
-import { getClientLegalDisplayName } from '../lib/accountingBalances';
+import { entryDateKey, getClientLegalDisplayName, glAccountBalanceBefore } from '../lib/accountingBalances';
 import { generateCSV, parseDateToISO } from '../lib/utils';
 import { categoryTitleKey } from '../lib/coaCategory';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, glOpeningBalance } from '../lib/journalDefaults';
@@ -100,6 +100,124 @@ function getHierarchicalPpeAccounts(allAccounts: CoaAccount[]): CoaAccount[] {
 
   const postable = getPostableCoaAccounts(allAccounts);
   return postable.filter((acc) => inPpeTree(acc.id) && !isContraDepreciationAccount(acc.name, acc.normalSide));
+}
+
+interface GlAccumDeprSummary {
+  accountId: string;
+  accountName: string;
+  priorAccumulated: number;
+  currentYearPosted: number;
+  endingAccumulated: number;
+}
+
+function normalizeAssetMatchKey(name: string): string {
+  return categoryTitleKey(name || '')
+    .replace(/^accumulateddepreciation/, '')
+    .replace(/^accumdepr/, '')
+    .replace(/^less/, '')
+    .replace(/^for|^of|^on/, '');
+}
+
+/**
+ * Extracts all contra-asset Accumulated Depreciation accounts from the PPE hierarchy
+ * (or any explicit Accumulated Depreciation account in COA), computes their GL Prior,
+ * Current-Year, and Ending credit balances as of `asOfDate`, and matches each to its
+ * related PPE Asset Description.
+ */
+function buildGlAccumDeprByDescription(
+  allAccounts: CoaAccount[],
+  ppeAccounts: CoaAccount[],
+  glAccounts: GeneralLedgerAccount[] | undefined,
+  asOfDate: string,
+): { byDescKey: Map<string, GlAccumDeprSummary[]>; unallocated: GlAccumDeprSummary[] } {
+  const byDescKey = new Map<string, GlAccumDeprSummary[]>();
+  const unallocated: GlAccumDeprSummary[] = [];
+  if (!allAccounts || allAccounts.length === 0) return { byDescKey, unallocated };
+
+  const glByAccountId = new Map<string, GeneralLedgerAccount>();
+  const glByTitle = new Map<string, GeneralLedgerAccount>();
+  for (const g of glAccounts || []) {
+    if (g.accountId) glByAccountId.set(String(g.accountId), g);
+    if (g.accountTitle) glByTitle.set(g.accountTitle.trim().toLowerCase(), g);
+  }
+
+  const postable = getPostableCoaAccounts(allAccounts);
+  const contraAccounts = postable.filter((acc) => /accumulated\s+depreciation|accum\.?\s+depr/i.test(acc.name || ''));
+
+  const yearStart = `${asOfDate.slice(0, 4)}-01-01`;
+  // Exclusive upper bound = day after asOfDate (lexicographically safe with ISO YYYY-MM-DD)
+  const isOnOrBeforeAsOf = (d: string) => Boolean(d) && d <= asOfDate;
+
+  // Build lookup of PPE accounts by normalized key
+  const ppeKeys = ppeAccounts.map((a) => ({
+    descKey: a.name.trim().toLowerCase(),
+    normKey: categoryTitleKey(a.name),
+  }));
+
+  for (const acc of contraAccounts) {
+    const glRec = glByAccountId.get(acc.id) || glByTitle.get(acc.name.trim().toLowerCase());
+    const synthetic: GeneralLedgerAccount = glRec || {
+      id: acc.id,
+      accountId: acc.id,
+      accountTitle: acc.name,
+      accountType: acc.type,
+      entries: [],
+      openingBalance: glOpeningBalance(acc),
+      normalSide: 'credit',
+    };
+
+    // glAccountBalanceBefore returns debit-positive balance; for credit-normal contra-asset,
+    // negate so credit Accumulated Depreciation is positive.
+    const rawPriorDrPos = glAccountBalanceBefore(synthetic, yearStart);
+    const priorAccumulated = Math.round(-rawPriorDrPos * 100) / 100;
+
+    let cyCredit = 0;
+    let cyDebit = 0;
+    for (const e of synthetic.entries || []) {
+      const d = entryDateKey(e);
+      if (d >= yearStart && isOnOrBeforeAsOf(d)) {
+        cyCredit += parseGlNum(e.credit);
+        cyDebit += parseGlNum(e.debit);
+      }
+    }
+    const currentYearPosted = Math.round((cyCredit - cyDebit) * 100) / 100;
+    const endingAccumulated = Math.round((priorAccumulated + currentYearPosted) * 100) / 100;
+
+    // Skip zero-balance contra accounts with no entries unless matched
+    const hasActivity = Math.abs(priorAccumulated) >= 0.005 || Math.abs(currentYearPosted) >= 0.005 || (synthetic.entries || []).length > 0;
+    const summary: GlAccumDeprSummary = {
+      accountId: acc.id,
+      accountName: acc.name,
+      priorAccumulated,
+      currentYearPosted,
+      endingAccumulated,
+    };
+
+    const suffixKey = normalizeAssetMatchKey(acc.name);
+    let matchedDescKey: string | null = null;
+    if (suffixKey) {
+      // Exact normalized match first, then substring match
+      const exact = ppeKeys.find((p) => p.normKey === suffixKey);
+      if (exact) {
+        matchedDescKey = exact.descKey;
+      } else {
+        const partial = ppeKeys.find(
+          (p) => p.normKey && (p.normKey.includes(suffixKey) || suffixKey.includes(p.normKey)),
+        );
+        if (partial) matchedDescKey = partial.descKey;
+      }
+    }
+
+    if (matchedDescKey) {
+      const arr = byDescKey.get(matchedDescKey) || [];
+      arr.push(summary);
+      byDescKey.set(matchedDescKey, arr);
+    } else if (hasActivity) {
+      unallocated.push(summary);
+    }
+  }
+
+  return { byDescKey, unallocated };
 }
 
 const META_STORAGE_PREFIX = 'capot_asset_lapsing_meta_v1_';
@@ -250,16 +368,25 @@ export function AssetLapsing() {
   };
 
   // 1. Resolve all postable accounts strictly inside the hierarchical PPE COA branch
-  const ppeCoaAccounts = useMemo(() => {
-    const allAccounts =
-      currentClient.accounts && currentClient.accounts.length > 0
-        ? currentClient.accounts
-        : getDefaultAccountsForIndustry(
-            currentClient.industry,
-            currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
-          );
-    return getHierarchicalPpeAccounts(allAccounts);
+  const allCoaAccounts = useMemo(() => {
+    return currentClient.accounts && currentClient.accounts.length > 0
+      ? currentClient.accounts
+      : getDefaultAccountsForIndustry(
+          currentClient.industry,
+          currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+        );
   }, [currentClient.accounts, currentClient.industry, currentClient.coaFormat]);
+
+  const ppeCoaAccounts = useMemo(
+    () => getHierarchicalPpeAccounts(allCoaAccounts),
+    [allCoaAccounts],
+  );
+
+  // 1b. Automatically pull & match GL Accumulated Depreciation accounts per PPE Description
+  const glAccumDepr = useMemo(
+    () => buildGlAccumDeprByDescription(allCoaAccounts, ppeCoaAccounts, currentClient.glAccounts, asOfDate),
+    [allCoaAccounts, ppeCoaAccounts, currentClient.glAccounts, asOfDate],
+  );
 
   // 2. Automatically derive PPE assets from the General Ledger (debit postings + opening balances)
   //    and overlay the user's selected depreciation method, useful life, salvage value, and disposal state.
@@ -464,6 +591,7 @@ export function AssetLapsing() {
   }, [computedRows, searchQuery, statusFilter]);
 
   // Group all GL-sourced and manual assets under their PPE Account / Asset Description
+  // and attach their automatically matched GL Accumulated Depreciation account(s)
   const groupedSections = useMemo(() => {
     const map = new Map<
       string,
@@ -471,6 +599,10 @@ export function AssetLapsing() {
         key: string;
         label: string;
         rows: typeof filteredRows;
+        glAccumAccounts: GlAccumDeprSummary[];
+        glPriorAccum: number;
+        glCyDepr: number;
+        glEndingAccum: number;
         activeCost: number;
         priorAccumulated: number;
         currentYearDepreciation: number;
@@ -478,15 +610,23 @@ export function AssetLapsing() {
         netCarryingValue: number;
       }
     >();
-    for (const item of filteredRows) {
-      const label = (item.row.description || '').trim() || 'Uncategorized Assets';
+
+    const ensureGroup = (label: string) => {
       const key = label.toLowerCase();
       let g = map.get(key);
       if (!g) {
+        const matched = glAccumDepr.byDescKey.get(key) || [];
+        const glPriorAccum = Math.round(matched.reduce((s, a) => s + a.priorAccumulated, 0) * 100) / 100;
+        const glCyDepr = Math.round(matched.reduce((s, a) => s + a.currentYearPosted, 0) * 100) / 100;
+        const glEndingAccum = Math.round(matched.reduce((s, a) => s + a.endingAccumulated, 0) * 100) / 100;
         g = {
           key,
           label,
           rows: [],
+          glAccumAccounts: matched,
+          glPriorAccum,
+          glCyDepr,
+          glEndingAccum,
           activeCost: 0,
           priorAccumulated: 0,
           currentYearDepreciation: 0,
@@ -495,6 +635,12 @@ export function AssetLapsing() {
         };
         map.set(key, g);
       }
+      return g;
+    };
+
+    for (const item of filteredRows) {
+      const label = (item.row.description || '').trim() || 'Uncategorized Assets';
+      const g = ensureGroup(label);
       g.rows.push(item);
       if (!item.calc.isDisposedAsOf) g.activeCost += Number(item.row.cost) || 0;
       g.priorAccumulated += item.calc.priorAccumulated;
@@ -502,8 +648,44 @@ export function AssetLapsing() {
       g.endingAccumulated += item.calc.endingAccumulated;
       g.netCarryingValue += item.calc.netCarryingValue;
     }
+
+    // Ensure PPE accounts that already have GL Accumulated Depreciation balances appear even if no debit rows match filter
+    if (!searchQuery.trim() && statusFilter !== 'disposed') {
+      for (const acc of ppeCoaAccounts) {
+        const key = acc.name.trim().toLowerCase();
+        const matched = glAccumDepr.byDescKey.get(key) || [];
+        const hasGlAccum = matched.some((m) => Math.abs(m.endingAccumulated) >= 0.005);
+        if (hasGlAccum && !map.has(key)) {
+          ensureGroup(acc.name.trim());
+        }
+      }
+    }
+
     return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
-  }, [filteredRows]);
+  }, [filteredRows, glAccumDepr, ppeCoaAccounts, searchQuery, statusFilter]);
+
+  const totalGlAccumDepr = useMemo(() => {
+    let prior = 0;
+    let cy = 0;
+    let ending = 0;
+    for (const list of glAccumDepr.byDescKey.values()) {
+      for (const a of list) {
+        prior += a.priorAccumulated;
+        cy += a.currentYearPosted;
+        ending += a.endingAccumulated;
+      }
+    }
+    for (const a of glAccumDepr.unallocated) {
+      prior += a.priorAccumulated;
+      cy += a.currentYearPosted;
+      ending += a.endingAccumulated;
+    }
+    return {
+      prior: Math.round(prior * 100) / 100,
+      cy: Math.round(cy * 100) / 100,
+      ending: Math.round(ending * 100) / 100,
+    };
+  }, [glAccumDepr]);
 
   const toggleGroup = (key: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -729,7 +911,7 @@ export function AssetLapsing() {
               ₱{formatCurrency(totals.netCarryingValue)}
             </div>
             <div className="text-[11px] text-emerald-600/70 dark:text-emerald-400/70 mt-0.5">
-              End Acc. Depr: ₱{formatCurrency(totals.endingAccumulated)}
+              Sched. Acc. Depr: ₱{formatCurrency(totals.endingAccumulated)} · GL Acc. Depr: ₱{formatCurrency(totalGlAccumDepr.ending)}
             </div>
           </div>
         </div>
@@ -877,7 +1059,7 @@ export function AssetLapsing() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredRows.length === 0 && (
+              {((groupByDescription && groupedSections.length === 0) || (!groupByDescription && filteredRows.length === 0)) && (
                 <tr>
                   <td colSpan={12} className="text-center py-14 text-slate-400">
                     {effectiveSchedule.length === 0
@@ -1119,6 +1301,59 @@ export function AssetLapsing() {
                             </tr>
                           );
                         })}
+
+                      {/* Automatically attached GL Accumulated Depreciation contra-asset row(s) for this PPE Description */}
+                      {!isCollapsed &&
+                        group.glAccumAccounts.map((accDepr) => {
+                          const glNbv = Math.round((group.activeCost - group.glEndingAccum) * 100) / 100;
+                          const variance = Math.round((group.endingAccumulated - group.glEndingAccum) * 100) / 100;
+                          return (
+                            <tr
+                              key={`gl-accum-${group.key}-${accDepr.accountId}`}
+                              className="bg-amber-50/50 dark:bg-amber-950/20 border-l-2 border-amber-400 dark:border-amber-600 text-slate-700 dark:text-slate-200"
+                            >
+                              <td className="pl-5 pr-3 py-2 font-mono text-[11px] text-amber-800 dark:text-amber-300">
+                                As of {asOfDate}
+                              </td>
+                              <td className="px-3 py-2 font-mono text-[11px] text-amber-700 dark:text-amber-400">
+                                GL CONTRA
+                              </td>
+                              <td colSpan={5} className="px-3 py-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-bold text-slate-800 dark:text-slate-100">
+                                    {accDepr.accountName}
+                                  </span>
+                                  <span className="rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
+                                    GL Accum. Depr.
+                                  </span>
+                                  {Math.abs(variance) < 0.01 ? (
+                                    <span className="rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[9px] font-bold">
+                                      Reconciled with Schedule
+                                    </span>
+                                  ) : (
+                                    <span className="rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 text-[9px] font-semibold">
+                                      Sched. vs GL Diff: {variance > 0 ? '+' : ''}₱{formatCurrency(variance)}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-amber-800 dark:text-amber-300">
+                                ({formatCurrency(accDepr.priorAccumulated)})
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-400">
+                                ({formatCurrency(accDepr.currentYearPosted)})
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums font-bold text-amber-900 dark:text-amber-200">
+                                ({formatCurrency(accDepr.endingAccumulated)})
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                                {formatCurrency(glNbv)}
+                                <div className="text-[9px] font-semibold text-slate-400">GL Carrying Value</div>
+                              </td>
+                              <td className="no-print"></td>
+                            </tr>
+                          );
+                        })}
                     </Fragment>
                   );
                 })
@@ -1314,6 +1549,29 @@ export function AssetLapsing() {
                   </td>
                   <td className="no-print"></td>
                 </tr>
+                {(Math.abs(totalGlAccumDepr.ending) >= 0.005 || Math.abs(totalGlAccumDepr.prior) >= 0.005 || Math.abs(totalGlAccumDepr.cy) >= 0.005) && (
+                  <tr className="bg-amber-50/70 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 border-t border-amber-200 dark:border-amber-900/60">
+                    <td colSpan={4} className="px-3 py-2.5 text-right uppercase text-[11px]">
+                      General Ledger Accumulated Depreciation (Per GL):
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">{formatCurrency(totals.activeCost)}</td>
+                    <td></td>
+                    <td></td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                      ({formatCurrency(totalGlAccumDepr.prior)})
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                      ({formatCurrency(totalGlAccumDepr.cy)})
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums">
+                      ({formatCurrency(totalGlAccumDepr.ending)})
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                      {formatCurrency(Math.round((totals.activeCost - totalGlAccumDepr.ending) * 100) / 100)}
+                    </td>
+                    <td className="no-print"></td>
+                  </tr>
+                )}
               </tfoot>
             )}
           </table>
