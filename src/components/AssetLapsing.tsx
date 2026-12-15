@@ -56,6 +56,7 @@ interface GlSourcedAssetEntry extends AssetLapsingEntry {
   glAccountId?: string;
   glBeginningAccumDepr?: number;
   nonDepreciable?: boolean;
+  nonDepreciableReason?: 'CIP' | 'Land' | null;
   isOpeningComposition?: boolean;
   parentOpeningId?: string;
   hasCompositions?: boolean;
@@ -167,6 +168,182 @@ function isContraDepreciationAccount(name: string, normalSide?: string): boolean
  */
 function isConstructionInProgress(name: string): boolean {
   return /\b(construction\s+in\s+progress|assets?\s+under\s+construction|cip)\b/i.test(name || '');
+}
+
+/**
+ * PAS 16: Land has an indefinite useful life and is NOT depreciable.
+ * Land Improvements / Leasehold Improvements and composite Building/Structure
+ * accounts remain depreciable and are NOT excluded.
+ */
+function isLandAccount(name: string): boolean {
+  const clean = (name || '').trim();
+  if (!clean) return false;
+  if (/\b(improvements?|imp\.?)\b/i.test(clean)) return false;
+  if (/^(freehold\s+|raw\s+)?(land|lands|lot|lots)(\s*[-–:(]|$)/i.test(clean)) return true;
+  if (/\b(building|buildings|bldg|structure|structures|machinery|equipment)\b/i.test(clean)) {
+    return false;
+  }
+  return /\b(land|lands|lot|lots|freehold\s+land|raw\s+land|real\s+estate\s+land)\b/i.test(clean);
+}
+
+function getNonDepreciableReason(name: string): 'CIP' | 'Land' | null {
+  if (isConstructionInProgress(name)) return 'CIP';
+  if (isLandAccount(name)) return 'Land';
+  return null;
+}
+
+type DeprExpenseCategory = 'cost' | 'admin' | 'selling';
+
+interface CoaDeprExpenseAccount {
+  id: string;
+  name: string;
+  category: DeprExpenseCategory;
+  categoryLabel: string;
+  shortLabel: string;
+  parentPath: string;
+}
+
+const DEPR_CATEGORY_ORDER: DeprExpenseCategory[] = ['cost', 'admin', 'selling'];
+
+const DEPR_CATEGORY_META: Record<
+  DeprExpenseCategory,
+  { label: string; shortLabel: string; badgeClass: string }
+> = {
+  cost: {
+    label: 'Cost (Direct / COGS / COS)',
+    shortLabel: 'Cost',
+    badgeClass:
+      'bg-indigo-100 dark:bg-indigo-900/50 text-indigo-800 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
+  },
+  admin: {
+    label: 'Admin / General / Operating',
+    shortLabel: 'Admin / Operating',
+    badgeClass:
+      'bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-300 border-blue-200 dark:border-blue-800',
+  },
+  selling: {
+    label: 'Selling & Distribution',
+    shortLabel: 'Selling & Dist.',
+    badgeClass:
+      'bg-purple-100 dark:bg-purple-900/50 text-purple-800 dark:text-purple-300 border-purple-200 dark:border-purple-800',
+  },
+};
+
+const PPE_DEPR_MAP_STORAGE_PREFIX = 'capot_asset_lapsing_depr_map_v1_';
+
+function loadPpeDeprAccountMap(clientId: string): Record<string, string> {
+  if (!clientId) return {};
+  try {
+    const raw = window.localStorage.getItem(`${PPE_DEPR_MAP_STORAGE_PREFIX}${clientId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePpeDeprAccountMap(clientId: string, map: Record<string, string>) {
+  if (!clientId) return;
+  try {
+    window.localStorage.setItem(`${PPE_DEPR_MAP_STORAGE_PREFIX}${clientId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function inferDeprCategoryFromPpeTitle(ppeTitle: string): DeprExpenseCategory {
+  const s = (ppeTitle || '').trim();
+  if (/\b(factory|machinery|machine|plant|production|manufacturing|workshop|fabrication|construction\s+equip|heavy\s+equip|kiln|foundry)\b/i.test(s)) {
+    return 'cost';
+  }
+  if (/\b(delivery|store|showroom|sales|marketing|signage|display|retail|distribution|truck|van)\b/i.test(s)) {
+    return 'selling';
+  }
+  return 'admin';
+}
+
+/**
+ * Discovers all postable Depreciation Expense accounts from the user's COA
+ * and classifies each as Cost, Admin / General / Operating, or Selling & Distribution
+ * based on its COA hierarchy (`parentId` ancestry), `type`, and title.
+ */
+function classifyCoaDeprExpenseAccounts(allAccounts: CoaAccount[]): {
+  accounts: CoaDeprExpenseAccount[];
+  byCategory: Record<DeprExpenseCategory, CoaDeprExpenseAccount[]>;
+  availableCategories: DeprExpenseCategory[];
+} {
+  const byCategory: Record<DeprExpenseCategory, CoaDeprExpenseAccount[]> = {
+    cost: [],
+    admin: [],
+    selling: [],
+  };
+  if (!allAccounts || allAccounts.length === 0) {
+    return { accounts: [], byCategory, availableCategories: [] };
+  }
+
+  const byId = new Map<string, CoaAccount>();
+  for (const a of allAccounts) {
+    if (a.id) byId.set(a.id, a);
+  }
+
+  const getAncestors = (acc: CoaAccount): string[] => {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let curr = acc.parentId;
+    while (curr && !seen.has(curr)) {
+      seen.add(curr);
+      const p = byId.get(curr);
+      if (!p) break;
+      if (p.name) chain.unshift(p.name);
+      curr = p.parentId;
+    }
+    return chain;
+  };
+
+  const excludedTypes = new Set(['Asset', 'Liabilities', 'Equity', 'Capital', 'Revenue']);
+  const postable = getPostableCoaAccounts(allAccounts);
+  const accounts: CoaDeprExpenseAccount[] = [];
+
+  for (const a of postable) {
+    if (!a.name) continue;
+    if (excludedTypes.has(a.type || '')) continue;
+    if (isContraDepreciationAccount(a.name, a.normalSide)) continue;
+    if (!/\b(depreciation|depr\.?)\b/i.test(a.name)) continue;
+
+    const ancestors = getAncestors(a);
+    const parentPath = ancestors.join(' › ');
+    const fullContext = `${parentPath} ${a.name}`;
+
+    let category: DeprExpenseCategory = 'admin';
+    if (
+      a.type === 'Costs' ||
+      /\b(cost\s+of|cogs|cos\b|direct\s+cost|manufacturing|factory|production|overhead|contract\s+cost)\b/i.test(fullContext)
+    ) {
+      category = 'cost';
+    } else if (
+      /\b(selling|distribution|marketing|sales\s+exp|store\s+exp|delivery\s+exp)\b/i.test(fullContext)
+    ) {
+      category = 'selling';
+    } else {
+      category = 'admin';
+    }
+
+    const meta = DEPR_CATEGORY_META[category];
+    const entry: CoaDeprExpenseAccount = {
+      id: a.id,
+      name: a.name,
+      category,
+      categoryLabel: meta.label,
+      shortLabel: meta.shortLabel,
+      parentPath,
+    };
+    accounts.push(entry);
+    byCategory[category].push(entry);
+  }
+
+  const availableCategories = DEPR_CATEGORY_ORDER.filter((cat) => byCategory[cat].length > 0);
+  return { accounts, byCategory, availableCategories };
 }
 
 interface OpeningCompositionEntry {
@@ -448,6 +625,9 @@ export function AssetLapsing() {
   const [openingComps, setOpeningComps] = useState<OpeningCompositionEntry[]>(() =>
     currentClientId ? loadOpeningCompositions(currentClientId) : [],
   );
+  const [ppeDeprAccountMap, setPpeDeprAccountMap] = useState<Record<string, string>>(() =>
+    currentClientId ? loadPpeDeprAccountMap(currentClientId) : {},
+  );
   const [disposalDateInput, setDisposalDateInput] = useState<string>('');
   const [disposalProceedsInput, setDisposalProceedsInput] = useState<string>('0');
 
@@ -470,6 +650,7 @@ export function AssetLapsing() {
   useEffect(() => {
     if (!currentClientId) return;
     setOpeningComps(loadOpeningCompositions(currentClientId));
+    setPpeDeprAccountMap(loadPpeDeprAccountMap(currentClientId));
     if (!dirtyRef.current) {
       setSchedule(mergeWithLocalMeta(currentClientId, remoteSchedule));
     }
@@ -613,7 +794,8 @@ export function AssetLapsing() {
     for (const acc of ppeCoaAccounts) {
       const glAcc = glByAccountId.get(acc.id) || glByTitle.get(acc.name.trim().toLowerCase());
 
-      const isCip = isConstructionInProgress(acc.name);
+      const nonDeprReason = getNonDepreciableReason(acc.name);
+      const isNonDeprAcc = Boolean(nonDeprReason);
 
       // Beginning balance from COA (if any) + user-defined composition breakdown lines under it
       const openingBal = glOpeningBalance(acc);
@@ -624,7 +806,7 @@ export function AssetLapsing() {
         const meta = localMeta[openId];
         seenIds.add(openId);
         const matchedContra = glAccumDepr.byDescKey.get(acc.name.trim().toLowerCase()) || [];
-        const begAccumDepr = isCip
+        const begAccumDepr = isNonDeprAcc
           ? 0
           : Math.round(matchedContra.reduce((s, a) => s + a.priorAccumulated, 0) * 100) / 100;
         const allocatedCost = Math.round(childComps.reduce((s, c) => s + (Number(c.cost) || 0), 0) * 100) / 100;
@@ -643,7 +825,8 @@ export function AssetLapsing() {
           disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
           fromGl: true,
           isOpeningBalance: true,
-          nonDepreciable: isCip,
+          nonDepreciable: isNonDeprAcc,
+          nonDepreciableReason: nonDeprReason,
           hasCompositions: childComps.length > 0,
           allocatedCost,
           allocatedBegAccum,
@@ -670,9 +853,10 @@ export function AssetLapsing() {
             fromGl: true,
             isOpeningComposition: true,
             parentOpeningId: openId,
-            nonDepreciable: isCip,
+            nonDepreciable: isNonDeprAcc,
+            nonDepreciableReason: nonDeprReason,
             glAccountId: acc.id,
-            glBeginningAccumDepr: isCip ? 0 : Math.round((Number(comp.beginningAccumDepr) || 0) * 100) / 100,
+            glBeginningAccumDepr: isNonDeprAcc ? 0 : Math.round((Number(comp.beginningAccumDepr) || 0) * 100) / 100,
             glParticulars: comp.itemName || `${acc.name} Composition`,
             glSource: 'Beginning Balance Composition',
           });
@@ -702,7 +886,8 @@ export function AssetLapsing() {
           disposalDate: saved?.disposalDate ?? meta?.disposalDate,
           disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
           fromGl: true,
-          nonDepreciable: isCip,
+          nonDepreciable: isNonDeprAcc,
+          nonDepreciableReason: nonDeprReason,
           glAccountId: acc.id,
           glParticulars: (entry.particularsDr || '').trim(),
           glSource: entry.autoSource || 'General Ledger',
@@ -995,6 +1180,103 @@ export function AssetLapsing() {
     );
   }, [computedRows]);
 
+  // Discover & classify available Depreciation Expense accounts from the user's COA
+  const coaDeprAccounts = useMemo(() => classifyCoaDeprExpenseAccounts(allCoaAccounts), [allCoaAccounts]);
+
+  const handleSetPpeDeprAccount = (ppeKey: string, expenseAccountId: string) => {
+    const next = { ...ppeDeprAccountMap };
+    if (expenseAccountId) {
+      next[ppeKey] = expenseAccountId;
+    } else {
+      delete next[ppeKey];
+    }
+    setPpeDeprAccountMap(next);
+    savePpeDeprAccountMap(currentClientId, next);
+  };
+
+  const resolvePpeDeprExpense = (ppeTitle: string): {
+    accountId: string;
+    accountName: string;
+    category: DeprExpenseCategory;
+    categoryLabel: string;
+    shortLabel: string;
+    unmappedInCoa: boolean;
+  } => {
+    const ppeKey = (ppeTitle || '').trim().toLowerCase();
+    const ppeNorm = categoryTitleKey(ppeTitle);
+    const allDepr = coaDeprAccounts.accounts;
+
+    // 1. Explicit user mapping for this PPE account title
+    const mappedId = ppeDeprAccountMap[ppeKey];
+    if (mappedId) {
+      const found = allDepr.find((a) => a.id === mappedId);
+      if (found) {
+        return {
+          accountId: found.id,
+          accountName: found.name,
+          category: found.category,
+          categoryLabel: found.categoryLabel,
+          shortLabel: found.shortLabel,
+          unmappedInCoa: false,
+        };
+      }
+    }
+
+    // 2. Direct PPE-title match among COA depreciation expense accounts
+    const directMatch = allDepr.find((a) => {
+      const k = categoryTitleKey(a.name)
+        .replace(/^depreciationexpense/, '')
+        .replace(/^deprexpense/, '')
+        .replace(/^depreciation/, '')
+        .replace(/^depr/, '');
+      return k && (k === ppeNorm || k.includes(ppeNorm) || ppeNorm.includes(k));
+    });
+    if (directMatch) {
+      return {
+        accountId: directMatch.id,
+        accountName: directMatch.name,
+        category: directMatch.category,
+        categoryLabel: directMatch.categoryLabel,
+        shortLabel: directMatch.shortLabel,
+        unmappedInCoa: false,
+      };
+    }
+
+    // 3. Functional inference (Cost / Selling & Distribution / Admin-General-Operating) using available COA buckets
+    const preferredCat = inferDeprCategoryFromPpeTitle(ppeTitle);
+    const bucket =
+      coaDeprAccounts.byCategory[preferredCat].length > 0
+        ? coaDeprAccounts.byCategory[preferredCat]
+        : coaDeprAccounts.byCategory.admin.length > 0
+          ? coaDeprAccounts.byCategory.admin
+          : allDepr;
+
+    const picked =
+      bucket.find((a) => categoryTitleKey(a.name) === 'depreciationexpense' || categoryTitleKey(a.name) === 'depreciation') ||
+      bucket[0];
+
+    if (picked) {
+      return {
+        accountId: picked.id,
+        accountName: picked.name,
+        category: picked.category,
+        categoryLabel: picked.categoryLabel,
+        shortLabel: picked.shortLabel,
+        unmappedInCoa: false,
+      };
+    }
+
+    const fallbackMeta = DEPR_CATEGORY_META[preferredCat];
+    return {
+      accountId: '',
+      accountName: `Depreciation Expense - ${ppeTitle}`,
+      category: preferredCat,
+      categoryLabel: fallbackMeta.label,
+      shortLabel: fallbackMeta.shortLabel,
+      unmappedInCoa: true,
+    };
+  };
+
   // Compute exact Monthly Depreciation for the asOfDate month, grouped per postable PPE account title
   const monthlyDeprPerPpe = useMemo(() => {
     const [yStr, mStr] = (asOfDate || getLocalTodayISO()).split('-');
@@ -1041,29 +1323,26 @@ export function AssetLapsing() {
       byPpe.set(key, existing);
     }
 
-    // Resolve COA Depreciation Expense & Accumulated Depreciation accounts per postable PPE title
-    const postableCoa = getPostableCoaAccounts(allCoaAccounts);
-    const deprExpenseAccounts = postableCoa.filter((a) =>
-      /depreciation\s+expense|depr\.?\s+expense/i.test(a.name || '') && !isContraDepreciationAccount(a.name, a.normalSide),
-    );
-    const generalDeprExp =
-      deprExpenseAccounts.find((a) => categoryTitleKey(a.name) === 'depreciationexpense') || deprExpenseAccounts[0];
+    // Resolve COA Depreciation Expense (with Cost / Admin / Selling classification) & Accumulated Depreciation per postable PPE title
+    const categoryTotals: Record<DeprExpenseCategory, number> = { cost: 0, admin: 0, selling: 0 };
 
     const groups = Array.from(byPpe.values())
       .sort((a, b) => a.ppeTitle.localeCompare(b.ppeTitle))
       .map((item) => {
         const ppeKey = item.ppeTitle.toLowerCase();
-        const ppeNorm = categoryTitleKey(item.ppeTitle);
-        const matchedExpense =
-          deprExpenseAccounts.find((a) => {
-            const k = categoryTitleKey(a.name).replace(/^depreciationexpense/, '').replace(/^deprexpense/, '');
-            return k && (k === ppeNorm || k.includes(ppeNorm) || ppeNorm.includes(k));
-          }) || generalDeprExp;
+        const resolvedExp = resolvePpeDeprExpense(item.ppeTitle);
         const matchedContra = (glAccumDepr.byDescKey.get(ppeKey) || [])[0];
+        categoryTotals[resolvedExp.category] =
+          Math.round((categoryTotals[resolvedExp.category] + item.monthlyAmount) * 100) / 100;
         return {
           ...item,
-          expenseAccountId: matchedExpense?.id || '',
-          expenseAccountName: matchedExpense?.name || `Depreciation Expense - ${item.ppeTitle}`,
+          ppeKey,
+          expenseAccountId: resolvedExp.accountId,
+          expenseAccountName: resolvedExp.accountName,
+          expenseCategory: resolvedExp.category,
+          expenseCategoryLabel: resolvedExp.categoryLabel,
+          expenseShortLabel: resolvedExp.shortLabel,
+          unmappedInCoa: resolvedExp.unmappedInCoa,
           accumAccountId: matchedContra?.accountId || '',
           accumAccountName: matchedContra?.accountName || `Accumulated Depreciation - ${item.ppeTitle}`,
         };
@@ -1071,8 +1350,8 @@ export function AssetLapsing() {
 
     const totalMonthly = Math.round(groups.reduce((s, g) => s + g.monthlyAmount, 0) * 100) / 100;
     const jvReference = `JV-DEPR-${monthKey.replace('-', '')}`;
-    return { monthKey, monthEndIso, jvReference, groups, totalMonthly };
-  }, [computedRows, asOfDate, allCoaAccounts, glAccumDepr]);
+    return { monthKey, monthEndIso, jvReference, groups, totalMonthly, categoryTotals };
+  }, [computedRows, asOfDate, coaDeprAccounts, ppeDeprAccountMap, glAccumDepr]);
 
   const alreadyPostedMonthlyJv = useMemo(
     () => (currentClient.journalVouchers || []).some((v) => v.reference === monthlyDeprPerPpe.jvReference),
@@ -1081,12 +1360,24 @@ export function AssetLapsing() {
 
   // Build balanced multi-line Monthly Depreciation JV preview (1 Dr + 1 Cr per postable PPE account title)
   const jeLines = useMemo(() => {
-    const lines: Array<{ accountId: string; accountName: string; ppeTitle: string; debit: number; credit: number }> = [];
+    const lines: Array<{
+      accountId: string;
+      accountName: string;
+      ppeTitle: string;
+      ppeKey: string;
+      expenseCategory?: DeprExpenseCategory;
+      expenseShortLabel?: string;
+      debit: number;
+      credit: number;
+    }> = [];
     for (const g of monthlyDeprPerPpe.groups) {
       lines.push({
         accountId: g.expenseAccountId,
         accountName: g.expenseAccountName,
         ppeTitle: g.ppeTitle,
+        ppeKey: g.ppeKey,
+        expenseCategory: g.expenseCategory,
+        expenseShortLabel: g.expenseShortLabel,
         debit: g.monthlyAmount,
         credit: 0,
       });
@@ -1094,6 +1385,7 @@ export function AssetLapsing() {
         accountId: g.accumAccountId,
         accountName: g.accumAccountName,
         ppeTitle: g.ppeTitle,
+        ppeKey: g.ppeKey,
         debit: 0,
         credit: g.monthlyAmount,
       });
@@ -1131,7 +1423,9 @@ export function AssetLapsing() {
         id: crypto.randomUUID(),
         date: monthlyDeprPerPpe.monthEndIso,
         reference: monthlyDeprPerPpe.jvReference,
-        memo: `Monthly Depreciation (${monthlyDeprPerPpe.monthKey}) — ${monthlyDeprPerPpe.groups.map((g) => g.ppeTitle).join(', ')}`,
+        memo: `Monthly Depreciation (${monthlyDeprPerPpe.monthKey}) — ${DEPR_CATEGORY_ORDER.filter((c) => monthlyDeprPerPpe.categoryTotals[c] > 0)
+          .map((c) => `${DEPR_CATEGORY_META[c].shortLabel}: ₱${formatCurrency(monthlyDeprPerPpe.categoryTotals[c])}`)
+          .join(' | ')}`,
         lines: voucherLines,
       };
       await saveJournalVoucher(currentClientId, voucher);
@@ -1531,32 +1825,88 @@ export function AssetLapsing() {
               </button>
             </div>
             {jeLines.length === 0 ? (
-              <div className="text-xs text-slate-500">No depreciation to record for the current year.</div>
+              <div className="text-xs text-slate-500">No depreciable monthly depreciation to record for this period (Land and CIP are excluded).</div>
             ) : (
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="text-slate-500 dark:text-slate-400 uppercase text-[10px]">
-                    <th className="text-left py-1">Account</th>
-                    <th className="text-right py-1">Debit</th>
-                    <th className="text-right py-1">Credit</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {jeLines.map((l, i) => (
-                    <tr key={i} className="border-t border-blue-100 dark:border-blue-900/40">
-                      <td className={`py-1.5 ${l.debit > 0 ? 'pl-2 font-semibold' : 'pl-8 italic'}`}>
-                        {l.accountName}
-                      </td>
-                      <td className="py-1.5 text-right font-mono tabular-nums">
-                        {l.debit > 0 ? `₱${formatCurrency(l.debit)}` : '—'}
-                      </td>
-                      <td className="py-1.5 text-right font-mono tabular-nums">
-                        {l.credit > 0 ? `₱${formatCurrency(l.credit)}` : '—'}
-                      </td>
-                    </tr>
+              <>
+                <div className="mb-2.5 flex flex-wrap items-center gap-2 text-[11px]">
+                  {DEPR_CATEGORY_ORDER.filter((cat) => monthlyDeprPerPpe.categoryTotals[cat] > 0).map((cat) => (
+                    <span
+                      key={cat}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-bold ${DEPR_CATEGORY_META[cat].badgeClass}`}
+                    >
+                      <span>{DEPR_CATEGORY_META[cat].shortLabel}:</span>
+                      <span className="font-mono tabular-nums">₱{formatCurrency(monthlyDeprPerPpe.categoryTotals[cat])}</span>
+                    </span>
                   ))}
-                </tbody>
-              </table>
+                </div>
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-slate-500 dark:text-slate-400 uppercase text-[10px]">
+                      <th className="text-left py-1">Account (PPE)</th>
+                      <th className="text-left py-1">Classification</th>
+                      <th className="text-right py-1">Debit</th>
+                      <th className="text-right py-1">Credit</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {jeLines.map((l, i) => (
+                      <tr key={i} className="border-t border-blue-100 dark:border-blue-900/40">
+                        <td className={`py-1.5 ${l.debit > 0 ? 'pl-2 font-semibold' : 'pl-8 italic'}`}>
+                          {l.debit > 0 && canEdit && !alreadyPostedMonthlyJv && coaDeprAccounts.accounts.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <select
+                                value={l.accountId}
+                                onChange={(e) => handleSetPpeDeprAccount(l.ppeKey, e.target.value)}
+                                className="no-print max-w-[260px] rounded-md border border-blue-200 dark:border-blue-800 bg-white dark:bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-slate-800 dark:text-slate-100 outline-none focus:border-blue-500"
+                                title={`Select COA Depreciation Expense account for ${l.ppeTitle}`}
+                              >
+                                {coaDeprAccounts.availableCategories.map((cat) => (
+                                  <optgroup key={cat} label={DEPR_CATEGORY_META[cat].label}>
+                                    {coaDeprAccounts.byCategory[cat].map((accOpt) => (
+                                      <option key={accOpt.id} value={accOpt.id}>
+                                        {accOpt.name}
+                                      </option>
+                                    ))}
+                                  </optgroup>
+                                ))}
+                              </select>
+                              <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                ({l.ppeTitle})
+                              </span>
+                            </div>
+                          ) : (
+                            <span>
+                              {l.accountName}
+                              {l.debit > 0 && (
+                                <span className="ml-1.5 text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                                  ({l.ppeTitle})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-1.5">
+                          {l.debit > 0 && l.expenseCategory ? (
+                            <span
+                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${DEPR_CATEGORY_META[l.expenseCategory].badgeClass}`}
+                            >
+                              {l.expenseShortLabel}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">Contra-Asset</span>
+                          )}
+                        </td>
+                        <td className="py-1.5 text-right font-mono tabular-nums">
+                          {l.debit > 0 ? `₱${formatCurrency(l.debit)}` : '—'}
+                        </td>
+                        <td className="py-1.5 text-right font-mono tabular-nums">
+                          {l.credit > 0 ? `₱${formatCurrency(l.credit)}` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </>
             )}
             {jeBalanced && (
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-blue-200 dark:border-blue-900/60 pt-2">
@@ -1612,26 +1962,69 @@ export function AssetLapsing() {
               {groupByDescription ? (
                 groupedSections.map((group) => {
                   const isCollapsed = Boolean(collapsedGroups[group.key]);
+                  const groupNonDeprReason =
+                    group.rows.length > 0 && group.rows.every((r) => r.row.nonDepreciable)
+                      ? group.rows[0].row.nonDepreciableReason || getNonDepreciableReason(group.label) || 'CIP'
+                      : null;
+                  const groupDeprExp = groupNonDeprReason ? null : resolvePpeDeprExpense(group.label);
                   return (
                     <Fragment key={`grp-${group.key}`}>
                       <tr className="bg-orange-50/70 dark:bg-orange-950/25 border-t-2 border-orange-200/70 dark:border-orange-900/50">
                         <td colSpan={4} className="px-3 py-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => toggleGroup(group.key)}
-                              className="inline-flex items-center gap-1.5 text-left font-black text-slate-900 dark:text-white hover:text-orange-600 dark:hover:text-orange-400"
-                            >
-                              {isCollapsed ? (
-                                <ChevronRight className="w-4 h-4 text-orange-500 shrink-0 no-print" />
-                              ) : (
-                                <ChevronDown className="w-4 h-4 text-orange-500 shrink-0 no-print" />
-                              )}
-                              <span>{group.label}</span>
-                              <span className="ml-1 rounded-full bg-orange-100 dark:bg-orange-900/50 text-orange-800 dark:text-orange-300 px-2 py-0.5 text-[10px] font-bold">
-                                {group.rows.length} {group.rows.length === 1 ? 'asset' : 'assets'}
-                              </span>
-                            </button>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleGroup(group.key)}
+                                className="inline-flex items-center gap-1.5 text-left font-black text-slate-900 dark:text-white hover:text-orange-600 dark:hover:text-orange-400"
+                              >
+                                {isCollapsed ? (
+                                  <ChevronRight className="w-4 h-4 text-orange-500 shrink-0 no-print" />
+                                ) : (
+                                  <ChevronDown className="w-4 h-4 text-orange-500 shrink-0 no-print" />
+                                )}
+                                <span>{group.label}</span>
+                                <span className="ml-1 rounded-full bg-orange-100 dark:bg-orange-900/50 text-orange-800 dark:text-orange-300 px-2 py-0.5 text-[10px] font-bold">
+                                  {group.rows.length} {group.rows.length === 1 ? 'asset' : 'assets'}
+                                </span>
+                              </button>
+                              {groupNonDeprReason ? (
+                                <span className="rounded-full bg-amber-100 dark:bg-amber-900/50 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 px-2 py-0.5 text-[10px] font-bold uppercase">
+                                  Non-Depreciable ({groupNonDeprReason})
+                                </span>
+                              ) : groupDeprExp ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${DEPR_CATEGORY_META[groupDeprExp.category].badgeClass}`}
+                                    title={`Depreciation Expense Classification: ${groupDeprExp.categoryLabel}`}
+                                  >
+                                    {groupDeprExp.shortLabel}
+                                  </span>
+                                  {coaDeprAccounts.accounts.length > 0 && canEdit ? (
+                                    <select
+                                      value={groupDeprExp.accountId}
+                                      onChange={(e) => handleSetPpeDeprAccount(group.key, e.target.value)}
+                                      className="no-print max-w-[210px] rounded-md border border-slate-200 dark:border-slate-700 bg-white/90 dark:bg-slate-900/90 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:text-slate-200 outline-none focus:border-blue-500"
+                                      title="Identify Depreciation Expense account from your COA (Cost / Admin / Selling)"
+                                    >
+                                      {coaDeprAccounts.availableCategories.map((cat) => (
+                                        <optgroup key={cat} label={DEPR_CATEGORY_META[cat].label}>
+                                          {coaDeprAccounts.byCategory[cat].map((accOpt) => (
+                                            <option key={accOpt.id} value={accOpt.id}>
+                                              {accOpt.name}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <span className="text-[10px] text-slate-500 dark:text-slate-400">
+                                      {groupDeprExp.accountName}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
                             <button
                               type="button"
                               onClick={() => {
@@ -1751,7 +2144,7 @@ export function AssetLapsing() {
                                       </span>
                                       {isNonDepr && (
                                         <span className="rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
-                                          Non-Depreciable (CIP)
+                                          Non-Depreciable ({row.nonDepreciableReason || 'CIP'})
                                         </span>
                                       )}
                                       {calc.isFullyDepreciated && (
@@ -1954,7 +2347,8 @@ export function AssetLapsing() {
                   );
                 })
               ) : filteredRows.map(({ row, calc, salvageExceedsCost }) => {
-                const locked = !canEdit || calc.isDisposedAsOf;
+                const isNonDepr = Boolean(row.nonDepreciable);
+                const locked = !canEdit || calc.isDisposedAsOf || isNonDepr;
                 const glLocked = true;
                 return (
                   <tr
@@ -1992,6 +2386,11 @@ export function AssetLapsing() {
                           placeholder="Asset description"
                           className="w-44 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
                         />
+                        {isNonDepr && (
+                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 shrink-0">
+                            Non-Depreciable ({row.nonDepreciableReason || 'CIP'})
+                          </span>
+                        )}
                         {calc.isFullyDepreciated && (
                           <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-500">
                             Fully Depr.
