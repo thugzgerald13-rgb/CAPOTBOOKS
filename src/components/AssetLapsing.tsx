@@ -11,6 +11,7 @@ import { categoryTitleKey } from '../lib/coaCategory';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, glOpeningBalance } from '../lib/journalDefaults';
 import {
   Wrench,
+  Plus,
   Trash2,
   Calculator,
   X,
@@ -31,7 +32,6 @@ import {
 import type { AssetLapsingEntry, CoaAccount, GeneralLedgerAccount } from '../types';
 import {
   DEPRECIATION_METHODS,
-  buildDepreciationJE,
   computeAssetLapsingRow,
   disposalGainLoss,
   getLocalTodayISO,
@@ -54,6 +54,12 @@ interface GlSourcedAssetEntry extends AssetLapsingEntry {
   isOpeningBalance?: boolean;
   glAccountId?: string;
   glBeginningAccumDepr?: number;
+  nonDepreciable?: boolean;
+  isOpeningComposition?: boolean;
+  parentOpeningId?: string;
+  hasCompositions?: boolean;
+  allocatedCost?: number;
+  allocatedBegAccum?: number;
   glParticulars?: string;
   glSource?: string;
   glPartyName?: string;
@@ -152,6 +158,55 @@ const parseGlNum = (v: unknown) => parseFloat(String(v ?? '').replace(/,/g, ''))
 function isContraDepreciationAccount(name: string, normalSide?: string): boolean {
   if (normalSide === 'credit') return true;
   return /accumulated\s+depreciation|accum\.?\s+depr/i.test(name || '');
+}
+
+/**
+ * PAS 16: Construction in Progress (CIP) / Assets Under Construction are not
+ * available for use yet and therefore must NOT be depreciated.
+ */
+function isConstructionInProgress(name: string): boolean {
+  return /\b(construction\s+in\s+progress|assets?\s+under\s+construction|cip)\b/i.test(name || '');
+}
+
+interface OpeningCompositionEntry {
+  id: string;
+  parentOpeningId: string;
+  accountId: string;
+  description: string;
+  itemName: string;
+  datePurchased: string;
+  invoiceNo: string;
+  cost: number;
+  beginningAccumDepr: number;
+  usefulLifeYears: number;
+  salvageValue: number;
+  method: DepreciationMethod;
+  disposed?: boolean;
+  disposalDate?: string;
+  disposalProceeds?: number;
+}
+
+const OPEN_COMP_STORAGE_PREFIX = 'capot_asset_lapsing_open_comps_v1_';
+
+function loadOpeningCompositions(clientId: string): OpeningCompositionEntry[] {
+  if (!clientId) return [];
+  try {
+    const raw = window.localStorage.getItem(`${OPEN_COMP_STORAGE_PREFIX}${clientId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveOpeningCompositions(clientId: string, items: OpeningCompositionEntry[]) {
+  if (!clientId) return;
+  try {
+    window.localStorage.setItem(`${OPEN_COMP_STORAGE_PREFIX}${clientId}`, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota errors
+  }
 }
 
 /**
@@ -388,6 +443,9 @@ export function AssetLapsing() {
   const [subledgerAsset, setSubledgerAsset] = useState<GlSourcedAssetEntry | null>(null);
   const [subledgerGroupKey, setSubledgerGroupKey] = useState<string | null>(null);
   const [subledgerTab, setSubledgerTab] = useState<'cost' | 'accum' | 'assets'>('cost');
+  const [openingComps, setOpeningComps] = useState<OpeningCompositionEntry[]>(() =>
+    currentClientId ? loadOpeningCompositions(currentClientId) : [],
+  );
   const [disposalDateInput, setDisposalDateInput] = useState<string>('');
   const [disposalProceedsInput, setDisposalProceedsInput] = useState<string>('0');
 
@@ -409,6 +467,7 @@ export function AssetLapsing() {
   // Sync from remote when not editing locally, and flush any pending save when switching clients
   useEffect(() => {
     if (!currentClientId) return;
+    setOpeningComps(loadOpeningCompositions(currentClientId));
     if (!dirtyRef.current) {
       setSchedule(mergeWithLocalMeta(currentClientId, remoteSchedule));
     }
@@ -476,6 +535,60 @@ export function AssetLapsing() {
     [allCoaAccounts, ppeCoaAccounts, currentClient.glAccounts, asOfDate],
   );
 
+  const commitOpeningComps = (next: OpeningCompositionEntry[]) => {
+    setOpeningComps(next);
+    saveOpeningCompositions(currentClientId, next);
+  };
+
+  const handleAddOpeningComposition = (openingRow: GlSourcedAssetEntry) => {
+    if (!canEdit) return;
+    const existing = openingComps.filter((c) => c.parentOpeningId === openingRow.id);
+    const allocCost = existing.reduce((s, c) => s + (Number(c.cost) || 0), 0);
+    const allocAccum = existing.reduce((s, c) => s + (Number(c.beginningAccumDepr) || 0), 0);
+    const remCost = Math.max(0, Math.round(((Number(openingRow.cost) || 0) - allocCost) * 100) / 100);
+    const remAccum = Math.max(0, Math.round(((Number(openingRow.glBeginningAccumDepr) || 0) - allocAccum) * 100) / 100);
+    const newComp: OpeningCompositionEntry = {
+      id: `gl-open-comp:${openingRow.glAccountId || openingRow.id}:${crypto.randomUUID()}`,
+      parentOpeningId: openingRow.id,
+      accountId: openingRow.glAccountId || '',
+      description: openingRow.description,
+      itemName: `${openingRow.description} — Item ${existing.length + 1}`,
+      datePurchased: openingRow.datePurchased || `${asOfDate.slice(0, 4)}-01-01`,
+      invoiceNo: '',
+      cost: remCost,
+      beginningAccumDepr: remAccum,
+      usefulLifeYears: openingRow.usefulLifeYears || 5,
+      salvageValue: 0,
+      method: (openingRow.method as DepreciationMethod) || 'straight-line',
+    };
+    commitOpeningComps([...openingComps, newComp]);
+    showToast(`Added composition line under ${openingRow.description} beginning balance.`);
+  };
+
+  const handleUpdateOpeningComp = <K extends keyof OpeningCompositionEntry>(
+    compId: string,
+    field: K,
+    value: OpeningCompositionEntry[K],
+  ) => {
+    if (!canEdit) return;
+    commitOpeningComps(
+      openingComps.map((c) => {
+        if (c.id !== compId) return c;
+        let nextVal = value;
+        if (field === 'cost' || field === 'beginningAccumDepr' || field === 'usefulLifeYears' || field === 'salvageValue') {
+          const num = Number(value);
+          nextVal = (Number.isFinite(num) && num >= 0 ? num : 0) as OpeningCompositionEntry[K];
+        }
+        return { ...c, [field]: nextVal };
+      }),
+    );
+  };
+
+  const handleRemoveOpeningComp = (compId: string) => {
+    if (!canEdit) return;
+    commitOpeningComps(openingComps.filter((c) => c.id !== compId));
+  };
+
   // 2. Automatically derive PPE assets from the General Ledger (debit postings + opening balances)
   //    and overlay the user's selected depreciation method, useful life, salvage value, and disposal state.
   const effectiveSchedule = useMemo<GlSourcedAssetEntry[]>(() => {
@@ -498,15 +611,22 @@ export function AssetLapsing() {
     for (const acc of ppeCoaAccounts) {
       const glAcc = glByAccountId.get(acc.id) || glByTitle.get(acc.name.trim().toLowerCase());
 
-      // Beginning balance from COA (if any)
+      const isCip = isConstructionInProgress(acc.name);
+
+      // Beginning balance from COA (if any) + user-defined composition breakdown lines under it
       const openingBal = glOpeningBalance(acc);
-      if (openingBal > 0.005) {
-        const openId = `gl-open:${acc.id}`;
+      const openId = `gl-open:${acc.id}`;
+      const childComps = openingComps.filter((c) => c.parentOpeningId === openId);
+      if (openingBal > 0.005 || childComps.length > 0) {
         const saved = savedById.get(openId);
         const meta = localMeta[openId];
         seenIds.add(openId);
         const matchedContra = glAccumDepr.byDescKey.get(acc.name.trim().toLowerCase()) || [];
-        const begAccumDepr = Math.round(matchedContra.reduce((s, a) => s + a.priorAccumulated, 0) * 100) / 100;
+        const begAccumDepr = isCip
+          ? 0
+          : Math.round(matchedContra.reduce((s, a) => s + a.priorAccumulated, 0) * 100) / 100;
+        const allocatedCost = Math.round(childComps.reduce((s, c) => s + (Number(c.cost) || 0), 0) * 100) / 100;
+        const allocatedBegAccum = Math.round(childComps.reduce((s, c) => s + (Number(c.beginningAccumDepr) || 0), 0) * 100) / 100;
         glRows.push({
           id: openId,
           datePurchased: saved?.datePurchased || `${asOfDate.slice(0, 4)}-01-01`,
@@ -521,11 +641,40 @@ export function AssetLapsing() {
           disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
           fromGl: true,
           isOpeningBalance: true,
+          nonDepreciable: isCip,
+          hasCompositions: childComps.length > 0,
+          allocatedCost,
+          allocatedBegAccum,
           glAccountId: acc.id,
           glBeginningAccumDepr: begAccumDepr,
           glParticulars: 'Beginning Balance (General Ledger)',
           glSource: 'Opening Balance',
         });
+
+        for (const comp of childComps) {
+          seenIds.add(comp.id);
+          glRows.push({
+            id: comp.id,
+            datePurchased: comp.datePurchased || `${asOfDate.slice(0, 4)}-01-01`,
+            invoiceNo: comp.invoiceNo || '',
+            description: acc.name,
+            cost: Math.round((Number(comp.cost) || 0) * 100) / 100,
+            usefulLifeYears: comp.usefulLifeYears || 5,
+            salvageValue: Number(comp.salvageValue) || 0,
+            method: comp.method || 'straight-line',
+            disposed: Boolean(comp.disposed),
+            disposalDate: comp.disposalDate,
+            disposalProceeds: comp.disposalProceeds,
+            fromGl: true,
+            isOpeningComposition: true,
+            parentOpeningId: openId,
+            nonDepreciable: isCip,
+            glAccountId: acc.id,
+            glBeginningAccumDepr: isCip ? 0 : Math.round((Number(comp.beginningAccumDepr) || 0) * 100) / 100,
+            glParticulars: comp.itemName || `${acc.name} Composition`,
+            glSource: 'Beginning Balance Composition',
+          });
+        }
       }
 
       // Debit postings in General Ledger for this PPE account
@@ -551,6 +700,7 @@ export function AssetLapsing() {
           disposalDate: saved?.disposalDate ?? meta?.disposalDate,
           disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
           fromGl: true,
+          nonDepreciable: isCip,
           glAccountId: acc.id,
           glParticulars: (entry.particularsDr || '').trim(),
           glSource: entry.autoSource || 'General Ledger',
@@ -561,7 +711,7 @@ export function AssetLapsing() {
 
     // Asset Lapsing Schedule data is strictly sourced from the General Ledger (PPE hierarchy) only
     return glRows;
-  }, [ppeCoaAccounts, currentClient.glAccounts, glAccumDepr, schedule, currentClientId, asOfDate]);
+  }, [ppeCoaAccounts, currentClient.glAccounts, glAccumDepr, openingComps, schedule, currentClientId, asOfDate]);
 
   // Helper to upsert a row into persisted `schedule` (handles both existing manual rows and GL-sourced rows)
   const upsertScheduleRow = (
@@ -616,7 +766,13 @@ export function AssetLapsing() {
     const proceeds = Math.max(0, parseFloat(disposalProceedsInput) || 0);
     const gain = disposalGainLoss(disposeTarget as DepreciableAsset, dispDate, proceeds);
     const target = effectiveSchedule.find((r) => r.id === disposeTarget.id) || (disposeTarget as GlSourcedAssetEntry);
-    upsertScheduleRow(target, { disposed: true, disposalDate: dispDate, disposalProceeds: proceeds }, true);
+    if (target.isOpeningComposition) {
+      commitOpeningComps(
+        openingComps.map((c) => (c.id === target.id ? { ...c, disposed: true, disposalDate: dispDate, disposalProceeds: proceeds } : c)),
+      );
+    } else {
+      upsertScheduleRow(target, { disposed: true, disposalDate: dispDate, disposalProceeds: proceeds }, true);
+    }
     showToast(`Asset disposed — ${gain >= 0 ? 'Gain' : 'Loss'} of ₱${formatCurrency(Math.abs(gain))}`);
     setDisposeTarget(null);
   };
@@ -624,7 +780,13 @@ export function AssetLapsing() {
   const handleRestoreAsset = (row: AssetLapsingEntry) => {
     if (!canEdit) return;
     const target = effectiveSchedule.find((r) => r.id === row.id) || (row as GlSourcedAssetEntry);
-    upsertScheduleRow(target, { disposed: false, disposalDate: undefined, disposalProceeds: undefined }, true);
+    if (target.isOpeningComposition) {
+      commitOpeningComps(
+        openingComps.map((c) => (c.id === target.id ? { ...c, disposed: false, disposalDate: undefined, disposalProceeds: undefined } : c)),
+      );
+    } else {
+      upsertScheduleRow(target, { disposed: false, disposalDate: undefined, disposalProceeds: undefined }, true);
+    }
     showToast(`Restored "${row.description || 'asset'}" to active schedule`);
   };
 
@@ -639,7 +801,20 @@ export function AssetLapsing() {
     return effectiveSchedule.map((row) => {
       const baseCalc = computeAssetLapsingRow(row as DepreciableAsset, asOfDate);
       let calc = baseCalc;
-      if (row.isOpeningBalance && (row.glBeginningAccumDepr || 0) > 0) {
+      if (row.nonDepreciable) {
+        const cost = Math.max(0, Number(row.cost) || 0);
+        calc = {
+          ...baseCalc,
+          priorAccumulated: 0,
+          currentYearDepreciation: 0,
+          endingAccumulated: 0,
+          netCarryingValue: baseCalc.isDisposedAsOf ? 0 : Math.round(cost * 100) / 100,
+          isFullyDepreciated: false,
+          disposalGain: baseCalc.isDisposedAsOf
+            ? Math.round(((Number(row.disposalProceeds) || 0) - cost) * 100) / 100
+            : 0,
+        };
+      } else if ((row.isOpeningBalance || row.isOpeningComposition) && (row.glBeginningAccumDepr || 0) > 0) {
         const cost = Math.max(0, Number(row.cost) || 0);
         const salvage = Math.max(0, Math.min(cost, Number(row.salvageValue) || 0));
         const depreciable = Math.max(0, cost - salvage);
@@ -734,11 +909,13 @@ export function AssetLapsing() {
       const label = (item.row.description || '').trim() || 'Uncategorized Assets';
       const g = ensureGroup(label);
       g.rows.push(item);
-      if (!item.calc.isDisposedAsOf) g.activeCost += Number(item.row.cost) || 0;
-      g.priorAccumulated += item.calc.priorAccumulated;
-      g.currentYearDepreciation += item.calc.currentYearDepreciation;
-      g.endingAccumulated += item.calc.endingAccumulated;
-      g.netCarryingValue += item.calc.netCarryingValue;
+      if (!item.row.hasCompositions) {
+        if (!item.calc.isDisposedAsOf) g.activeCost += Number(item.row.cost) || 0;
+        g.priorAccumulated += item.calc.priorAccumulated;
+        g.currentYearDepreciation += item.calc.currentYearDepreciation;
+        g.endingAccumulated += item.calc.endingAccumulated;
+        g.netCarryingValue += item.calc.netCarryingValue;
+      }
     }
 
     // Ensure PPE accounts that already have GL Accumulated Depreciation balances appear even if no debit rows match filter
@@ -788,6 +965,7 @@ export function AssetLapsing() {
   const totals = useMemo(() => {
     return computedRows.reduce(
       (acc, { row, calc }) => {
+        if (row.hasCompositions) return acc;
         const cost = Number(row.cost) || 0;
         if (!calc.isDisposedAsOf) {
           acc.activeCost += cost;
@@ -815,10 +993,14 @@ export function AssetLapsing() {
     );
   }, [computedRows]);
 
-  const jeLines = useMemo(
-    () => buildDepreciationJE(effectiveSchedule as DepreciableAsset[], asOfDate),
-    [effectiveSchedule, asOfDate]
-  );
+  const jeLines = useMemo(() => {
+    const totalCy = Math.round(totals.currentYearDepreciation * 100) / 100;
+    if (totalCy <= 0) return [];
+    return [
+      { accountName: 'Depreciation Expense', debit: totalCy, credit: 0 },
+      { accountName: 'Accumulated Depreciation', debit: 0, credit: totalCy },
+    ];
+  }, [totals.currentYearDepreciation]);
   const jeBalanced = jeLines.length === 2 && Math.abs(jeLines[0].debit - jeLines[1].credit) < 0.01;
 
   const legalName = getClientLegalDisplayName(currentClient);
@@ -1305,174 +1487,266 @@ export function AssetLapsing() {
                       </tr>
                       {!isCollapsed &&
                         group.rows.map(({ row, calc, salvageExceedsCost }) => {
-                          const deprLocked = !canEdit || calc.isDisposedAsOf;
-                          const glLocked = deprLocked || Boolean(row.fromGl);
+                          const isComp = Boolean(row.isOpeningComposition);
+                          const isParentWithComps = Boolean(row.isOpeningBalance && row.hasCompositions);
+                          const isNonDepr = Boolean(row.nonDepreciable);
+                          const deprLocked = !canEdit || calc.isDisposedAsOf || isNonDepr || isParentWithComps;
+                          const unallocCost = isParentWithComps
+                            ? Math.round(((Number(row.cost) || 0) - (Number(row.allocatedCost) || 0)) * 100) / 100
+                            : 0;
+                          const unallocAccum = isParentWithComps
+                            ? Math.round(((Number(row.glBeginningAccumDepr) || 0) - (Number(row.allocatedBegAccum) || 0)) * 100) / 100
+                            : 0;
                           return (
                             <tr
                               key={row.id}
                               className={`hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors ${
-                                calc.isDisposedAsOf ? 'bg-slate-50/60 dark:bg-slate-900/50 text-slate-500' : ''
+                                calc.isDisposedAsOf
+                                  ? 'bg-slate-50/60 dark:bg-slate-900/50 text-slate-500'
+                                  : isParentWithComps
+                                    ? 'bg-slate-50/80 dark:bg-slate-800/30'
+                                    : isComp
+                                      ? 'bg-cyan-50/25 dark:bg-cyan-950/10'
+                                      : ''
                               }`}
                             >
-                              <td className="pl-5 pr-1 py-1 border-l-2 border-orange-300/70 dark:border-orange-800/60">
-                                {row.fromGl && !row.isOpeningBalance ? (
-                                  <div className="px-2 py-1.5 font-mono text-slate-700 dark:text-slate-200">{row.datePurchased || '—'}</div>
-                                ) : (
+                              <td className={`py-1 border-l-2 ${isComp ? 'pl-9 pr-1 border-cyan-400/70' : 'pl-5 pr-1 border-orange-300/70 dark:border-orange-800/60'}`}>
+                                {isComp ? (
                                   <input
                                     type="date"
-                                    disabled={deprLocked}
+                                    disabled={!canEdit || calc.isDisposedAsOf}
+                                    value={row.datePurchased}
+                                    onChange={(e) => handleUpdateOpeningComp(row.id, 'datePurchased', e.target.value)}
+                                    className="w-full bg-transparent border border-slate-200/70 dark:border-slate-700/70 focus:border-blue-500 rounded-lg px-2 py-1 outline-none disabled:opacity-70"
+                                  />
+                                ) : row.isOpeningBalance && !isParentWithComps ? (
+                                  <input
+                                    type="date"
+                                    disabled={!canEdit || calc.isDisposedAsOf}
                                     value={row.datePurchased}
                                     onChange={(e) => handleUpdateRow(row.id, 'datePurchased', e.target.value)}
                                     className="w-full bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
                                   />
+                                ) : (
+                                  <div className="px-2 py-1.5 font-mono text-slate-700 dark:text-slate-200">{row.datePurchased || '—'}</div>
                                 )}
                               </td>
                               <td className="px-1 py-1">
-                                {row.fromGl ? (
-                                  <div className="px-2 py-1.5 font-mono text-slate-700 dark:text-slate-200">{row.invoiceNo || '—'}</div>
-                                ) : (
+                                {isComp ? (
                                   <input
                                     type="text"
-                                    disabled={deprLocked}
+                                    disabled={!canEdit || calc.isDisposedAsOf}
                                     value={row.invoiceNo}
-                                    onChange={(e) => handleUpdateRow(row.id, 'invoiceNo', e.target.value)}
-                                    placeholder="INV-001"
-                                    className="w-24 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                    onChange={(e) => handleUpdateOpeningComp(row.id, 'invoiceNo', e.target.value)}
+                                    placeholder="Ref / INV"
+                                    className="w-24 bg-transparent border border-slate-200/70 dark:border-slate-700/70 focus:border-blue-500 rounded-lg px-2 py-1 outline-none font-mono disabled:opacity-70"
                                   />
+                                ) : (
+                                  <div className="px-2 py-1.5 font-mono text-slate-700 dark:text-slate-200">{row.invoiceNo || '—'}</div>
                                 )}
                               </td>
                               <td className="px-1 py-1">
-                                {row.fromGl ? (
+                                {isComp ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <input
+                                      type="text"
+                                      disabled={!canEdit || calc.isDisposedAsOf}
+                                      value={row.glParticulars || ''}
+                                      onChange={(e) => handleUpdateOpeningComp(row.id, 'itemName', e.target.value)}
+                                      placeholder="Composition item name"
+                                      className="w-48 bg-transparent border border-slate-200/70 dark:border-slate-700/70 focus:border-blue-500 rounded-lg px-2 py-1 outline-none font-medium disabled:opacity-70"
+                                    />
+                                    <span className="rounded bg-cyan-100 dark:bg-cyan-900/50 text-cyan-800 dark:text-cyan-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
+                                      Comp.
+                                    </span>
+                                  </div>
+                                ) : (
                                   <div className="px-2 py-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[210px]" title={row.glParticulars || row.description}>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[200px]" title={row.glParticulars || row.description}>
                                         {row.glParticulars || row.description}
                                       </span>
                                       <span className="rounded bg-cyan-100 dark:bg-cyan-900/50 text-cyan-800 dark:text-cyan-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
                                         GL
                                       </span>
+                                      {isNonDepr && (
+                                        <span className="rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
+                                          Non-Depreciable (CIP)
+                                        </span>
+                                      )}
                                       {calc.isFullyDepreciated && (
                                         <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-500 shrink-0">
                                           Fully Depr.
                                         </span>
                                       )}
+                                      {row.isOpeningBalance && canEdit && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleAddOpeningComposition(row)}
+                                          className="no-print inline-flex items-center gap-0.5 rounded-md bg-cyan-600 hover:bg-cyan-700 text-white px-2 py-0.5 text-[10px] font-bold"
+                                          title="Add a composition line under this Beginning Balance"
+                                        >
+                                          <Plus className="w-3 h-3" /> Add Composition
+                                        </button>
+                                      )}
                                     </div>
-                                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
-                                      {row.glPartyName ? `${row.glPartyName} · ` : ''}{row.glSource || 'General Ledger'}
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[280px]">
+                                      {isParentWithComps ? (
+                                        Math.abs(unallocCost) < 0.01 && Math.abs(unallocAccum) < 0.01 ? (
+                                          <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                            Compositions reconciled with GL Beginning Balance
+                                          </span>
+                                        ) : (
+                                          <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                                            Unallocated — Cost: ₱{formatCurrency(unallocCost)}
+                                            {!isNonDepr ? ` · Beg. Depr: ₱${formatCurrency(unallocAccum)}` : ''}
+                                          </span>
+                                        )
+                                      ) : (
+                                        <>{row.glPartyName ? `${row.glPartyName} · ` : ''}{row.glSource || 'General Ledger'}</>
+                                      )}
                                     </div>
                                   </div>
+                                )}
+                              </td>
+                              <td className="px-1 py-1">
+                                {isNonDepr ? (
+                                  <span className="px-2 text-[11px] italic text-slate-400">Not Depreciated</span>
+                                ) : isParentWithComps ? (
+                                  <span className="px-2 text-[11px] italic text-slate-400">See compositions</span>
                                 ) : (
-                                  <div className="flex items-center gap-1.5">
+                                  <select
+                                    disabled={deprLocked}
+                                    value={row.method || 'straight-line'}
+                                    onChange={(e) =>
+                                      isComp
+                                        ? handleUpdateOpeningComp(row.id, 'method', e.target.value as DepreciationMethod)
+                                        : handleUpdateRow(row.id, 'method', e.target.value as DepreciationMethod)
+                                    }
+                                    className="bg-transparent border border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none text-xs disabled:opacity-70"
+                                  >
+                                    {DEPRECIATION_METHODS.map((m) => (
+                                      <option key={m.value} value={m.value}>
+                                        {m.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+                              </td>
+                              <td className="px-1 py-1">
+                                {isComp ? (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    disabled={!canEdit || calc.isDisposedAsOf}
+                                    value={row.cost || ''}
+                                    onChange={(e) => handleUpdateOpeningComp(row.id, 'cost', parseFloat(e.target.value) || 0)}
+                                    placeholder="0.00"
+                                    className="w-28 text-right font-mono tabular-nums bg-transparent border border-slate-200/70 dark:border-slate-700/70 focus:border-blue-500 rounded-lg px-2 py-1 outline-none disabled:opacity-70"
+                                  />
+                                ) : (
+                                  <div className={`px-2 py-1.5 text-right font-mono tabular-nums font-semibold ${isParentWithComps ? 'text-slate-400' : 'text-slate-800 dark:text-slate-100'}`}>
+                                    {formatCurrency(row.cost)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-1 py-1">
+                                {isNonDepr || isParentWithComps ? (
+                                  <div className="px-2 py-1.5 text-right font-mono text-slate-400">—</div>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="1"
+                                    disabled={deprLocked}
+                                    value={row.usefulLifeYears || ''}
+                                    onChange={(e) =>
+                                      isComp
+                                        ? handleUpdateOpeningComp(row.id, 'usefulLifeYears', parseFloat(e.target.value) || 0)
+                                        : handleUpdateRow(row.id, 'usefulLifeYears', parseFloat(e.target.value) || 0)
+                                    }
+                                    placeholder="5"
+                                    className="w-16 text-right font-mono tabular-nums bg-transparent border border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                  />
+                                )}
+                              </td>
+                              <td className="px-1 py-1">
+                                {isNonDepr || isParentWithComps ? (
+                                  <div className="px-2 py-1.5 text-right font-mono text-slate-400">—</div>
+                                ) : (
+                                  <div className="flex items-center justify-end gap-1">
                                     <input
-                                      type="text"
-                                      disabled={glLocked}
-                                      value={row.description}
-                                      onChange={(e) => handleUpdateRow(row.id, 'description', e.target.value)}
-                                      placeholder="Asset description"
-                                      className="w-44 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                      type="number"
+                                      min={0}
+                                      step="0.01"
+                                      disabled={deprLocked}
+                                      value={row.salvageValue || ''}
+                                      onChange={(e) =>
+                                        isComp
+                                          ? handleUpdateOpeningComp(row.id, 'salvageValue', parseFloat(e.target.value) || 0)
+                                          : handleUpdateRow(row.id, 'salvageValue', parseFloat(e.target.value) || 0)
+                                      }
+                                      placeholder="0.00"
+                                      className={`w-24 text-right font-mono tabular-nums bg-transparent border rounded-lg px-2 py-1.5 outline-none disabled:opacity-70 ${
+                                        salvageExceedsCost
+                                          ? 'border-amber-400 text-amber-700 dark:text-amber-300'
+                                          : 'border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500'
+                                      }`}
                                     />
-                                    {calc.isFullyDepreciated && (
-                                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-500">
-                                        Fully Depr.
+                                    {salvageExceedsCost && (
+                                      <span className="no-print text-amber-500" title="Salvage value exceeds cost; depreciation is clamped to 0.">
+                                        <AlertTriangle className="w-3.5 h-3.5" />
                                       </span>
                                     )}
                                   </div>
                                 )}
                               </td>
-                              <td className="px-1 py-1">
-                                <select
-                                  disabled={deprLocked}
-                                  value={row.method || 'straight-line'}
-                                  onChange={(e) => handleUpdateRow(row.id, 'method', e.target.value as DepreciationMethod)}
-                                  className="bg-transparent border border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none text-xs disabled:opacity-70"
-                                >
-                                  {DEPRECIATION_METHODS.map((m) => (
-                                    <option key={m.value} value={m.value}>
-                                      {m.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </td>
-                              <td className="px-1 py-1">
-                                {row.fromGl ? (
-                                  <div className="px-2 py-1.5 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-100">
-                                    {formatCurrency(row.cost)}
-                                  </div>
-                                ) : (
+                              <td className="px-1 py-1 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                {isComp && !isNonDepr ? (
                                   <input
                                     type="number"
                                     min={0}
                                     step="0.01"
-                                    disabled={deprLocked}
-                                    value={row.cost || ''}
-                                    onChange={(e) => handleUpdateRow(row.id, 'cost', parseFloat(e.target.value) || 0)}
+                                    disabled={!canEdit || calc.isDisposedAsOf}
+                                    value={row.glBeginningAccumDepr || ''}
+                                    onChange={(e) => handleUpdateOpeningComp(row.id, 'beginningAccumDepr', parseFloat(e.target.value) || 0)}
                                     placeholder="0.00"
-                                    className="w-28 text-right font-mono tabular-nums bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                    className="w-24 text-right font-mono tabular-nums bg-transparent border border-slate-200/70 dark:border-slate-700/70 focus:border-blue-500 rounded-lg px-2 py-1 outline-none disabled:opacity-70"
+                                    title="Beginning Accumulated Depreciation allocated to this composition line"
                                   />
+                                ) : (
+                                  <div className={`px-2 py-1.5 ${isParentWithComps ? 'text-slate-400' : ''}`}>
+                                    {formatCurrency(isParentWithComps ? (row.glBeginningAccumDepr || 0) : calc.priorAccumulated)}
+                                  </div>
                                 )}
                               </td>
-                              <td className="px-1 py-1">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="1"
-                                  disabled={deprLocked}
-                                  value={row.usefulLifeYears || ''}
-                                  onChange={(e) => handleUpdateRow(row.id, 'usefulLifeYears', parseFloat(e.target.value) || 0)}
-                                  placeholder="5"
-                                  className="w-16 text-right font-mono tabular-nums bg-transparent border border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
-                                />
+                              <td className={`px-3 py-1.5 text-right font-mono tabular-nums font-semibold ${isParentWithComps ? 'text-slate-400' : 'text-blue-600 dark:text-blue-400'}`}>
+                                {isParentWithComps ? '—' : formatCurrency(calc.currentYearDepreciation)}
                               </td>
-                              <td className="px-1 py-1">
-                                <div className="flex items-center justify-end gap-1">
-                                  <input
-                                    type="number"
-                                    min={0}
-                                    step="0.01"
-                                    disabled={deprLocked}
-                                    value={row.salvageValue || ''}
-                                    onChange={(e) => handleUpdateRow(row.id, 'salvageValue', parseFloat(e.target.value) || 0)}
-                                    placeholder="0.00"
-                                    className={`w-24 text-right font-mono tabular-nums bg-transparent border rounded-lg px-2 py-1.5 outline-none disabled:opacity-70 ${
-                                      salvageExceedsCost
-                                        ? 'border-amber-400 text-amber-700 dark:text-amber-300'
-                                        : 'border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500'
-                                    }`}
-                                  />
-                                  {salvageExceedsCost && (
-                                    <span className="no-print text-amber-500" title="Salvage value exceeds cost; depreciation is clamped to 0.">
-                                      <AlertTriangle className="w-3.5 h-3.5" />
-                                    </span>
-                                  )}
-                                </div>
+                              <td className={`px-3 py-1.5 text-right font-mono tabular-nums ${isParentWithComps ? 'text-slate-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                                {isParentWithComps ? '—' : formatCurrency(calc.endingAccumulated)}
                               </td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                                {formatCurrency(calc.priorAccumulated)}
-                              </td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums font-semibold text-blue-600 dark:text-blue-400">
-                                {formatCurrency(calc.currentYearDepreciation)}
-                              </td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                                {formatCurrency(calc.endingAccumulated)}
-                              </td>
-                              <td className="px-3 py-1.5 text-right font-mono tabular-nums font-bold text-slate-800 dark:text-slate-100">
-                                {formatCurrency(calc.netCarryingValue)}
-                                {calc.isDisposedAsOf && (
+                              <td className={`px-3 py-1.5 text-right font-mono tabular-nums font-bold ${isParentWithComps ? 'text-slate-400' : 'text-slate-800 dark:text-slate-100'}`}>
+                                {isParentWithComps ? '—' : formatCurrency(calc.netCarryingValue)}
+                                {!isParentWithComps && calc.isDisposedAsOf && (
                                   <div className={`text-[10px] font-semibold ${calc.disposalGain >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>
                                     Disposed {row.disposalDate ? `(${row.disposalDate})` : ''} · {calc.disposalGain >= 0 ? 'Gain' : 'Loss'} ₱{formatCurrency(Math.abs(calc.disposalGain))}
                                   </div>
                                 )}
                               </td>
                               <td className="no-print px-2 py-1.5 text-center whitespace-nowrap">
-                                <button
-                                  type="button"
-                                  onClick={() => setSubledgerAsset(row)}
-                                  className="p-1.5 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 rounded-lg transition-all"
-                                  title="View Asset Subledger Card & Depreciation Roll-forward"
-                                >
-                                  <Eye className="w-4 h-4" />
-                                </button>
-                                {!calc.isDisposedAsOf ? (
+                                {!isParentWithComps && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setSubledgerAsset(row)}
+                                    className="p-1.5 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 rounded-lg transition-all"
+                                    title="View Asset Subledger Card & Depreciation Roll-forward"
+                                  >
+                                    <Eye className="w-4 h-4" />
+                                  </button>
+                                )}
+                                {!isParentWithComps && (!calc.isDisposedAsOf ? (
                                   <button type="button" onClick={() => openDisposeModal(row)} disabled={!canEdit} className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed" title={canEdit ? 'Dispose asset' : 'Edit Transactions permission required'}>
                                     <Trash2 className="w-4 h-4" />
                                   </button>
@@ -1480,8 +1754,17 @@ export function AssetLapsing() {
                                   <button type="button" onClick={() => handleRestoreAsset(row)} disabled={!canEdit} className="p-1.5 text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed" title={canEdit ? 'Undo disposal / restore asset' : 'Edit Transactions permission required'}>
                                     <RotateCcw className="w-4 h-4" />
                                   </button>
+                                ))}
+                                {isComp && canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveOpeningComp(row.id)}
+                                    className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg transition-all"
+                                    title="Remove composition line"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
                                 )}
-
                               </td>
                             </tr>
                           );
