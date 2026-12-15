@@ -7,6 +7,7 @@ import { usePermission } from '../lib/teamPermissions';
 import { getClientLegalDisplayName } from '../lib/accountingBalances';
 import { generateCSV, parseDateToISO } from '../lib/utils';
 import { categoryTitleKey } from '../lib/coaCategory';
+import { getDefaultAccountsForIndustry, getPostableCoaAccounts, glOpeningBalance } from '../lib/journalDefaults';
 import {
   Wrench,
   Plus,
@@ -23,9 +24,9 @@ import {
   ChevronRight,
   Layers,
   List,
-  Download,
+  BookOpen,
 } from 'lucide-react';
-import type { AssetLapsingEntry, Purchase } from '../types';
+import type { AssetLapsingEntry, CoaAccount, GeneralLedgerAccount } from '../types';
 import {
   DEPRECIATION_METHODS,
   buildDepreciationJE,
@@ -42,18 +43,16 @@ interface AssetLocalMeta {
   disposed?: boolean;
   disposalDate?: string;
   disposalProceeds?: number;
-  itemDetail?: string;
-  supplierName?: string;
+  usefulLifeYears?: number;
+  salvageValue?: number;
 }
 
-interface DetectedAssetPurchase {
-  key: string;
-  datePurchased: string;
-  invoiceNo: string;
-  assetDescription: string;
-  itemDetail: string;
-  supplierName: string;
-  cost: number;
+interface GlSourcedAssetEntry extends AssetLapsingEntry {
+  fromGl?: boolean;
+  isOpeningBalance?: boolean;
+  glParticulars?: string;
+  glSource?: string;
+  glPartyName?: string;
 }
 
 const PPE_ROOT_KEYS = new Set([
@@ -62,37 +61,31 @@ const PPE_ROOT_KEYS = new Set([
   'ppe',
 ]);
 
+const parseGlNum = (v: unknown) => parseFloat(String(v ?? '').replace(/,/g, '')) || 0;
+
 function isContraDepreciationAccount(name: string, normalSide?: string): boolean {
   if (normalSide === 'credit') return true;
   return /accumulated\s+depreciation|accum\.?\s+depr/i.test(name || '');
 }
 
 /**
- * Strictly resolves the set of postable/child account names that sit inside the
- * hierarchical "Property, Plant and Equipment(s)" (PPE) branch of the client's
- * Chart of Accounts via `parentId` traversal. Purchases posted to any account
- * outside this COA hierarchy (and contra-asset Accumulated Depreciation accounts)
- * are strictly excluded.
+ * Strictly resolves postable accounts that sit inside the hierarchical
+ * "Property, Plant and Equipment(s)" (PPE) branch of the Chart of Accounts
+ * via `parentId` traversal, excluding contra-asset Accumulated Depreciation.
  */
-function buildHierarchicalPpeAccountSet(
-  accounts: Array<{ id: string; name?: string; title?: string; parentId?: string; normalSide?: string }> | undefined,
-): Set<string> {
-  const list = accounts || [];
-  if (list.length === 0) return new Set<string>();
-
-  const byId = new Map<string, { id: string; name: string; parentId?: string; normalSide?: string }>();
+function getHierarchicalPpeAccounts(allAccounts: CoaAccount[]): CoaAccount[] {
+  if (!allAccounts || allAccounts.length === 0) return [];
+  const byId = new Map<string, CoaAccount>();
   const ppeRootIds = new Set<string>();
 
-  for (const acc of list) {
-    const name = String(acc.name || acc.title || '').trim();
-    if (!acc.id || !name) continue;
-    byId.set(acc.id, { id: acc.id, name, parentId: acc.parentId, normalSide: acc.normalSide });
-    if (PPE_ROOT_KEYS.has(categoryTitleKey(name))) {
+  for (const acc of allAccounts) {
+    if (!acc.id || !acc.name) continue;
+    byId.set(acc.id, acc);
+    if (PPE_ROOT_KEYS.has(categoryTitleKey(acc.name))) {
       ppeRootIds.add(acc.id);
     }
   }
-
-  if (ppeRootIds.size === 0) return new Set<string>();
+  if (ppeRootIds.size === 0) return [];
 
   const inPpeTree = (id: string): boolean => {
     const visited = new Set<string>();
@@ -105,22 +98,8 @@ function buildHierarchicalPpeAccountSet(
     return false;
   };
 
-  const result = new Set<string>();
-  for (const acc of byId.values()) {
-    if (!inPpeTree(acc.id)) continue;
-    if (isContraDepreciationAccount(acc.name, acc.normalSide)) continue;
-    result.add(acc.name.toLowerCase());
-  }
-  return result;
-}
-
-function netCostFromPurchase(amount: number, vatType?: string): number {
-  const gross = Math.max(0, Number(amount) || 0);
-  const vt = String(vatType || '').toLowerCase();
-  if (vt === 'vat' || vt === 'vatable') {
-    return Math.round((gross / 1.12) * 100) / 100;
-  }
-  return Math.round(gross * 100) / 100;
+  const postable = getPostableCoaAccounts(allAccounts);
+  return postable.filter((acc) => inPpeTree(acc.id) && !isContraDepreciationAccount(acc.name, acc.normalSide));
 }
 
 const META_STORAGE_PREFIX = 'capot_asset_lapsing_meta_v1_';
@@ -139,15 +118,22 @@ function loadLocalMeta(clientId: string): Record<string, AssetLocalMeta> {
 function saveLocalMeta(clientId: string, entries: AssetLapsingEntry[]) {
   try {
     const map: Record<string, AssetLocalMeta> = {};
-    for (const e of entries as Array<AssetLapsingEntry & { itemDetail?: string; supplierName?: string }>) {
-      if (e.method || e.disposed || e.disposalDate || e.disposalProceeds !== undefined || e.itemDetail || e.supplierName) {
+    for (const e of entries) {
+      if (
+        e.method ||
+        e.disposed ||
+        e.disposalDate ||
+        e.disposalProceeds !== undefined ||
+        e.id.startsWith('gl:') ||
+        e.id.startsWith('gl-open:')
+      ) {
         map[e.id] = {
           method: e.method,
           disposed: e.disposed,
           disposalDate: e.disposalDate,
           disposalProceeds: e.disposalProceeds,
-          itemDetail: e.itemDetail,
-          supplierName: e.supplierName,
+          usefulLifeYears: e.usefulLifeYears,
+          salvageValue: e.salvageValue,
         };
       }
     }
@@ -168,9 +154,9 @@ function mergeWithLocalMeta(clientId: string, entries: AssetLapsingEntry[]): Ass
       disposed: e.disposed ?? m.disposed,
       disposalDate: e.disposalDate ?? m.disposalDate,
       disposalProceeds: e.disposalProceeds ?? m.disposalProceeds,
-      ...(m.itemDetail ? { itemDetail: m.itemDetail } : {}),
-      ...(m.supplierName ? { supplierName: m.supplierName } : {}),
-    } as AssetLapsingEntry;
+      usefulLifeYears: e.usefulLifeYears ?? m.usefulLifeYears ?? 5,
+      salvageValue: e.salvageValue ?? m.salvageValue ?? 0,
+    };
   });
 }
 
@@ -263,6 +249,130 @@ export function AssetLapsing() {
     }, 600);
   };
 
+  // 1. Resolve all postable accounts strictly inside the hierarchical PPE COA branch
+  const ppeCoaAccounts = useMemo(() => {
+    const allAccounts =
+      currentClient.accounts && currentClient.accounts.length > 0
+        ? currentClient.accounts
+        : getDefaultAccountsForIndustry(
+            currentClient.industry,
+            currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+          );
+    return getHierarchicalPpeAccounts(allAccounts);
+  }, [currentClient.accounts, currentClient.industry, currentClient.coaFormat]);
+
+  // 2. Automatically derive PPE assets from the General Ledger (debit postings + opening balances)
+  //    and overlay the user's selected depreciation method, useful life, salvage value, and disposal state.
+  const effectiveSchedule = useMemo<GlSourcedAssetEntry[]>(() => {
+    const savedById = new Map<string, AssetLapsingEntry>();
+    for (const s of schedule) {
+      savedById.set(s.id, s);
+    }
+    const localMeta = loadLocalMeta(currentClientId);
+
+    const glByAccountId = new Map<string, GeneralLedgerAccount>();
+    const glByTitle = new Map<string, GeneralLedgerAccount>();
+    for (const g of currentClient.glAccounts || []) {
+      if (g.accountId) glByAccountId.set(String(g.accountId), g);
+      if (g.accountTitle) glByTitle.set(g.accountTitle.trim().toLowerCase(), g);
+    }
+
+    const glRows: GlSourcedAssetEntry[] = [];
+    const seenIds = new Set<string>();
+
+    for (const acc of ppeCoaAccounts) {
+      const glAcc = glByAccountId.get(acc.id) || glByTitle.get(acc.name.trim().toLowerCase());
+
+      // Beginning balance from COA (if any)
+      const openingBal = glOpeningBalance(acc);
+      if (openingBal > 0.005) {
+        const openId = `gl-open:${acc.id}`;
+        const saved = savedById.get(openId);
+        const meta = localMeta[openId];
+        seenIds.add(openId);
+        glRows.push({
+          id: openId,
+          datePurchased: saved?.datePurchased || `${asOfDate.slice(0, 4)}-01-01`,
+          invoiceNo: saved?.invoiceNo || 'OPENING',
+          description: acc.name,
+          cost: Math.round(openingBal * 100) / 100,
+          usefulLifeYears: saved?.usefulLifeYears ?? meta?.usefulLifeYears ?? 5,
+          salvageValue: saved?.salvageValue ?? meta?.salvageValue ?? 0,
+          method: saved?.method || meta?.method || 'straight-line',
+          disposed: saved?.disposed ?? meta?.disposed ?? false,
+          disposalDate: saved?.disposalDate ?? meta?.disposalDate,
+          disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
+          fromGl: true,
+          isOpeningBalance: true,
+          glParticulars: 'Beginning Balance (General Ledger)',
+          glSource: 'Opening Balance',
+        });
+      }
+
+      // Debit postings in General Ledger for this PPE account
+      for (const entry of glAcc?.entries || []) {
+        const dr = parseGlNum(entry.debit);
+        if (dr <= 0.005) continue;
+        const isoDate = parseDateToISO(entry.dateDr) || entry.dateDr || asOfDate;
+        const glId = `gl:${acc.id}:${entry.id || `${isoDate}:${entry.refDr || ''}:${dr.toFixed(2)}`}`;
+        if (seenIds.has(glId)) continue;
+        seenIds.add(glId);
+        const saved = savedById.get(glId);
+        const meta = localMeta[glId];
+        glRows.push({
+          id: glId,
+          datePurchased: isoDate,
+          invoiceNo: (entry.refDr || '').trim(),
+          description: acc.name,
+          cost: Math.round(dr * 100) / 100,
+          usefulLifeYears: saved?.usefulLifeYears ?? meta?.usefulLifeYears ?? 5,
+          salvageValue: saved?.salvageValue ?? meta?.salvageValue ?? 0,
+          method: saved?.method || meta?.method || 'straight-line',
+          disposed: saved?.disposed ?? meta?.disposed ?? false,
+          disposalDate: saved?.disposalDate ?? meta?.disposalDate,
+          disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
+          fromGl: true,
+          glParticulars: (entry.particularsDr || '').trim(),
+          glSource: entry.autoSource || 'General Ledger',
+          glPartyName: (entry.partyName || '').trim(),
+        });
+      }
+    }
+
+    // Preserve any non-GL manually created rows so existing user entries are never lost
+    const manualRows: GlSourcedAssetEntry[] = schedule
+      .filter((r) => !r.id.startsWith('gl:') && !r.id.startsWith('gl-open:') && !seenIds.has(r.id))
+      .map((r) => ({ ...r, fromGl: false }));
+
+    return [...glRows, ...manualRows];
+  }, [ppeCoaAccounts, currentClient.glAccounts, schedule, currentClientId, asOfDate]);
+
+  // Helper to upsert a row into persisted `schedule` (handles both existing manual rows and GL-sourced rows)
+  const upsertScheduleRow = (
+    targetRow: GlSourcedAssetEntry,
+    patch: Partial<AssetLapsingEntry>,
+    immediate = false,
+  ) => {
+    const exists = schedule.some((r) => r.id === targetRow.id);
+    const merged: AssetLapsingEntry = {
+      id: targetRow.id,
+      datePurchased: patch.datePurchased ?? targetRow.datePurchased,
+      invoiceNo: patch.invoiceNo ?? targetRow.invoiceNo,
+      description: patch.description ?? targetRow.description,
+      cost: patch.cost ?? targetRow.cost,
+      usefulLifeYears: patch.usefulLifeYears ?? targetRow.usefulLifeYears,
+      salvageValue: patch.salvageValue ?? targetRow.salvageValue,
+      method: patch.method ?? targetRow.method ?? 'straight-line',
+      disposed: patch.disposed !== undefined ? patch.disposed : targetRow.disposed,
+      disposalDate: 'disposalDate' in patch ? patch.disposalDate : targetRow.disposalDate,
+      disposalProceeds: 'disposalProceeds' in patch ? patch.disposalProceeds : targetRow.disposalProceeds,
+    };
+    const next = exists
+      ? schedule.map((r) => (r.id === targetRow.id ? merged : r))
+      : [...schedule, merged];
+    commitSchedule(next, immediate);
+  };
+
   const handleAddRow = (presetDescription = '') => {
     if (!canEdit) return;
     const newEntry: AssetLapsingEntry = {
@@ -280,18 +390,14 @@ export function AssetLapsing() {
 
   const handleUpdateRow = <K extends keyof AssetLapsingEntry>(id: string, field: K, value: AssetLapsingEntry[K]) => {
     if (!canEdit) return;
-    commitSchedule(
-      schedule.map((row) => {
-        if (row.id !== id) return row;
-        let nextVal = value;
-        if (field === 'cost' || field === 'usefulLifeYears' || field === 'salvageValue') {
-          const num = Number(value);
-          nextVal = (Number.isFinite(num) && num >= 0 ? num : 0) as AssetLapsingEntry[K];
-        }
-        return { ...row, [field]: nextVal };
-      }),
-      false
-    );
+    const target = effectiveSchedule.find((r) => r.id === id);
+    if (!target) return;
+    let nextVal = value;
+    if (field === 'cost' || field === 'usefulLifeYears' || field === 'salvageValue') {
+      const num = Number(value);
+      nextVal = (Number.isFinite(num) && num >= 0 ? num : 0) as AssetLapsingEntry[K];
+    }
+    upsertScheduleRow(target, { [field]: nextVal } as Partial<AssetLapsingEntry>, false);
   };
 
   const openDisposeModal = (row: AssetLapsingEntry) => {
@@ -308,28 +414,16 @@ export function AssetLapsing() {
     const dispDate = disposalDateInput || asOfDate;
     const proceeds = Math.max(0, parseFloat(disposalProceedsInput) || 0);
     const gain = disposalGainLoss(disposeTarget as DepreciableAsset, dispDate, proceeds);
-    commitSchedule(
-      schedule.map((r) =>
-        r.id === disposeTarget.id
-          ? { ...r, disposed: true, disposalDate: dispDate, disposalProceeds: proceeds }
-          : r
-      ),
-      true
-    );
+    const target = effectiveSchedule.find((r) => r.id === disposeTarget.id) || (disposeTarget as GlSourcedAssetEntry);
+    upsertScheduleRow(target, { disposed: true, disposalDate: dispDate, disposalProceeds: proceeds }, true);
     showToast(`Asset disposed — ${gain >= 0 ? 'Gain' : 'Loss'} of ₱${formatCurrency(Math.abs(gain))}`);
     setDisposeTarget(null);
   };
 
   const handleRestoreAsset = (row: AssetLapsingEntry) => {
     if (!canEdit) return;
-    commitSchedule(
-      schedule.map((r) =>
-        r.id === row.id
-          ? { ...r, disposed: false, disposalDate: undefined, disposalProceeds: undefined }
-          : r
-      ),
-      true
-    );
+    const target = effectiveSchedule.find((r) => r.id === row.id) || (row as GlSourcedAssetEntry);
+    upsertScheduleRow(target, { disposed: false, disposalDate: undefined, disposalProceeds: undefined }, true);
     showToast(`Restored "${row.description || 'asset'}" to active schedule`);
   };
 
@@ -350,12 +444,12 @@ export function AssetLapsing() {
 
   // Compute full PAS 16 / BIR lapsing figures for every row
   const computedRows = useMemo(() => {
-    return schedule.map((row) => ({
+    return effectiveSchedule.map((row) => ({
       row,
       calc: computeAssetLapsingRow(row as DepreciableAsset, asOfDate),
       salvageExceedsCost: (Number(row.salvageValue) || 0) > (Number(row.cost) || 0) && (Number(row.cost) || 0) > 0,
     }));
-  }, [schedule, asOfDate]);
+  }, [effectiveSchedule, asOfDate]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -363,129 +457,20 @@ export function AssetLapsing() {
       if (statusFilter === 'active' && calc.isDisposedAsOf) return false;
       if (statusFilter === 'disposed' && !calc.isDisposedAsOf) return false;
       if (!q) return true;
-      return `${row.description} ${row.invoiceNo} ${row.datePurchased} ${row.method || 'straight-line'}`
+      return `${row.description} ${row.glParticulars || ''} ${row.glPartyName || ''} ${row.invoiceNo} ${row.datePurchased} ${row.method || 'straight-line'}`
         .toLowerCase()
         .includes(q);
     });
   }, [computedRows, searchQuery, statusFilter]);
 
-  // Strictly identify accounts inside the hierarchical PPE branch of the Chart of Accounts
-  const ppeAccountSet = useMemo(
-    () => buildHierarchicalPpeAccountSet(currentClient.accounts),
-    [currentClient.accounts],
-  );
-
-  // Extract purchased fixed assets from client.purchases (including split paymentEntries)
-  const allDetectedAssetPurchases = useMemo<DetectedAssetPurchase[]>(() => {
-    const list: DetectedAssetPurchase[] = [];
-    const purchases: Purchase[] = currentClient.purchases || [];
-    for (const p of purchases) {
-      const isoDate = parseDateToISO(p.date) || p.date || '';
-      const inv = (p.invoiceNo || '').trim();
-      const supplier = (p.supplierName || '').trim();
-      const detail = (p.transactionDetails || '').trim();
-      const splits = Array.isArray(p.paymentEntries) && p.paymentEntries.length > 0
-        ? p.paymentEntries
-        : [{ accountTitle: p.accountTitle || '', amount: Number(p.amount) || 0 }];
-
-      splits.forEach((entry, idx) => {
-        const acct = (entry.accountTitle || '').trim();
-        if (!acct || !ppeAccountSet.has(acct.toLowerCase())) return;
-        const cost = netCostFromPurchase(entry.amount, p.vatType);
-        if (cost <= 0) return;
-        list.push({
-          key: `${p.id}-${idx}`,
-          datePurchased: isoDate,
-          invoiceNo: inv,
-          assetDescription: acct,
-          itemDetail: detail || `${acct}${supplier ? ` — ${supplier}` : ''}`,
-          supplierName: supplier,
-          cost,
-        });
-      });
-    }
-    return list;
-  }, [currentClient.purchases, ppeAccountSet]);
-
-  // Map invoiceNo -> detected purchase metadata so existing schedule rows also display purchased item/supplier details
-  const purchaseMetaByInvoice = useMemo(() => {
-    const map = new Map<string, DetectedAssetPurchase>();
-    for (const p of allDetectedAssetPurchases) {
-      if (p.invoiceNo) {
-        map.set(`${p.invoiceNo.toLowerCase()}|${p.assetDescription.toLowerCase()}`, p);
-        if (!map.has(p.invoiceNo.toLowerCase())) {
-          map.set(p.invoiceNo.toLowerCase(), p);
-        }
-      }
-    }
-    return map;
-  }, [allDetectedAssetPurchases]);
-
-  // Purchased assets from Purchases not yet added to assetLapsingSchedule
-  const unlinkedAssetPurchases = useMemo(() => {
-    const existingKeys = new Set(
-      schedule.map((r) => `${(r.invoiceNo || '').trim().toLowerCase()}|${(r.datePurchased || '').trim()}|${Math.round((Number(r.cost) || 0) * 100)}`),
-    );
-    const existingInvDesc = new Set(
-      schedule
-        .filter((r) => (r.invoiceNo || '').trim())
-        .map((r) => `${(r.invoiceNo || '').trim().toLowerCase()}|${(r.description || '').trim().toLowerCase()}`),
-    );
-    return allDetectedAssetPurchases.filter((p) => {
-      const k1 = `${p.invoiceNo.toLowerCase()}|${p.datePurchased}|${Math.round(p.cost * 100)}`;
-      const k2 = `${p.invoiceNo.toLowerCase()}|${p.assetDescription.toLowerCase()}`;
-      if (existingKeys.has(k1)) return false;
-      if (p.invoiceNo && existingInvDesc.has(k2)) return false;
-      return true;
-    });
-  }, [allDetectedAssetPurchases, schedule]);
-
-  const handleImportPurchaseAsset = (p: DetectedAssetPurchase) => {
-    if (!canEdit) return;
-    const newEntry = {
-      id: crypto.randomUUID(),
-      datePurchased: p.datePurchased || asOfDate,
-      invoiceNo: p.invoiceNo,
-      description: p.assetDescription,
-      cost: p.cost,
-      usefulLifeYears: 5,
-      salvageValue: 0,
-      method: 'straight-line' as DepreciationMethod,
-      itemDetail: p.itemDetail,
-      supplierName: p.supplierName,
-    } as AssetLapsingEntry;
-    commitSchedule([...schedule, newEntry], true);
-    showToast(`Added "${p.itemDetail}" under ${p.assetDescription}.`);
-  };
-
-  const handleSyncAllPurchases = () => {
-    if (!canEdit || unlinkedAssetPurchases.length === 0) return;
-    const added: AssetLapsingEntry[] = unlinkedAssetPurchases.map((p) => ({
-      id: crypto.randomUUID(),
-      datePurchased: p.datePurchased || asOfDate,
-      invoiceNo: p.invoiceNo,
-      description: p.assetDescription,
-      cost: p.cost,
-      usefulLifeYears: 5,
-      salvageValue: 0,
-      method: 'straight-line' as DepreciationMethod,
-      itemDetail: p.itemDetail,
-      supplierName: p.supplierName,
-    } as AssetLapsingEntry));
-    commitSchedule([...schedule, ...added], true);
-    showToast(`Synced ${added.length} purchased asset${added.length === 1 ? '' : 's'} into the Lapsing Schedule.`);
-  };
-
-  // Group filtered schedule rows AND unlinked purchased assets under each Asset Description
+  // Group all GL-sourced and manual assets under their PPE Account / Asset Description
   const groupedSections = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    const groups = new Map<
+    const map = new Map<
       string,
       {
         key: string;
         label: string;
         rows: typeof filteredRows;
-        unlinkedPurchases: DetectedAssetPurchase[];
         activeCost: number;
         priorAccumulated: number;
         currentYearDepreciation: number;
@@ -493,56 +478,38 @@ export function AssetLapsing() {
         netCarryingValue: number;
       }
     >();
-
-    const ensureGroup = (rawDesc: string) => {
-      const label = (rawDesc || '').trim() || 'Uncategorized Assets';
+    for (const item of filteredRows) {
+      const label = (item.row.description || '').trim() || 'Uncategorized Assets';
       const key = label.toLowerCase();
-      let g = groups.get(key);
+      let g = map.get(key);
       if (!g) {
         g = {
           key,
           label,
           rows: [],
-          unlinkedPurchases: [],
           activeCost: 0,
           priorAccumulated: 0,
           currentYearDepreciation: 0,
           endingAccumulated: 0,
           netCarryingValue: 0,
         };
-        groups.set(key, g);
+        map.set(key, g);
       }
-      return g;
-    };
-
-    for (const item of filteredRows) {
-      const g = ensureGroup(item.row.description);
       g.rows.push(item);
-      if (!item.calc.isDisposedAsOf) {
-        g.activeCost += Number(item.row.cost) || 0;
-      }
+      if (!item.calc.isDisposedAsOf) g.activeCost += Number(item.row.cost) || 0;
       g.priorAccumulated += item.calc.priorAccumulated;
       g.currentYearDepreciation += item.calc.currentYearDepreciation;
       g.endingAccumulated += item.calc.endingAccumulated;
       g.netCarryingValue += item.calc.netCarryingValue;
     }
-
-    if (statusFilter !== 'disposed') {
-      for (const p of unlinkedAssetPurchases) {
-        if (q && !`${p.assetDescription} ${p.itemDetail} ${p.supplierName} ${p.invoiceNo} ${p.datePurchased}`.toLowerCase().includes(q)) {
-          continue;
-        }
-        const g = ensureGroup(p.assetDescription);
-        g.unlinkedPurchases.push(p);
-      }
-    }
-
-    return Array.from(groups.values()).sort((a, b) => a.label.localeCompare(b.label));
-  }, [filteredRows, unlinkedAssetPurchases, searchQuery, statusFilter]);
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [filteredRows]);
 
   const toggleGroup = (key: string) => {
     setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
   };
+
+  const glCount = useMemo(() => effectiveSchedule.filter((r) => r.fromGl).length, [effectiveSchedule]);
 
   const totals = useMemo(() => {
     return computedRows.reduce(
@@ -575,8 +542,8 @@ export function AssetLapsing() {
   }, [computedRows]);
 
   const jeLines = useMemo(
-    () => buildDepreciationJE(schedule as DepreciableAsset[], asOfDate),
-    [schedule, asOfDate]
+    () => buildDepreciationJE(effectiveSchedule as DepreciableAsset[], asOfDate),
+    [effectiveSchedule, asOfDate]
   );
   const jeBalanced = jeLines.length === 2 && Math.abs(jeLines[0].debit - jeLines[1].credit) < 0.01;
 
@@ -715,7 +682,7 @@ export function AssetLapsing() {
             Fixed Asset Lapsing Schedule
           </div>
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            As of {formatDisplayDate(asOfDate)} · PAS 16 / PFRS for SMEs Sec. 17
+            As of {formatDisplayDate(asOfDate)} · PAS 16 / PFRS for SMEs Sec. 17 · Sourced from General Ledger (PPE Hierarchy)
           </div>
         </div>
 
@@ -799,6 +766,10 @@ export function AssetLapsing() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-bold rounded-lg bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300 border border-cyan-200 dark:border-cyan-900/60">
+              <BookOpen className="w-3.5 h-3.5" />
+              GL PPE Auto-Synced ({glCount})
+            </span>
             <button
               type="button"
               onClick={() => setGroupByDescription((v) => !v)}
@@ -807,22 +778,11 @@ export function AssetLapsing() {
                   ? 'bg-orange-500 text-white border-orange-500'
                   : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800'
               }`}
-              title="Group purchased assets under each Asset Description"
+              title="Group purchased PPE assets under each Asset Description"
             >
               {groupByDescription ? <Layers className="w-3.5 h-3.5" /> : <List className="w-3.5 h-3.5" />}
-              {groupByDescription ? 'Grouped by Asset' : 'Flat List'}
+              {groupByDescription ? 'Grouped by PPE' : 'Flat List'}
             </button>
-            {canEdit && unlinkedAssetPurchases.length > 0 && (
-              <button
-                type="button"
-                onClick={handleSyncAllPurchases}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white transition-colors"
-                title="Import detected Fixed Asset / PPE purchases into the Lapsing Schedule"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Sync Purchases ({unlinkedAssetPurchases.length})
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setShowJE((v) => !v)}
@@ -904,7 +864,7 @@ export function AssetLapsing() {
               <tr className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 uppercase tracking-wider font-bold text-[10px]">
                 <th className="px-3 py-3 text-left">Date Purchased</th>
                 <th className="px-3 py-3 text-left">Invoice #</th>
-                <th className="px-3 py-3 text-left">Asset Description / Purchased Asset</th>
+                <th className="px-3 py-3 text-left">PPE Description / GL Particulars</th>
                 <th className="px-3 py-3 text-left">Method</th>
                 <th className="px-3 py-3 text-right">Cost</th>
                 <th className="px-3 py-3 text-right">Life (yr)</th>
@@ -917,11 +877,11 @@ export function AssetLapsing() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {((groupByDescription && groupedSections.length === 0) || (!groupByDescription && filteredRows.length === 0)) && (
+              {filteredRows.length === 0 && (
                 <tr>
                   <td colSpan={12} className="text-center py-14 text-slate-400">
-                    {schedule.length === 0 && unlinkedAssetPurchases.length === 0
-                      ? 'No assets yet. Click "Add Asset" below to start the lapsing schedule.'
+                    {effectiveSchedule.length === 0
+                      ? 'No PPE postings found in the General Ledger yet. Post an asset acquisition under Property, Plant & Equipment or click "Add Manual Asset" below.'
                       : 'No assets match the current filter.'}
                   </td>
                 </tr>
@@ -929,14 +889,9 @@ export function AssetLapsing() {
               {groupByDescription ? (
                 groupedSections.map((group) => {
                   const isCollapsed = Boolean(collapsedGroups[group.key]);
-                  const totalAssetCount = group.rows.length + group.unlinkedPurchases.length;
                   return (
-                    <Fragment key={`grp-frag-${group.key}`}>
-                      {/* Asset Description Group Header with Subtotals */}
-                      <tr
-                        key={`grp-${group.key}`}
-                        className="bg-orange-50/70 dark:bg-orange-950/25 border-t-2 border-orange-200/70 dark:border-orange-900/50"
-                      >
+                    <Fragment key={`grp-${group.key}`}>
+                      <tr className="bg-orange-50/70 dark:bg-orange-950/25 border-t-2 border-orange-200/70 dark:border-orange-900/50">
                         <td colSpan={4} className="px-3 py-2.5">
                           <div className="flex items-center justify-between gap-2">
                             <button
@@ -951,7 +906,7 @@ export function AssetLapsing() {
                               )}
                               <span>{group.label}</span>
                               <span className="ml-1 rounded-full bg-orange-100 dark:bg-orange-900/50 text-orange-800 dark:text-orange-300 px-2 py-0.5 text-[10px] font-bold">
-                                {totalAssetCount} purchased {totalAssetCount === 1 ? 'asset' : 'assets'}
+                                {group.rows.length} {group.rows.length === 1 ? 'asset' : 'assets'}
                               </span>
                             </button>
                             {canEdit && (
@@ -959,9 +914,9 @@ export function AssetLapsing() {
                                 type="button"
                                 onClick={() => handleAddRow(group.label === 'Uncategorized Assets' ? '' : group.label)}
                                 className="no-print inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-900/40"
-                                title={`Add purchased asset under ${group.label}`}
+                                title={`Add manual asset under ${group.label}`}
                               >
-                                <Plus className="w-3 h-3" /> Add Asset
+                                <Plus className="w-3 h-3" /> Add Manual
                               </button>
                             )}
                           </div>
@@ -985,16 +940,10 @@ export function AssetLapsing() {
                         </td>
                         <td className="no-print"></td>
                       </tr>
-
-                      {/* Purchased Assets nested under this Asset Description */}
                       {!isCollapsed &&
                         group.rows.map(({ row, calc, salvageExceedsCost }) => {
-                          const locked = !canEdit || calc.isDisposedAsOf;
-                          const matchedPurchase =
-                            purchaseMetaByInvoice.get(`${(row.invoiceNo || '').trim().toLowerCase()}|${(row.description || '').trim().toLowerCase()}`) ||
-                            ((row.invoiceNo || '').trim() ? purchaseMetaByInvoice.get((row.invoiceNo || '').trim().toLowerCase()) : undefined);
-                          const extraDetail = (row as any).itemDetail || matchedPurchase?.itemDetail || '';
-                          const extraSupplier = (row as any).supplierName || matchedPurchase?.supplierName || '';
+                          const deprLocked = !canEdit || calc.isDisposedAsOf;
+                          const glLocked = deprLocked || Boolean(row.fromGl);
                           return (
                             <tr
                               key={row.id}
@@ -1003,34 +952,61 @@ export function AssetLapsing() {
                               }`}
                             >
                               <td className="pl-5 pr-1 py-1 border-l-2 border-orange-300/70 dark:border-orange-800/60">
-                                <input
-                                  type="date"
-                                  disabled={locked}
-                                  value={row.datePurchased}
-                                  onChange={(e) => handleUpdateRow(row.id, 'datePurchased', e.target.value)}
-                                  className="w-full bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
-                                />
+                                {row.fromGl && !row.isOpeningBalance ? (
+                                  <div className="px-2 py-1.5 font-mono text-slate-700 dark:text-slate-200">{row.datePurchased || '—'}</div>
+                                ) : (
+                                  <input
+                                    type="date"
+                                    disabled={deprLocked}
+                                    value={row.datePurchased}
+                                    onChange={(e) => handleUpdateRow(row.id, 'datePurchased', e.target.value)}
+                                    className="w-full bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                  />
+                                )}
                               </td>
                               <td className="px-1 py-1">
-                                <input
-                                  type="text"
-                                  disabled={locked}
-                                  value={row.invoiceNo}
-                                  onChange={(e) => handleUpdateRow(row.id, 'invoiceNo', e.target.value)}
-                                  placeholder="INV-001"
-                                  className="w-24 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
-                                />
+                                {row.fromGl ? (
+                                  <div className="px-2 py-1.5 font-mono text-slate-700 dark:text-slate-200">{row.invoiceNo || '—'}</div>
+                                ) : (
+                                  <input
+                                    type="text"
+                                    disabled={deprLocked}
+                                    value={row.invoiceNo}
+                                    onChange={(e) => handleUpdateRow(row.id, 'invoiceNo', e.target.value)}
+                                    placeholder="INV-001"
+                                    className="w-24 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                  />
+                                )}
                               </td>
                               <td className="px-1 py-1">
-                                <div className="flex flex-col">
+                                {row.fromGl ? (
+                                  <div className="px-2 py-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[210px]" title={row.glParticulars || row.description}>
+                                        {row.glParticulars || row.description}
+                                      </span>
+                                      <span className="rounded bg-cyan-100 dark:bg-cyan-900/50 text-cyan-800 dark:text-cyan-300 px-1.5 py-0.5 text-[9px] font-bold uppercase shrink-0">
+                                        GL
+                                      </span>
+                                      {calc.isFullyDepreciated && (
+                                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-500 shrink-0">
+                                          Fully Depr.
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]">
+                                      {row.glPartyName ? `${row.glPartyName} · ` : ''}{row.glSource || 'General Ledger'}
+                                    </div>
+                                  </div>
+                                ) : (
                                   <div className="flex items-center gap-1.5">
                                     <input
                                       type="text"
-                                      disabled={locked}
+                                      disabled={glLocked}
                                       value={row.description}
                                       onChange={(e) => handleUpdateRow(row.id, 'description', e.target.value)}
                                       placeholder="Asset description"
-                                      className="w-44 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1 outline-none disabled:opacity-70 font-medium"
+                                      className="w-44 bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
                                     />
                                     {calc.isFullyDepreciated && (
                                       <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-slate-100 dark:bg-slate-800 text-slate-500">
@@ -1038,20 +1014,14 @@ export function AssetLapsing() {
                                       </span>
                                     )}
                                   </div>
-                                  {(extraDetail || extraSupplier) && (
-                                    <div className="px-2 text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[240px]" title={`${extraDetail}${extraSupplier ? ` · ${extraSupplier}` : ''}`}>
-                                      {extraDetail}
-                                      {extraSupplier && !extraDetail.includes(extraSupplier) ? ` · ${extraSupplier}` : ''}
-                                    </div>
-                                  )}
-                                </div>
+                                )}
                               </td>
                               <td className="px-1 py-1">
                                 <select
-                                  disabled={locked}
+                                  disabled={deprLocked}
                                   value={row.method || 'straight-line'}
                                   onChange={(e) => handleUpdateRow(row.id, 'method', e.target.value as DepreciationMethod)}
-                                  className="bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none text-xs disabled:opacity-70"
+                                  className="bg-transparent border border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none text-xs disabled:opacity-70"
                                 >
                                   {DEPRECIATION_METHODS.map((m) => (
                                     <option key={m.value} value={m.value}>
@@ -1061,27 +1031,33 @@ export function AssetLapsing() {
                                 </select>
                               </td>
                               <td className="px-1 py-1">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step="0.01"
-                                  disabled={locked}
-                                  value={row.cost || ''}
-                                  onChange={(e) => handleUpdateRow(row.id, 'cost', parseFloat(e.target.value) || 0)}
-                                  placeholder="0.00"
-                                  className="w-28 text-right font-mono tabular-nums bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
-                                />
+                                {row.fromGl ? (
+                                  <div className="px-2 py-1.5 text-right font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-100">
+                                    {formatCurrency(row.cost)}
+                                  </div>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.01"
+                                    disabled={deprLocked}
+                                    value={row.cost || ''}
+                                    onChange={(e) => handleUpdateRow(row.id, 'cost', parseFloat(e.target.value) || 0)}
+                                    placeholder="0.00"
+                                    className="w-28 text-right font-mono tabular-nums bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                  />
+                                )}
                               </td>
                               <td className="px-1 py-1">
                                 <input
                                   type="number"
                                   min={0}
                                   step="1"
-                                  disabled={locked}
+                                  disabled={deprLocked}
                                   value={row.usefulLifeYears || ''}
                                   onChange={(e) => handleUpdateRow(row.id, 'usefulLifeYears', parseFloat(e.target.value) || 0)}
                                   placeholder="5"
-                                  className="w-14 text-right font-mono tabular-nums bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
+                                  className="w-16 text-right font-mono tabular-nums bg-transparent border border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500 rounded-lg px-2 py-1.5 outline-none disabled:opacity-70"
                                 />
                               </td>
                               <td className="px-1 py-1">
@@ -1090,14 +1066,14 @@ export function AssetLapsing() {
                                     type="number"
                                     min={0}
                                     step="0.01"
-                                    disabled={locked}
+                                    disabled={deprLocked}
                                     value={row.salvageValue || ''}
                                     onChange={(e) => handleUpdateRow(row.id, 'salvageValue', parseFloat(e.target.value) || 0)}
                                     placeholder="0.00"
                                     className={`w-24 text-right font-mono tabular-nums bg-transparent border rounded-lg px-2 py-1.5 outline-none disabled:opacity-70 ${
                                       salvageExceedsCost
                                         ? 'border-amber-400 text-amber-700 dark:text-amber-300'
-                                        : 'border-transparent hover:border-slate-200 dark:hover:border-slate-700 focus:border-blue-500'
+                                        : 'border-slate-200/70 dark:border-slate-700/70 hover:border-blue-400 focus:border-blue-500'
                                     }`}
                                   />
                                   {salvageExceedsCost && (
@@ -1134,59 +1110,15 @@ export function AssetLapsing() {
                                     <RotateCcw className="w-4 h-4" />
                                   </button>
                                 )}
-                                <button type="button" onClick={() => setDeleteTarget(row)} disabled={!canDelete} title={canDelete ? 'Delete asset row' : 'Delete Transactions permission not granted'} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed">
-                                  <X className="w-4 h-4" />
-                                </button>
+                                {!row.fromGl && (
+                                  <button type="button" onClick={() => setDeleteTarget(row)} disabled={!canDelete} title={canDelete ? 'Delete manual asset row' : 'Delete Transactions permission not granted'} className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed">
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           );
                         })}
-
-                      {/* Unlinked Purchased Assets detected from Purchases under this Asset Description */}
-                      {!isCollapsed &&
-                        group.unlinkedPurchases.map((p) => (
-                          <tr
-                            key={`purch-${p.key}`}
-                            className="bg-cyan-50/40 dark:bg-cyan-950/20 hover:bg-cyan-50/80 dark:hover:bg-cyan-950/35 transition-colors"
-                          >
-                            <td className="pl-5 pr-3 py-2 font-mono text-slate-600 dark:text-slate-300 border-l-2 border-cyan-400">
-                              {p.datePurchased || '—'}
-                            </td>
-                            <td className="px-3 py-2 font-mono text-slate-700 dark:text-slate-200">
-                              {p.invoiceNo || '—'}
-                            </td>
-                            <td className="px-3 py-2">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-semibold text-slate-800 dark:text-slate-100">{p.itemDetail}</span>
-                                <span className="rounded-full bg-cyan-100 dark:bg-cyan-900/50 text-cyan-800 dark:text-cyan-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
-                                  From Purchases
-                                </span>
-                              </div>
-                              {p.supplierName && (
-                                <div className="text-[10px] text-slate-500 dark:text-slate-400">Supplier: {p.supplierName}</div>
-                              )}
-                            </td>
-                            <td className="px-3 py-2 text-slate-400 italic">Not scheduled</td>
-                            <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-cyan-800 dark:text-cyan-300">
-                              {formatCurrency(p.cost)}
-                            </td>
-                            <td colSpan={6} className="px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400">
-                              Detected in Purchases under <span className="font-semibold">{p.assetDescription}</span> — add to schedule to compute depreciation.
-                            </td>
-                            <td className="no-print px-2 py-2 text-center">
-                              {canEdit && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleImportPurchaseAsset(p)}
-                                  className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white px-2 py-1 text-[10px] font-bold"
-                                  title="Add this purchased asset to the lapsing schedule"
-                                >
-                                  <Plus className="w-3 h-3" /> Add
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
                     </Fragment>
                   );
                 })
@@ -1359,7 +1291,7 @@ export function AssetLapsing() {
                 );
               })}
             </tbody>
-            {schedule.length > 0 && (
+            {effectiveSchedule.length > 0 && (
               <tfoot className="bg-slate-50 dark:bg-slate-800/60 font-bold text-slate-800 dark:text-slate-100 border-t-2 border-slate-300 dark:border-slate-700">
                 <tr className="border-double">
                   <td colSpan={4} className="px-3 py-3 text-right uppercase text-[11px]">
@@ -1394,7 +1326,7 @@ export function AssetLapsing() {
             className="no-print mt-4 inline-flex items-center gap-1.5 px-4 py-2.5 bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold rounded-xl transition shadow-sm shadow-orange-500/20"
           >
             <Plus className="w-4 h-4" />
-            Add Asset
+            Add Manual Asset
           </button>
         )}
       </div>
