@@ -53,6 +53,7 @@ interface GlSourcedAssetEntry extends AssetLapsingEntry {
   fromGl?: boolean;
   isOpeningBalance?: boolean;
   glAccountId?: string;
+  glBeginningAccumDepr?: number;
   glParticulars?: string;
   glSource?: string;
   glPartyName?: string;
@@ -504,6 +505,8 @@ export function AssetLapsing() {
         const saved = savedById.get(openId);
         const meta = localMeta[openId];
         seenIds.add(openId);
+        const matchedContra = glAccumDepr.byDescKey.get(acc.name.trim().toLowerCase()) || [];
+        const begAccumDepr = Math.round(matchedContra.reduce((s, a) => s + a.priorAccumulated, 0) * 100) / 100;
         glRows.push({
           id: openId,
           datePurchased: saved?.datePurchased || `${asOfDate.slice(0, 4)}-01-01`,
@@ -519,6 +522,7 @@ export function AssetLapsing() {
           fromGl: true,
           isOpeningBalance: true,
           glAccountId: acc.id,
+          glBeginningAccumDepr: begAccumDepr,
           glParticulars: 'Beginning Balance (General Ledger)',
           glSource: 'Opening Balance',
         });
@@ -557,7 +561,7 @@ export function AssetLapsing() {
 
     // Asset Lapsing Schedule data is strictly sourced from the General Ledger (PPE hierarchy) only
     return glRows;
-  }, [ppeCoaAccounts, currentClient.glAccounts, schedule, currentClientId, asOfDate]);
+  }, [ppeCoaAccounts, currentClient.glAccounts, glAccumDepr, schedule, currentClientId, asOfDate]);
 
   // Helper to upsert a row into persisted `schedule` (handles both existing manual rows and GL-sourced rows)
   const upsertScheduleRow = (
@@ -632,11 +636,38 @@ export function AssetLapsing() {
 
   // Compute full PAS 16 / BIR lapsing figures for every row
   const computedRows = useMemo(() => {
-    return effectiveSchedule.map((row) => ({
-      row,
-      calc: computeAssetLapsingRow(row as DepreciableAsset, asOfDate),
-      salvageExceedsCost: (Number(row.salvageValue) || 0) > (Number(row.cost) || 0) && (Number(row.cost) || 0) > 0,
-    }));
+    return effectiveSchedule.map((row) => {
+      const baseCalc = computeAssetLapsingRow(row as DepreciableAsset, asOfDate);
+      let calc = baseCalc;
+      if (row.isOpeningBalance && (row.glBeginningAccumDepr || 0) > 0) {
+        const cost = Math.max(0, Number(row.cost) || 0);
+        const salvage = Math.max(0, Math.min(cost, Number(row.salvageValue) || 0));
+        const depreciable = Math.max(0, cost - salvage);
+        const begAccum = Math.round(Math.min(depreciable, Number(row.glBeginningAccumDepr) || 0) * 100) / 100;
+        const remainingDepreciable = Math.max(0, Math.round((depreciable - begAccum) * 100) / 100);
+        const cyDepr = Math.round(Math.min(remainingDepreciable, baseCalc.currentYearDepreciation) * 100) / 100;
+        const endAccum = Math.round((begAccum + cyDepr) * 100) / 100;
+        const nbv = baseCalc.isDisposedAsOf ? 0 : Math.round(Math.max(0, cost - endAccum) * 100) / 100;
+        const isFullyDepreciated = !baseCalc.isDisposedAsOf && endAccum >= depreciable - 0.005 && depreciable > 0;
+        const disposalGain = baseCalc.isDisposedAsOf
+          ? Math.round(((Number(row.disposalProceeds) || 0) - Math.max(0, cost - endAccum)) * 100) / 100
+          : 0;
+        calc = {
+          ...baseCalc,
+          priorAccumulated: begAccum,
+          currentYearDepreciation: cyDepr,
+          endingAccumulated: endAccum,
+          netCarryingValue: nbv,
+          isFullyDepreciated,
+          disposalGain,
+        };
+      }
+      return {
+        row,
+        calc,
+        salvageExceedsCost: (Number(row.salvageValue) || 0) > (Number(row.cost) || 0) && (Number(row.cost) || 0) > 0,
+      };
+    });
   }, [effectiveSchedule, asOfDate]);
 
   const filteredRows = useMemo(() => {
@@ -1456,58 +1487,6 @@ export function AssetLapsing() {
                           );
                         })}
 
-                      {/* Automatically attached GL Accumulated Depreciation contra-asset row(s) for this PPE Description */}
-                      {!isCollapsed &&
-                        group.glAccumAccounts.map((accDepr) => {
-                          const glNbv = Math.round((group.activeCost - group.glEndingAccum) * 100) / 100;
-                          const variance = Math.round((group.endingAccumulated - group.glEndingAccum) * 100) / 100;
-                          return (
-                            <tr
-                              key={`gl-accum-${group.key}-${accDepr.accountId}`}
-                              className="bg-amber-50/50 dark:bg-amber-950/20 border-l-2 border-amber-400 dark:border-amber-600 text-slate-700 dark:text-slate-200"
-                            >
-                              <td className="pl-5 pr-3 py-2 font-mono text-[11px] text-amber-800 dark:text-amber-300">
-                                As of {asOfDate}
-                              </td>
-                              <td className="px-3 py-2 font-mono text-[11px] text-amber-700 dark:text-amber-400">
-                                GL CONTRA
-                              </td>
-                              <td colSpan={5} className="px-3 py-2">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                                    {accDepr.accountName}
-                                  </span>
-                                  <span className="rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-bold uppercase">
-                                    GL Accum. Depr.
-                                  </span>
-                                  {Math.abs(variance) < 0.01 ? (
-                                    <span className="rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[9px] font-bold">
-                                      Reconciled with Schedule
-                                    </span>
-                                  ) : (
-                                    <span className="rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 px-1.5 py-0.5 text-[9px] font-semibold">
-                                      Sched. vs GL Diff: {variance > 0 ? '+' : ''}₱{formatCurrency(variance)}
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-amber-800 dark:text-amber-300">
-                                ({formatCurrency(accDepr.priorAccumulated)})
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-amber-700 dark:text-amber-400">
-                                ({formatCurrency(accDepr.currentYearPosted)})
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono tabular-nums font-bold text-amber-900 dark:text-amber-200">
-                                ({formatCurrency(accDepr.endingAccumulated)})
-                              </td>
-                              <td className="px-3 py-2 text-right font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
-                                {formatCurrency(glNbv)}
-                                <div className="text-[9px] font-semibold text-slate-400">GL Carrying Value</div>
-                              </td>
-                              <td className="no-print"></td>
-                            </tr>
-                          );
-                        })}
                     </Fragment>
                   );
                 })
