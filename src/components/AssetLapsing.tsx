@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { PageHeader } from './ui/PageHeader';
 import { Modal } from './ui/Modal';
 import { printReportPage } from '../lib/reportPrint';
@@ -24,6 +25,8 @@ import {
   Layers,
   List,
   BookOpen,
+  Eye,
+  ExternalLink,
 } from 'lucide-react';
 import type { AssetLapsingEntry, CoaAccount, GeneralLedgerAccount } from '../types';
 import {
@@ -49,9 +52,92 @@ interface AssetLocalMeta {
 interface GlSourcedAssetEntry extends AssetLapsingEntry {
   fromGl?: boolean;
   isOpeningBalance?: boolean;
+  glAccountId?: string;
   glParticulars?: string;
   glSource?: string;
   glPartyName?: string;
+}
+
+interface SubledgerTxRow {
+  id: string;
+  date: string;
+  refNo: string;
+  particulars: string;
+  source: string;
+  debit: number;
+  credit: number;
+  runningBalance: number;
+}
+
+function buildGlRunningTransactions(
+  glAcc: GeneralLedgerAccount | undefined,
+  openingBalance: number,
+  normalSide: 'debit' | 'credit',
+): SubledgerTxRow[] {
+  const rows: SubledgerTxRow[] = [];
+  let running = Math.round((Number(openingBalance) || 0) * 100) / 100;
+  if (Math.abs(running) >= 0.005) {
+    rows.push({
+      id: 'opening',
+      date: 'Opening',
+      refNo: 'BEG BAL',
+      particulars: 'Beginning Balance (Chart of Accounts)',
+      source: 'Opening Balance',
+      debit: normalSide === 'debit' && running > 0 ? running : 0,
+      credit: normalSide === 'credit' && running > 0 ? running : 0,
+      runningBalance: running,
+    });
+  }
+  const sorted = [...(glAcc?.entries || [])].sort((a, b) => entryDateKey(a).localeCompare(entryDateKey(b)));
+  for (const e of sorted) {
+    const dr = parseGlNum(e.debit);
+    const cr = parseGlNum(e.credit);
+    if (dr < 0.005 && cr < 0.005) continue;
+    running = Math.round((running + (normalSide === 'debit' ? dr - cr : cr - dr)) * 100) / 100;
+    const isDr = dr >= cr;
+    rows.push({
+      id: e.id || `${entryDateKey(e)}-${rows.length}`,
+      date: entryDateKey(e) || (isDr ? e.dateDr : e.dateCr) || '—',
+      refNo: (isDr ? e.refDr : e.refCr) || e.refDr || e.refCr || '—',
+      particulars: (isDr ? e.particularsDr : e.particularsCr) || e.particularsDr || e.particularsCr || e.partyName || 'GL Entry',
+      source: e.autoSource || 'General Ledger',
+      debit: Math.round(dr * 100) / 100,
+      credit: Math.round(cr * 100) / 100,
+      runningBalance: running,
+    });
+  }
+  return rows;
+}
+
+function buildAssetYearByYearRollforward(asset: GlSourcedAssetEntry, asOfDate: string) {
+  const startYear = Number((asset.datePurchased || asOfDate).slice(0, 4)) || Number(asOfDate.slice(0, 4));
+  const lifeYears = Math.max(1, Math.ceil(Number(asset.usefulLifeYears) || 5));
+  const asOfYear = Number(asOfDate.slice(0, 4)) || startYear;
+  const endYear = Math.max(asOfYear, startYear + lifeYears);
+  const rows: Array<{
+    year: number;
+    asOf: string;
+    priorAccum: number;
+    yearDepr: number;
+    endingAccum: number;
+    nbv: number;
+    isCurrent: boolean;
+  }> = [];
+  for (let y = startYear; y <= endYear; y++) {
+    const yDate = y === asOfYear ? asOfDate : `${y}-12-31`;
+    const c = computeAssetLapsingRow(asset as DepreciableAsset, yDate);
+    rows.push({
+      year: y,
+      asOf: yDate,
+      priorAccum: c.priorAccumulated,
+      yearDepr: c.currentYearDepreciation,
+      endingAccum: c.endingAccumulated,
+      nbv: c.netCarryingValue,
+      isCurrent: y === asOfYear,
+    });
+    if (c.isDisposedAsOf && y >= Number((asset.disposalDate || '').slice(0, 4) || y)) break;
+  }
+  return rows;
 }
 
 const PPE_ROOT_KEYS = new Set([
@@ -285,6 +371,7 @@ function formatDisplayDate(iso: string): string {
 }
 
 export function AssetLapsing() {
+  const navigate = useNavigate();
   const canEdit = usePermission('edit_transactions');
 
   const { currentClient, currentClientId, saveAssetLapsingSchedule, showToast } = useAccounting();
@@ -297,6 +384,9 @@ export function AssetLapsing() {
 
   // Modals (replaces native prompt() and unconfirmed deletes)
   const [disposeTarget, setDisposeTarget] = useState<AssetLapsingEntry | null>(null);
+  const [subledgerAsset, setSubledgerAsset] = useState<GlSourcedAssetEntry | null>(null);
+  const [subledgerGroupKey, setSubledgerGroupKey] = useState<string | null>(null);
+  const [subledgerTab, setSubledgerTab] = useState<'cost' | 'accum' | 'assets'>('cost');
   const [disposalDateInput, setDisposalDateInput] = useState<string>('');
   const [disposalProceedsInput, setDisposalProceedsInput] = useState<string>('0');
 
@@ -428,6 +518,7 @@ export function AssetLapsing() {
           disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
           fromGl: true,
           isOpeningBalance: true,
+          glAccountId: acc.id,
           glParticulars: 'Beginning Balance (General Ledger)',
           glSource: 'Opening Balance',
         });
@@ -456,6 +547,7 @@ export function AssetLapsing() {
           disposalDate: saved?.disposalDate ?? meta?.disposalDate,
           disposalProceeds: saved?.disposalProceeds ?? meta?.disposalProceeds,
           fromGl: true,
+          glAccountId: acc.id,
           glParticulars: (entry.particularsDr || '').trim(),
           glSource: entry.autoSource || 'General Ledger',
           glPartyName: (entry.partyName || '').trim(),
@@ -782,6 +874,93 @@ export function AssetLapsing() {
     return { nbv, proceeds, gain };
   }, [disposeTarget, disposalDateInput, disposalProceedsInput, asOfDate]);
 
+  // Subledger data for selected PPE Group modal
+  const activeSubledgerGroup = useMemo(() => {
+    if (!subledgerGroupKey) return null;
+    const grp = groupedSections.find((g) => g.key === subledgerGroupKey);
+    if (!grp) return null;
+    const coaAcc = ppeCoaAccounts.find((a) => a.name.trim().toLowerCase() === grp.key);
+    const glAcc = (currentClient.glAccounts || []).find(
+      (g) => (coaAcc && g.accountId === coaAcc.id) || (g.accountTitle || '').trim().toLowerCase() === grp.key,
+    );
+    const costTx = buildGlRunningTransactions(glAcc, coaAcc ? glOpeningBalance(coaAcc) : 0, 'debit');
+
+    const accumTxByAccount = grp.glAccumAccounts.map((a) => {
+      const contraCoa = allCoaAccounts.find((c) => c.id === a.accountId);
+      const contraGl = (currentClient.glAccounts || []).find(
+        (g) => g.accountId === a.accountId || (g.accountTitle || '').trim().toLowerCase() === a.accountName.trim().toLowerCase(),
+      );
+      return {
+        ...a,
+        transactions: buildGlRunningTransactions(contraGl, contraCoa ? glOpeningBalance(contraCoa) : 0, 'credit'),
+      };
+    });
+
+    return {
+      group: grp,
+      accountId: coaAcc?.id || glAcc?.accountId || '',
+      costTx,
+      accumTxByAccount,
+    };
+  }, [subledgerGroupKey, groupedSections, ppeCoaAccounts, allCoaAccounts, currentClient.glAccounts]);
+
+  // Subledger data for selected individual Asset modal
+  const activeAssetSubledger = useMemo(() => {
+    if (!subledgerAsset) return null;
+    const calc = computeAssetLapsingRow(subledgerAsset as DepreciableAsset, asOfDate);
+    const rollforward = buildAssetYearByYearRollforward(subledgerAsset, asOfDate);
+    const glAcc = (currentClient.glAccounts || []).find(
+      (g) => (subledgerAsset.glAccountId && g.accountId === subledgerAsset.glAccountId) ||
+        (g.accountTitle || '').trim().toLowerCase() === (subledgerAsset.description || '').trim().toLowerCase(),
+    );
+    const coaAcc = ppeCoaAccounts.find(
+      (a) => a.id === subledgerAsset.glAccountId || a.name.trim().toLowerCase() === (subledgerAsset.description || '').trim().toLowerCase(),
+    );
+    const allTx = buildGlRunningTransactions(glAcc, coaAcc ? glOpeningBalance(coaAcc) : 0, 'debit');
+    const refLower = (subledgerAsset.invoiceNo || '').trim().toLowerCase();
+    const matchedTx = refLower
+      ? allTx.filter((t) => t.refNo.toLowerCase() === refLower || t.date === subledgerAsset.datePurchased)
+      : allTx.filter((t) => t.date === subledgerAsset.datePurchased || t.id === 'opening');
+    return {
+      asset: subledgerAsset,
+      calc,
+      rollforward,
+      matchedTx: matchedTx.length > 0 ? matchedTx : allTx,
+      accountId: coaAcc?.id || glAcc?.accountId || '',
+    };
+  }, [subledgerAsset, asOfDate, currentClient.glAccounts, ppeCoaAccounts]);
+
+  const handleExportGroupSubledgerCsv = () => {
+    if (!activeSubledgerGroup) return;
+    const { group, costTx, accumTxByAccount } = activeSubledgerGroup;
+    const rows: any[][] = [
+      [legalName],
+      [`FIXED ASSET SUBSIDIARY LEDGER — ${group.label.toUpperCase()}`],
+      [`As of ${formatDisplayDate(asOfDate)}`],
+      [],
+      ['SECTION', 'DATE', 'REF #', 'PARTICULARS', 'SOURCE', 'DEBIT', 'CREDIT', 'RUNNING BALANCE'],
+      ...costTx.map((t) => ['ASSET COST', t.date, t.refNo, t.particulars, t.source, t.debit.toFixed(2), t.credit.toFixed(2), t.runningBalance.toFixed(2)]),
+      ...accumTxByAccount.flatMap((acc) =>
+        acc.transactions.map((t) => [acc.accountName, t.date, t.refNo, t.particulars, t.source, t.debit.toFixed(2), t.credit.toFixed(2), t.runningBalance.toFixed(2)]),
+      ),
+    ];
+    generateCSV(`ppe-subledger-${group.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${asOfDate}.csv`, rows);
+  };
+
+  const handleExportAssetSubledgerCsv = () => {
+    if (!activeAssetSubledger) return;
+    const { asset, rollforward } = activeAssetSubledger;
+    const rows: any[][] = [
+      [legalName],
+      [`FIXED ASSET SUBLEDGER CARD — ${asset.description}`],
+      [`Particulars: ${asset.glParticulars || asset.description} · Ref: ${asset.invoiceNo || 'N/A'} · Cost: ${formatCurrency(asset.cost)}`],
+      [],
+      ['YEAR', 'AS OF', 'PRIOR ACC. DEPR.', 'ANNUAL DEPRECIATION', 'ENDING ACC. DEPR.', 'NET CARRYING VALUE'],
+      ...rollforward.map((r) => [r.year, r.asOf, r.priorAccum.toFixed(2), r.yearDepr.toFixed(2), r.endingAccum.toFixed(2), r.nbv.toFixed(2)]),
+    ];
+    generateCSV(`asset-subledger-${(asset.invoiceNo || asset.description).toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${asOfDate}.csv`, rows);
+  };
+
   return (
     <div className="w-full flex flex-col">
       <PageHeader
@@ -1060,6 +1239,17 @@ export function AssetLapsing() {
                                 {group.rows.length} {group.rows.length === 1 ? 'asset' : 'assets'}
                               </span>
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSubledgerTab('cost');
+                                setSubledgerGroupKey(group.key);
+                              }}
+                              className="no-print inline-flex items-center gap-1 rounded-md border border-orange-200 dark:border-orange-800 bg-white/80 dark:bg-slate-900/80 px-2 py-1 text-[10px] font-bold text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-900/40"
+                              title={`View Subsidiary Ledger for ${group.label}`}
+                            >
+                              <Eye className="w-3 h-3" /> Subledger
+                            </button>
 
                           </div>
                         </td>
@@ -1243,6 +1433,14 @@ export function AssetLapsing() {
                                 )}
                               </td>
                               <td className="no-print px-2 py-1.5 text-center whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => setSubledgerAsset(row)}
+                                  className="p-1.5 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 rounded-lg transition-all"
+                                  title="View Asset Subledger Card & Depreciation Roll-forward"
+                                >
+                                  <Eye className="w-4 h-4" />
+                                </button>
                                 {!calc.isDisposedAsOf ? (
                                   <button type="button" onClick={() => openDisposeModal(row)} disabled={!canEdit} className="p-1.5 text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed" title={canEdit ? 'Dispose asset' : 'Edit Transactions permission required'}>
                                     <Trash2 className="w-4 h-4" />
@@ -1448,6 +1646,14 @@ export function AssetLapsing() {
                       )}
                     </td>
                     <td className="no-print px-2 py-1.5 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setSubledgerAsset(row)}
+                        className="p-1.5 text-slate-400 hover:text-cyan-600 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 rounded-lg transition-all"
+                        title="View Asset Subledger Card & Depreciation Roll-forward"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
                       {!calc.isDisposedAsOf ? (
                         <button
                           type="button"
@@ -1609,7 +1815,367 @@ export function AssetLapsing() {
         )}
       </Modal>
 
+      {/* PPE Account Group Subsidiary Ledger Modal */}
+      <Modal
+        open={Boolean(activeSubledgerGroup)}
+        onClose={() => setSubledgerGroupKey(null)}
+        title={activeSubledgerGroup ? `PPE Subledger — ${activeSubledgerGroup.group.label}` : 'PPE Subledger'}
+        description={
+          activeSubledgerGroup
+            ? `General Ledger transaction history & contra-asset Accumulated Depreciation as of ${formatDisplayDate(asOfDate)}`
+            : undefined
+        }
+        size="lg"
+        footer={
+          activeSubledgerGroup ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {activeSubledgerGroup.accountId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const acctId = activeSubledgerGroup.accountId;
+                      setSubledgerGroupKey(null);
+                      navigate(`/ledger?account=${encodeURIComponent(acctId)}`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-300 dark:border-cyan-800 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-950/30"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Open in General Ledger
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExportGroupSubledgerCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                >
+                  <FileDown className="w-3.5 h-3.5" /> Export Subledger CSV
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubledgerGroupKey(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold"
+              >
+                Close
+              </button>
+            </div>
+          ) : undefined
+        }
+      >
+        {activeSubledgerGroup && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Active Asset Cost</div>
+                <div className="mt-0.5 font-mono tabular-nums font-black text-slate-900 dark:text-white">
+                  ₱{formatCurrency(activeSubledgerGroup.group.activeCost)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Sched. Acc. Depr.</div>
+                <div className="mt-0.5 font-mono tabular-nums font-bold text-blue-700 dark:text-blue-400">
+                  ₱{formatCurrency(activeSubledgerGroup.group.endingAccumulated)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">GL Acc. Depr.</div>
+                <div className="mt-0.5 font-mono tabular-nums font-bold text-amber-700 dark:text-amber-400">
+                  ₱{formatCurrency(activeSubledgerGroup.group.glEndingAccum)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">GL Carrying Value</div>
+                <div className="mt-0.5 font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400">
+                  ₱{formatCurrency(Math.round((activeSubledgerGroup.group.activeCost - activeSubledgerGroup.group.glEndingAccum) * 100) / 100)}
+                </div>
+              </div>
+            </div>
 
+            <div className="flex flex-wrap gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
+              <button
+                type="button"
+                onClick={() => setSubledgerTab('cost')}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                  subledgerTab === 'cost' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Asset Cost GL Ledger ({activeSubledgerGroup.costTx.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubledgerTab('accum')}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                  subledgerTab === 'accum' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Accum. Depr. GL Ledger ({activeSubledgerGroup.accumTxByAccount.reduce((s, a) => s + a.transactions.length, 0)})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubledgerTab('assets')}
+                className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors ${
+                  subledgerTab === 'assets' ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                Lapsing Breakdown ({activeSubledgerGroup.group.rows.length})
+              </button>
+            </div>
+
+            {subledgerTab === 'cost' && (
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 max-h-80">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th className="px-2.5 py-2 text-left">Date</th>
+                      <th className="px-2.5 py-2 text-left">Ref #</th>
+                      <th className="px-2.5 py-2 text-left">Particulars</th>
+                      <th className="px-2.5 py-2 text-left">Source</th>
+                      <th className="px-2.5 py-2 text-right">Debit</th>
+                      <th className="px-2.5 py-2 text-right">Credit</th>
+                      <th className="px-2.5 py-2 text-right">Balance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activeSubledgerGroup.costTx.length === 0 ? (
+                      <tr><td colSpan={7} className="px-3 py-6 text-center text-slate-400">No General Ledger postings found for this PPE account.</td></tr>
+                    ) : activeSubledgerGroup.costTx.map((t) => (
+                      <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-2.5 py-1.5 font-mono whitespace-nowrap">{t.date}</td>
+                        <td className="px-2.5 py-1.5 font-mono">{t.refNo}</td>
+                        <td className="px-2.5 py-1.5">{t.particulars}</td>
+                        <td className="px-2.5 py-1.5 text-slate-500">{t.source}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{t.debit > 0 ? formatCurrency(t.debit) : '—'}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{t.credit > 0 ? formatCurrency(t.credit) : '—'}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums font-bold">{formatCurrency(t.runningBalance)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {subledgerTab === 'accum' && (
+              <div className="space-y-3 max-h-80 overflow-y-auto">
+                {activeSubledgerGroup.accumTxByAccount.length === 0 ? (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-6 text-center text-slate-400">
+                    No matching Accumulated Depreciation account found in the General Ledger for {activeSubledgerGroup.group.label}.
+                  </div>
+                ) : activeSubledgerGroup.accumTxByAccount.map((acc) => (
+                  <div key={acc.accountId} className="rounded-lg border border-amber-200 dark:border-amber-900/60 overflow-hidden">
+                    <div className="bg-amber-50 dark:bg-amber-950/30 px-3 py-2 font-bold text-amber-900 dark:text-amber-200 flex justify-between">
+                      <span>{acc.accountName}</span>
+                      <span className="font-mono tabular-nums">Ending: ({formatCurrency(acc.endingAccumulated)})</span>
+                    </div>
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] uppercase text-slate-500">
+                        <tr>
+                          <th className="px-2.5 py-1.5 text-left">Date</th>
+                          <th className="px-2.5 py-1.5 text-left">Ref #</th>
+                          <th className="px-2.5 py-1.5 text-left">Particulars</th>
+                          <th className="px-2.5 py-1.5 text-right">Debit</th>
+                          <th className="px-2.5 py-1.5 text-right">Credit</th>
+                          <th className="px-2.5 py-1.5 text-right">Credit Bal.</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {acc.transactions.length === 0 ? (
+                          <tr><td colSpan={6} className="px-3 py-4 text-center text-slate-400">No postings yet.</td></tr>
+                        ) : acc.transactions.map((t) => (
+                          <tr key={t.id}>
+                            <td className="px-2.5 py-1.5 font-mono whitespace-nowrap">{t.date}</td>
+                            <td className="px-2.5 py-1.5 font-mono">{t.refNo}</td>
+                            <td className="px-2.5 py-1.5">{t.particulars}</td>
+                            <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{t.debit > 0 ? formatCurrency(t.debit) : '—'}</td>
+                            <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{t.credit > 0 ? formatCurrency(t.credit) : '—'}</td>
+                            <td className="px-2.5 py-1.5 text-right font-mono tabular-nums font-bold">{formatCurrency(t.runningBalance)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {subledgerTab === 'assets' && (
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 max-h-80">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th className="px-2.5 py-2 text-left">Date</th>
+                      <th className="px-2.5 py-2 text-left">Ref #</th>
+                      <th className="px-2.5 py-2 text-left">Particulars</th>
+                      <th className="px-2.5 py-2 text-right">Cost</th>
+                      <th className="px-2.5 py-2 text-right">End Acc. Depr.</th>
+                      <th className="px-2.5 py-2 text-right">NCV</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activeSubledgerGroup.group.rows.map(({ row, calc }) => (
+                      <tr key={row.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                        <td className="px-2.5 py-1.5 font-mono">{row.datePurchased}</td>
+                        <td className="px-2.5 py-1.5 font-mono">{row.invoiceNo || '—'}</td>
+                        <td className="px-2.5 py-1.5 font-medium">{row.glParticulars || row.description}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{formatCurrency(row.cost)}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{formatCurrency(calc.endingAccumulated)}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums font-bold">{formatCurrency(calc.netCarryingValue)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Individual Fixed Asset Subledger Card Modal */}
+      <Modal
+        open={Boolean(activeAssetSubledger)}
+        onClose={() => setSubledgerAsset(null)}
+        title={activeAssetSubledger ? `Asset Subledger Card — ${activeAssetSubledger.asset.description}` : 'Asset Subledger Card'}
+        description={
+          activeAssetSubledger
+            ? `${activeAssetSubledger.asset.glParticulars || activeAssetSubledger.asset.description} · Ref: ${activeAssetSubledger.asset.invoiceNo || 'N/A'} · Acquired ${activeAssetSubledger.asset.datePurchased}`
+            : undefined
+        }
+        size="lg"
+        footer={
+          activeAssetSubledger ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                {activeAssetSubledger.accountId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const acctId = activeAssetSubledger.accountId;
+                      setSubledgerAsset(null);
+                      navigate(`/ledger?account=${encodeURIComponent(acctId)}`);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-300 dark:border-cyan-800 text-xs font-bold text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-950/30"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" /> Open in General Ledger
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleExportAssetSubledgerCsv}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                >
+                  <FileDown className="w-3.5 h-3.5" /> Export Card CSV
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubledgerAsset(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-bold"
+              >
+                Close
+              </button>
+            </div>
+          ) : undefined
+        }
+      >
+        {activeAssetSubledger && (
+          <div className="space-y-4 text-xs">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Acquisition Cost</div>
+                <div className="mt-0.5 font-mono tabular-nums font-black text-slate-900 dark:text-white">
+                  ₱{formatCurrency(activeAssetSubledger.asset.cost)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Method / Life</div>
+                <div className="mt-0.5 font-bold text-slate-800 dark:text-slate-100">
+                  {DEPRECIATION_METHODS.find((m) => m.value === (activeAssetSubledger.asset.method || 'straight-line'))?.label || 'Straight-Line'} · {activeAssetSubledger.asset.usefulLifeYears}y
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">End Acc. Depr. ({asOfDate.slice(0, 4)})</div>
+                <div className="mt-0.5 font-mono tabular-nums font-bold text-blue-700 dark:text-blue-400">
+                  ₱{formatCurrency(activeAssetSubledger.calc.endingAccumulated)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5">
+                <div className="text-[10px] font-bold uppercase text-slate-400">Net Carrying Value</div>
+                <div className="mt-0.5 font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400">
+                  ₱{formatCurrency(activeAssetSubledger.calc.netCarryingValue)}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Year-by-Year Depreciation Subledger Roll-Forward
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 max-h-60">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] uppercase text-slate-500 sticky top-0">
+                    <tr>
+                      <th className="px-2.5 py-2 text-left">Year</th>
+                      <th className="px-2.5 py-2 text-left">Cutoff Date</th>
+                      <th className="px-2.5 py-2 text-right">Prior Acc. Depr.</th>
+                      <th className="px-2.5 py-2 text-right">Annual Depr.</th>
+                      <th className="px-2.5 py-2 text-right">Ending Acc. Depr.</th>
+                      <th className="px-2.5 py-2 text-right">Net Carrying Value</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activeAssetSubledger.rollforward.map((r) => (
+                      <tr
+                        key={r.year}
+                        className={r.isCurrent ? 'bg-blue-50/70 dark:bg-blue-950/30 font-semibold' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'}
+                      >
+                        <td className="px-2.5 py-1.5 font-mono font-bold">
+                          {r.year} {r.isCurrent && <span className="ml-1 text-[9px] uppercase text-blue-600 dark:text-blue-400">(As Of)</span>}
+                        </td>
+                        <td className="px-2.5 py-1.5 font-mono">{r.asOf}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{formatCurrency(r.priorAccum)}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums text-blue-700 dark:text-blue-400">{formatCurrency(r.yearDepr)}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{formatCurrency(r.endingAccum)}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums font-bold">{formatCurrency(r.nbv)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                Source General Ledger Entry
+              </div>
+              <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-800 max-h-40">
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] uppercase text-slate-500">
+                    <tr>
+                      <th className="px-2.5 py-1.5 text-left">Date</th>
+                      <th className="px-2.5 py-1.5 text-left">Ref #</th>
+                      <th className="px-2.5 py-1.5 text-left">Particulars</th>
+                      <th className="px-2.5 py-1.5 text-left">Source</th>
+                      <th className="px-2.5 py-1.5 text-right">Debit</th>
+                      <th className="px-2.5 py-1.5 text-right">Credit</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {activeAssetSubledger.matchedTx.map((t) => (
+                      <tr key={t.id}>
+                        <td className="px-2.5 py-1.5 font-mono">{t.date}</td>
+                        <td className="px-2.5 py-1.5 font-mono">{t.refNo}</td>
+                        <td className="px-2.5 py-1.5">{t.particulars}</td>
+                        <td className="px-2.5 py-1.5 text-slate-500">{t.source}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{t.debit > 0 ? formatCurrency(t.debit) : '—'}</td>
+                        <td className="px-2.5 py-1.5 text-right font-mono tabular-nums">{t.credit > 0 ? formatCurrency(t.credit) : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
