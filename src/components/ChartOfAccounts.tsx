@@ -67,7 +67,7 @@ const IMPORT_CODE_ALIASES = [
 ];
 const IMPORT_OPENING_ALIASES = [
   'openingbalance', 'previousyearbalance', 'prevyearbalance', 'previousbalance', 'openbalance', 'beginningbalance', 'opening', 'balance',
-  'openingamount', 'openingdebit', 'openingcredit', 'debitbalance', 'creditbalance'
+  'openingamount'
 ];
 const IMPORT_LEVEL_ALIASES = [
   'accountlevel', 'level', 'accountclass', 'hierarchylevel', 'subaccount'
@@ -171,6 +171,8 @@ function looksLikeAccountCode(value: any): boolean {
 
 function inferAccountTypeFromTitle(title: string): string {
   const t = title.toLowerCase();
+  // Check Asset contra & tax credit lines before generic withholding/depreciation patterns.
+  if (/(accumulated\s+(depreciation|amortization|depletion|impairment)|allowance\s+for\s+(doubtful|credit\s+loss|bad\s+debt|impairment)|creditable\s+withholding|input\s+vat|prepaid\s+tax|deferred\s+input\s+vat)/i.test(t)) return 'Asset';
   if (/(payable|accrued|loan|note payable|mortgage|lease liability|withholding|vat payable|tax payable|sss payable|philhealth payable|pag[- ]?ibig payable|customer deposit|contract liabil)/i.test(t)) return 'Liabilities';
   if (/(capital|owner'?s? equity|share capital|retained earnings|partner'?s? capital|drawings?|owner'?s? withdrawal|dividend)/i.test(t)) return 'Equity';
   if (/(cost of (goods|sales)|cogs|direct (materials?|labor)|factory overhead|manufacturing overhead|subcontractor|project cost|job cost|purchases)/i.test(t)) return 'Costs';
@@ -181,7 +183,7 @@ function inferAccountTypeFromTitle(title: string): string {
   if (/(interest income|gain on|other income|foreign exchange gain|miscellaneous income)/i.test(t)) return 'Other Income';
   if (/(expense|salary|wages?|rent|utilities|electricity|water|telephone|internet|insurance|depreciation|amortization|repairs?|maintenance|advertising|marketing|professional fee|bank charge|tax expense|office supplies)/i.test(t)) return 'Expense';
   if (/(revenue|sales|income|service fee|service income|professional fees|consulting fee|rental income)/i.test(t)) return 'Revenue';
-  if (/(cash|bank|receivable|inventory|inventories|supplies|prepaid|deposit|advance|equipment|property|plant|building|land|vehicle|computer|furniture|fixture|asset|input vat|creditable withholding)/i.test(t)) return 'Asset';
+  if (/(cash|bank|receivable|inventory|inventories|supplies|prepaid|deposit|advance|equipment|property|plant|building|land|vehicle|computer|furniture|fixture|asset)/i.test(t)) return 'Asset';
   return 'Expense';
 }
 
@@ -441,13 +443,26 @@ function recodeReviewWithHierarchy(
     return ai !== bi ? ai - bi : a.inputIndex - b.inputIndex;
   });
   const sorted: Array<{ account: CoaAccount; opt: CoaCategoryOption | undefined; inputIndex: number }> = [];
-  for (const row of topReviewRows) {
-    sorted.push(row);
-    const subs = subAccountsByParent.get(String(row.account.id)) || [];
+  const visitedReview = new Set<string>();
+  const appendWithSubs = (account: CoaAccount, opt: CoaCategoryOption | undefined, inputIndex: number) => {
+    const id = String(account.id);
+    if (visitedReview.has(id)) return;
+    visitedReview.add(id);
+    sorted.push({ account, opt, inputIndex });
+    const subs = subAccountsByParent.get(id) || [];
     for (const sub of subs) {
-      sorted.push({ account: sub, opt: row.opt, inputIndex: row.inputIndex });
+      appendWithSubs(sub, opt, inputIndex);
     }
+  };
+  for (const row of topReviewRows) {
+    appendWithSubs(row.account, row.opt, row.inputIndex);
   }
+  // Keep any accounts trapped in a cycle from being silently dropped.
+  normalized.forEach((acc, inputIndex) => {
+    if (!visitedReview.has(String(acc.id))) {
+      appendWithSubs(acc, resolveCategoryOption(acc), inputIndex);
+    }
+  });
 
   if (format !== 'numeric') {
     // Alphanumeric: mnemonic group codes are kept; codes are assigned by type prefix as before.
@@ -472,19 +487,25 @@ function recodeReviewWithHierarchy(
     const code = fixed && /^\d{6}$/.test(String(fixed.id)) ? String(fixed.id) : String(TYPE_BASE_CODE[opt.type] ?? 900000).padStart(6, '0');
     hierarchyIdMap.set(String(opt.id), code);
   }
-  // 2nd level (depth 1): sequential under each 1st section, step 10000.
+  // 2nd level (depth 1): sequential under each 1st section, step 10000 (capped within section).
   for (const d0 of usedOptions.filter(o => o.depth === 0)) {
     const children = usedOptions.filter(o => o.depth === 1 && parentOptionOf(o) === d0);
     const base = Number(hierarchyIdMap.get(String(d0.id)));
-    children.forEach((child, i) => hierarchyIdMap.set(String(child.id), String(base + 10000 * (i + 1)).padStart(6, '0')));
+    children.forEach((child, i) => {
+      const codeNum = i < 9 ? base + 10000 * (i + 1) : base + 90000 + 1000 * (i - 8);
+      hierarchyIdMap.set(String(child.id), String(Math.min(codeNum, base + 99000)).padStart(6, '0'));
+    });
   }
-  // 3rd level (depth 2): sequential under each 2nd level, step 1000. Unused groups are skipped -> codes auto-adjust.
+  // 3rd level (depth 2): sequential under each 2nd level, step 1000 (capped within depth-1 block).
   for (const d1 of usedOptions.filter(o => o.depth === 1)) {
     const children = usedOptions.filter(o => o.depth === 2 && parentOptionOf(o) === d1);
     const baseCode = hierarchyIdMap.get(String(d1.id));
     if (!baseCode) continue;
     const base = Number(baseCode);
-    children.forEach((child, i) => hierarchyIdMap.set(String(child.id), String(base + 1000 * (i + 1)).padStart(6, '0')));
+    children.forEach((child, i) => {
+      const codeNum = i < 9 ? base + 1000 * (i + 1) : base + 9000 + 100 * (i - 8);
+      hierarchyIdMap.set(String(child.id), String(Math.min(codeNum, base + 9900)).padStart(6, '0'));
+    });
   }
 
   // Build the renumbered hierarchy accounts (copy fields from the fixed chart, remap id + parentId).
@@ -596,6 +617,7 @@ function smartImportAccounts(
   const rows = headered ? rawRows.slice(headerInfo.headerRowIndex + 1) : rawRows;
   const usedIds = new Set<string>(baseAccounts.map(a => String(a.id)));
   const newAccounts: CoaAccount[] = [];
+  const rawCodeToId = new Map<string, string>();
   const warnings: string[] = [];
   let skipped = 0, generatedCodes = 0, inferredTypes = 0, detectedOpeningBalances = 0;
   let currentMainId: string | undefined;
@@ -629,13 +651,10 @@ function smartImportAccounts(
       rawCode = extractCell(cells, headerInfo.codeIndex);
       levelRaw = extractCell(cells, headerInfo.levelIndex);
       if (headerInfo.openingIndex !== undefined && headerInfo.openingIndex >= 0) openingRaw = cells[headerInfo.openingIndex];
-      if ((openingRaw === undefined || openingRaw === '') && headerInfo.debitIndex !== undefined && headerInfo.debitIndex >= 0) {
-        const debit = parseOpeningBalanceValue(cells[headerInfo.debitIndex]) || 0;
-        const credit = headerInfo.creditIndex !== undefined && headerInfo.creditIndex >= 0
-          ? (parseOpeningBalanceValue(cells[headerInfo.creditIndex]) || 0)
-          : 0;
-        if (debit !== 0 || credit !== 0 || String(cells[headerInfo.debitIndex] ?? '').trim() === '0' || (headerInfo.creditIndex !== undefined && String(cells[headerInfo.creditIndex] ?? '').trim() === '0')) {
-          openingRaw = String(debit - credit);
+      if ((openingRaw === undefined || String(openingRaw).trim() === '') && headered) {
+        const prevYrIdx = headers.findIndex((h, idx) => idx !== headerInfo.openingIndex && ['previousyearbalance', 'prevyearbalance', 'previousbalance'].includes(normalizeHeaderToken(h)));
+        if (prevYrIdx >= 0 && String(cells[prevYrIdx] ?? '').trim() !== '') {
+          openingRaw = cells[prevYrIdx];
         }
       }
       if (titleIndex < 0) {
@@ -659,7 +678,8 @@ function smartImportAccounts(
     const indentDepth = Math.floor((indentMatch?.[0].length || 0) / 2);
     const decoratedIndented = indentDepth > 0 || /^\s*(?:↳|->|=>|›|»|└|├|─|•|·)/.test(decoratedRaw);
     const postableRaw = postableIndex >= 0 ? normalizeHeaderToken(cells[postableIndex]) : '';
-    if (postableIndex >= 0 && !/^(yes|true|1|postable|detail)$/.test(postableRaw)) { skipped++; return; }
+    // Only skip rows explicitly marked non-postable; blank cells default to postable.
+    if (postableIndex >= 0 && postableRaw && !/^(yes|true|1|postable|detail)$/.test(postableRaw)) { skipped++; return; }
     title = decoratedRaw.trim().replace(/^(?:↳|->|=>|›|»|└|├|─|•|·)+\s*/, '').replace(/^\d+(?:\.\d+)*\s*[-.)]\s*/, '').trim();
     if (!title || isSummaryAccountTitle(title)) { skipped++; return; }
 
@@ -674,18 +694,38 @@ function smartImportAccounts(
     const typeInfo = rawType ? normalizeUploadedType(rawType) : { type: inferAccountTypeFromTitle(title), inferred: true };
     if (typeInfo.inferred) inferredTypes++;
 
+    let rawCodeIdx = headered ? (headerInfo.codeIndex ?? -1) : -1;
     if (!rawCode) {
       for (let i = 0; i < cells.length; i++) {
         if (i === titleIndex) continue;
         const value = String(cells[i] ?? '').trim();
-        if (value && looksLikeAccountCode(value) && parseOpeningBalanceValue(value) === undefined) { rawCode = value; break; }
+        // Treat 4–8 digit pure integer codes (no currency symbol, commas, or decimals) or alphanumeric codes as account codes.
+        const looksPureCode = /^\d{4,8}$/.test(value) && (i < titleIndex || cells.length >= 3);
+        if (value && looksLikeAccountCode(value) && (parseOpeningBalanceValue(value) === undefined || looksPureCode)) {
+          rawCode = value;
+          rawCodeIdx = i;
+          break;
+        }
       }
     }
 
-    if (openingRaw === undefined || openingRaw === '') {
+    const inferredNormal = inferNormalSide(typeInfo.type, title);
+    if ((openingRaw === undefined || String(openingRaw).trim() === '') && headered && ((headerInfo.debitIndex !== undefined && headerInfo.debitIndex >= 0) || (headerInfo.creditIndex !== undefined && headerInfo.creditIndex >= 0))) {
+      const drCell = headerInfo.debitIndex !== undefined && headerInfo.debitIndex >= 0 ? cells[headerInfo.debitIndex] : '';
+      const crCell = headerInfo.creditIndex !== undefined && headerInfo.creditIndex >= 0 ? cells[headerInfo.creditIndex] : '';
+      const debit = parseOpeningBalanceValue(drCell) || 0;
+      const credit = parseOpeningBalanceValue(crCell) || 0;
+      if (debit !== 0 || credit !== 0 || String(drCell ?? '').trim() === '0' || String(crCell ?? '').trim() === '0') {
+        const netDrCr = debit - credit;
+        // Credit-normal accounts (Liabilities, Equity, Revenue, Contra-Assets) store a credit opening as a positive number.
+        openingRaw = String(inferredNormal === 'credit' ? -netDrCr : netDrCr);
+      }
+    }
+
+    if ((openingRaw === undefined || String(openingRaw).trim() === '') && !headered) {
       const numericCandidates: Array<{ idx: number; value: number }> = [];
       cells.forEach((cell, idx) => {
-        if (idx === titleIndex) return;
+        if (idx === titleIndex || idx === rawCodeIdx) return;
         const value = String(cell ?? '').trim();
         if (!value || (rawCode && value === rawCode) || looksLikeDate(value)) return;
         const parsed = parseOpeningBalanceValue(value);
@@ -703,6 +743,7 @@ function smartImportAccounts(
     const id = codeResult.id;
     if (codeResult.generated) generatedCodes++;
     usedIds.add(id);
+    if (rawCode) rawCodeToId.set(normalizeHeaderToken(rawCode), id);
 
     const matchedValues: Record<string, any> = {};
     customColumnIndexes.forEach((idx, colId) => {
@@ -715,7 +756,7 @@ function smartImportAccounts(
     });
 
     const account: CoaAccount = {
-      id, name: title, type: typeInfo.type, normalSide: getNormalSide(typeInfo.type),
+      id, name: title, type: typeInfo.type, normalSide: inferredNormal,
       // Income / Costs / Expense accounts take a Previous Year Balance; it is never an opening balance.
       ...(openingBalance !== undefined
         ? (isNominalAccountType(typeInfo.type) ? { previousYearBalance: openingBalance } : { openingBalance })
@@ -750,6 +791,7 @@ function smartImportAccounts(
 
   // Resolve explicit parent references (codes or account titles) to actual account IDs.
   const parentLookup = new Map<string, string>();
+  rawCodeToId.forEach((mappedId, rawKey) => parentLookup.set(rawKey, mappedId));
   [...baseAccounts, ...newAccounts].forEach(a => { parentLookup.set(normalizeHeaderToken(a.id), a.id); parentLookup.set(normalizeHeaderToken(a.name), a.id); });
   newAccounts.forEach(a => {
     if (!a.parentId) return;
@@ -764,8 +806,8 @@ function smartImportAccounts(
     if (headerInfo.typeIndex !== undefined && headerInfo.typeIndex >= 0) detectedColumns.push(`Account Type: ${headers[headerInfo.typeIndex]}`);
     if (headerInfo.codeIndex !== undefined && headerInfo.codeIndex >= 0) detectedColumns.push(`Account Code: ${headers[headerInfo.codeIndex]}`);
     if (headerInfo.openingIndex !== undefined && headerInfo.openingIndex >= 0) detectedColumns.push(`Opening Balance: ${headers[headerInfo.openingIndex]}`);
-    if (headerInfo.openingIndex === undefined && headerInfo.debitIndex !== undefined && headerInfo.debitIndex >= 0) detectedColumns.push(`Opening Debit: ${headers[headerInfo.debitIndex]}`);
-    if (headerInfo.openingIndex === undefined && headerInfo.creditIndex !== undefined && headerInfo.creditIndex >= 0) detectedColumns.push(`Opening Credit: ${headers[headerInfo.creditIndex]}`);
+    if ((headerInfo.openingIndex === undefined || headerInfo.openingIndex < 0) && headerInfo.debitIndex !== undefined && headerInfo.debitIndex >= 0) detectedColumns.push(`Opening Debit: ${headers[headerInfo.debitIndex]}`);
+    if ((headerInfo.openingIndex === undefined || headerInfo.openingIndex < 0) && headerInfo.creditIndex !== undefined && headerInfo.creditIndex >= 0) detectedColumns.push(`Opening Credit: ${headers[headerInfo.creditIndex]}`);
   } else detectedColumns.push('No headings required — fields inferred from row contents');
 
   return {
@@ -808,7 +850,8 @@ export function nextAvailableCode(code: string, usedIds: string[]): string {
 export function shiftAccountsForInsertion(
   accountsList: CoaAccount[],
   insertCode: string,
-  accountType?: string
+  accountType?: string,
+  parentId?: string
 ): { accounts: CoaAccount[]; shiftedCount: number; mapping: Map<string, string> } {
   const match = String(insertCode).match(/^(.*?)(\d+)$/);
   if (!match) return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
@@ -817,15 +860,17 @@ export function shiftAccountsForInsertion(
   const insertNumber = parseInt(match[2], 10);
   const codePattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`);
 
-  // IMPORTANT: insertion/resequencing is limited to the Account Type where the
-  // new account belongs. Inserting a Liability account must never renumber
-  // Assets, Equity, Revenue, Costs, or Expenses.
+  // Limit insertion/resequencing to non-header siblings in the same Account Type
+  // (and same parentId when supplied) so fixed hierarchy headers are never shifted.
   const targetType = (accountType || '').trim().toLowerCase();
+  const targetParent = parentId !== undefined ? String(parentId || '') : null;
   const mapping = new Map<string, string>();
   let shiftedCount = 0;
 
   for (const account of accountsList) {
+    if (account.isHeader) continue;
     if (targetType && String(account.type || '').trim().toLowerCase() !== targetType) continue;
+    if (targetParent !== null && String(account.parentId || '') !== targetParent) continue;
 
     const accountCode = String(account.id);
     const accountMatch = accountCode.match(codePattern);
@@ -836,12 +881,25 @@ export function shiftAccountsForInsertion(
 
     const width = accountMatch[1].length;
     const newNumber = number + 1;
+    // Prevent 6-digit numeric overflow (e.g. 999999 -> 1000000).
+    if (!prefix && width === 6 && newNumber > 999999) {
+      return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
+    }
     const newCode = `${prefix}${String(newNumber).padStart(width, '0')}`;
     mapping.set(accountCode, newCode);
     shiftedCount += 1;
   }
 
   if (mapping.size === 0) return { accounts: accountsList, shiftedCount: 0, mapping };
+
+  // Abort if any shifted code collides with an unshifted account (e.g. a header or another type).
+  const beingShiftedAway = new Set(mapping.keys());
+  const allIds = new Set(accountsList.map(a => String(a.id)));
+  for (const newCode of mapping.values()) {
+    if (allIds.has(newCode) && !beingShiftedAway.has(newCode)) {
+      return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
+    }
+  }
 
   const shiftedAccounts = accountsList.map(account => ({
     ...account,
@@ -897,13 +955,14 @@ export function closeCodeGaps(
 ): { accounts: CoaAccount[]; renames: Map<string, string> } {
   const renames = new Map<string, string>();
 
-  // Group by (account type, non-numeric code prefix) so we never renumber
-  // across types or across different alphanumeric prefixes.
+  // Group by (account type, parentId, non-numeric code prefix) and skip headers
+  // so we never renumber fixed hierarchy nodes or mix sibling branches.
   const groups = new Map<string, Array<{ account: CoaAccount; prefix: string; num: number; width: number }>>();
   for (const account of accountsList) {
+    if (account.isHeader) continue;
     const match = String(account.id).match(/^(.*?)(\d+)$/);
     if (!match) continue; // purely non-numeric codes can't be gap-closed
-    const key = `${String(account.type || '').trim().toLowerCase()}||${match[1]}`;
+    const key = `${String(account.type || '').trim().toLowerCase()}||${String(account.parentId || '')}||${match[1]}`;
     const entry = { account, prefix: match[1], num: parseInt(match[2], 10), width: match[2].length };
     const g = groups.get(key) || [];
     g.push(entry);
@@ -935,6 +994,16 @@ export function closeCodeGaps(
   }
 
   if (renames.size === 0) return { accounts: accountsList, renames };
+
+  const beingRenamedAway = new Set(renames.keys());
+  const allIds = new Set(accountsList.map(a => String(a.id)));
+  const seenTargets = new Set<string>();
+  for (const newCode of renames.values()) {
+    if (seenTargets.has(newCode) || (allIds.has(newCode) && !beingRenamedAway.has(newCode))) {
+      return { accounts: accountsList, renames: new Map() };
+    }
+    seenTargets.add(newCode);
+  }
 
   const remapped = accountsList.map(account => ({
     ...account,
@@ -996,13 +1065,13 @@ function fixedHierarchyParent(account: CoaAccount, fixedAccounts: CoaAccount[], 
   const type = normalizeUploadedType(account.type).type;
   const targetNames: string[] = [];
   if (type === 'Asset') {
-    const longTerm = /(long.?term|non.?current|property|plant|equipment|building|land|vehicle|intangible|investment property|biological asset.*long)/i.test(title);
+    const longTerm = /(long.?term|non.?current|property|plant|equipment|building|land|vehicle|machinery|furniture|fixture|computer|software|intangible|investment property|biological asset.*long)/i.test(title);
     if (longTerm) {
-      if (/financial asset|investment|bond|long.?term receivable/i.test(title)) targetNames.push('FINANCIAL ASSETS LONG-TERM');
-      else if (/investment property/i.test(title)) targetNames.push('INVESTMENT PROPERTY');
-      else if (/property|plant|equipment|building|land|vehicle/i.test(title)) targetNames.push('PROPERTY, PLANT AND EQUIPMENTS');
+      if (/investment property/i.test(title)) targetNames.push('INVESTMENT PROPERTY');
+      else if (/financial asset|investment|bond|long.?term receivable/i.test(title)) targetNames.push('FINANCIAL ASSETS LONG-TERM');
+      else if (/intangible|patent|copyright|software|trademark|goodwill/i.test(title)) targetNames.push('INTANGIBLE ASSETS');
+      else if (/property|plant|equipment|building|land|vehicle|machinery|furniture|fixture|computer/i.test(title)) targetNames.push('PROPERTY, PLANT AND EQUIPMENTS');
       else if (/biological/i.test(title)) targetNames.push('BIOLOGICAL ASSETS - LONG-TERM');
-      else if (/intangible|patent|copyright|software|trademark/i.test(title)) targetNames.push('INTANGIBLE ASSETS');
       targetNames.push('OTHER NONCURRENT ASSETS', 'NONCURRENT ASSETS');
     } else {
       if (/cash|bank|petty cash/i.test(title)) targetNames.push('CASH AND CASH EQUIVALENTS');
@@ -1019,8 +1088,8 @@ function fixedHierarchyParent(account: CoaAccount, fixedAccounts: CoaAccount[], 
       if (/borrow|loan|note payable|mortgage/i.test(title)) targetNames.push('LONG-TERM BORROWINGS');
       targetNames.push('OTHER NONCURRENT LIABILITIES', 'NONCURRENT LIABLITIES', 'NONCURRENT LIABILITIES');
     } else {
-      if (/payable|trade creditor|accounts payable/i.test(title)) targetNames.push('TRADE AND OTHER PAYABLES');
-      else if (/accru|salary payable|wages payable|interest payable/i.test(title)) targetNames.push('ACCRUED EXPENSES');
+      if (/accru|salary payable|wages payable|interest payable/i.test(title)) targetNames.push('ACCRUED EXPENSES');
+      else if (/payable|trade creditor|accounts payable/i.test(title)) targetNames.push('TRADE AND OTHER PAYABLES');
       targetNames.push('OTHER CURRENT LIABILITIES', 'CURRENT LIABILITIES');
     }
     targetNames.push('LIABILTIES', 'LIABILITIES');
@@ -1072,7 +1141,7 @@ const STATEMENT_SECTION_KEYS = new Set(
 );
 function onlyPostableUploadedAccounts(imported: CoaAccount[], fixedAccounts: CoaAccount[]): CoaAccount[] {
   const nonContraParentIds = new Set(
-    imported.filter(a => a.parentId && !ACCUM_DEP_RE.test(a.name)).map(a => a.parentId)
+    imported.filter(a => a.parentId && !isContraAssetSubAccount(a)).map(a => a.parentId)
   );
   return imported.filter(account => {
     // Only statement-section (1st hierarchy) headings and cost-section headers are
@@ -1090,8 +1159,8 @@ function onlyPostableUploadedAccounts(imported: CoaAccount[], fixedAccounts: Coa
 // --- PPE contra-account (Accumulated Depreciation) auto-creation + lapsing schedule auto-population ---
 const PPE_GROUP_RE = /property.*plant.*equip/i;
 const LAND_RE = /(^|\s)land(\s|$)/i;
-const LAND_IMPROVEMENT_RE = /land\s+improv/i;
-const CIP_RE = /construction\s+in\s+progress|cip/i;
+const LAND_IMPROVEMENT_RE = /\bland\s+improv/i;
+const CIP_RE = /\bconstruction\s+in\s+progress\b|\bcip\b/i;
 const ACCUM_DEP_RE = /accumulated\s*dep/i;
 
 /** Find the Property, Plant & Equipment group account id in the fixed chart. */
@@ -1106,10 +1175,10 @@ function defaultUsefulLifeYears(name: string): number {
   if (!LAND_IMPROVEMENT_RE.test(n) && (LAND_RE.test(n) || n === 'land')) return 0;
   if (LAND_IMPROVEMENT_RE.test(n)) return 15;
   if (/building|warehouse|bldg/.test(n)) return 25;
-  if (/vehicle|transport|car|motor|truck|van|service vehicle/.test(n)) return 5;
-  if (/machinery|machine|equipment|equip|factory/.test(n)) return 10;
-  if (/furniture|fixture/.test(n)) return 5;
   if (/software|computer|laptop|it equipment/.test(n)) return 3;
+  if (/vehicle|transport|car|motor|truck|van|service vehicle/.test(n)) return 5;
+  if (/furniture|fixture/.test(n)) return 5;
+  if (/machinery|machine|equipment|equip|factory/.test(n)) return 10;
   return 5;
 }
 
@@ -1151,7 +1220,7 @@ function findMatchingPpeContra(ppeAccount: CoaAccount, list: CoaAccount[]): CoaA
   if (byParent) return byParent;
   return list.find(a => {
     if (String(a.id) === String(ppeAccount.id) || !ACCUM_DEP_RE.test(a.name)) return false;
-    const stripped = a.name.trim().toLowerCase().replace(/^accumulated\s*depreciation\s*[-–—:]\s*/i, '').trim();
+    const stripped = a.name.trim().toLowerCase().replace(/^accumulated\s*dep(?:reciation|\.)?\s*[-–—:]\s*/i, '').trim();
     return stripped === assetKey;
   });
 }
@@ -1162,13 +1231,18 @@ function generatePpeContraCode(ppeAccount: CoaAccount, allAccounts: CoaAccount[]
   const pid = String(ppeAccount.id);
   if (format === 'numeric' && /^\d{6}$/.test(pid)) {
     const pnum = Number(pid);
-    const step = pnum % 1000 === 0 ? 100 : pnum % 100 === 0 ? 10 : 1;
-    for (let i = 1; i <= 99; i++) {
-      const candidate = String(pnum + step * i).padStart(6, '0');
+    let unit = 1;
+    while (unit < 1000 && pnum % (unit * 10) === 0) unit *= 10;
+    const maxCode = Math.min(999999, pnum + Math.max(unit - 1, 9));
+    const step = unit >= 1000 ? 100 : unit >= 100 ? 10 : 1;
+    for (let i = 1; i <= 9; i++) {
+      const val = pnum + step * i;
+      if (val > maxCode) break;
+      const candidate = String(val).padStart(6, '0');
       if (!taken.has(candidate)) return candidate;
     }
-    for (let i = 1; i <= 999; i++) {
-      const candidate = String(pnum + i).padStart(6, '0');
+    for (let val = pnum + 1; val <= maxCode; val++) {
+      const candidate = String(val).padStart(6, '0');
       if (!taken.has(candidate)) return candidate;
     }
   }
@@ -1249,13 +1323,18 @@ function withPpeContraAccounts(accounts: CoaAccount[], fixedAccounts: CoaAccount
 function solvePurchaseDate(cost: number, adOpening: number, lifeYears: number, salvage: number, asOfISO: string): string {
   const depreciable = Math.max(0, (cost || 0) - (salvage || 0));
   const life = Math.max(1, lifeYears || 5);
-  if (adOpening <= 0 || depreciable <= 0) return asOfISO; // acquired this period
+  const absAd = Math.abs(adOpening || 0);
+  if (absAd <= 0 || depreciable <= 0) return asOfISO; // acquired this period
   const monthly = depreciable / (life * 12);
-  let months = Math.round(adOpening / monthly);
-  months = Math.max(0, Math.min(months, life * 12 - 1));
-  const asOf = new Date(asOfISO + 'T00:00:00');
-  const purchase = new Date(asOf.getFullYear(), asOf.getMonth() - months, 1);
-  return purchase.toISOString().split('T')[0];
+  let months = Math.round(absAd / monthly);
+  months = Math.max(0, Math.min(months, life * 12));
+  const m = asOfISO.match(/^(\d{4})-(\d{2})/);
+  const baseYear = m ? Number(m[1]) : new Date().getFullYear();
+  const baseMonth = m ? Number(m[2]) - 1 : 0; // 0-indexed
+  const totalMonths = baseYear * 12 + baseMonth - months;
+  const pYear = Math.floor(totalMonths / 12);
+  const pMonth = ((totalMonths % 12) + 12) % 12 + 1;
+  return `${pYear}-${String(pMonth).padStart(2, '0')}-01`;
 }
 
 /**
@@ -1269,32 +1348,17 @@ function buildLapsingEntriesFromPpe(
   hierarchyAccounts: CoaAccount[],
   existingEntries: Array<{ id: string; description: string }> = []
 ): Array<{ id: string; datePurchased: string; invoiceNo: string; description: string; cost: number; usefulLifeYears: number; salvageValue: number }> {
-  const ppeGroupIds = new Set(
-    hierarchyAccounts.filter(a => PPE_GROUP_RE.test(a.name)).map(a => String(a.id))
-  );
-  const ppeAccounts = postableAccounts.filter(a => {
-    if (a.type !== 'Asset' || ACCUM_DEP_RE.test(a.name)) return false;
-    if (defaultUsefulLifeYears(a.name) === 0) return false;
-    let pid: string | undefined = a.parentId;
-    for (let guard = 0; pid && guard < 10; guard++) {
-      if (ppeGroupIds.has(String(pid))) return true;
-      pid = hierarchyAccounts.find(h => String(h.id) === String(pid))?.parentId;
-    }
-    return false;
-  });
+  const combined = [...hierarchyAccounts, ...postableAccounts];
+  const ppeAccounts = postableAccounts.filter(a => isDepreciablePpeAccount(a, combined));
   if (!ppeAccounts.length) return [];
   const startOfYear = `${new Date().getFullYear()}-01-01`;
   const existingDescs = new Set(existingEntries.map(e => e.description.trim().toLowerCase()));
   const entries: ReturnType<typeof buildLapsingEntriesFromPpe> = [];
   for (const ppe of ppeAccounts) {
     if (existingDescs.has(ppe.name.trim().toLowerCase())) continue;
-    const contra = postableAccounts.find(a =>
-      String(a.parentId) === String(ppe.id) && ACCUM_DEP_RE.test(a.name)
-    ) || postableAccounts.find(a =>
-      ACCUM_DEP_RE.test(a.name) && a.name.toLowerCase().includes(ppe.name.trim().toLowerCase())
-    );
+    const contra = findMatchingPpeContra(ppe, postableAccounts);
     const cost = Number(ppe.openingBalance ?? 0);
-    const adOpening = Number(contra?.openingBalance ?? 0);
+    const adOpening = Math.abs(Number(contra?.openingBalance ?? 0));
     const life = defaultUsefulLifeYears(ppe.name);
     entries.push({
       id: typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `ppe-${Date.now()}-${ppe.id}`,
@@ -1338,7 +1402,7 @@ function downloadFixedCoaTemplate(classification: 'Individual' | 'Non-Individual
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function ChartOfAccounts() {
@@ -1428,11 +1492,12 @@ export function ChartOfAccounts() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       if (showUploadChoice && !savingUpload) {
-        setShowUploadChoice(false);
+        clearPendingUploadReview();
         setReviewSearch('');
         setReviewTypeFilter('All');
       } else if (isAdding && !savingAdd) {
         setIsAdding(false);
+        resetAddForm();
       } else if (editingId !== null && !savingEdit) {
         setEditingId(null);
       }
@@ -1501,8 +1566,12 @@ export function ChartOfAccounts() {
     if (!canCoaAction('manage')) { showToast('Your profile does not have permission to manage Chart of Accounts columns.'); return; }
     const colToDelete = coaColumns.find(c => c.id === id);
     if (!colToDelete) return;
+    if (colToDelete.isSystem) {
+      showToast(`System column "${colToDelete.name}" cannot be deleted.`);
+      return;
+    }
 
-    if (coaColumns.length <= 1) {
+    if (visibleCoaColumns.length <= 1) {
       alert("You can't delete the last remaining column. Add another column first.");
       return;
     }
@@ -1542,16 +1611,8 @@ export function ChartOfAccounts() {
     };
   }, [presetsRef]);
 
-  // Adjust normal side automatically when type changes in adding form
-  useEffect(() => {
-    setNewNormalSide(getNormalSide(newType));
-    setNewParentId('');
-  }, [newType]);
-
-  // Adjust normal side automatically when type changes in editing form
-  useEffect(() => {
-    setEditNormalSide(getNormalSide(editType));
-  }, [editType]);
+  // Normal side & parent updates are handled directly inside the Type/Parent
+  // onChange handlers so opening Add Sub-Account or Edit never clobbers contra normalSide.
 
   // NOTE: accounts/derived useMemo hooks below must run on every render (never
   // after an early `return`) or React throws "Rendered more/fewer hooks than
@@ -1568,7 +1629,8 @@ export function ChartOfAccounts() {
     accounts = defaultAccountsFor(
       currentClient?.taxpayerClassification,
       currentClient?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
-      currentClient?.industry
+      currentClient?.industry,
+      currentClient?.vatRegistrationType
     );
   } else {
     // Database row order is not guaranteed after insert/refresh. Keep the
@@ -1639,10 +1701,12 @@ export function ChartOfAccounts() {
   const editParentCandidates = useMemo(() => {
     if (!editingId) return [];
     
-    // Find all descendants of current edited account to prevent circular links
-    const getDescendants = (id: string): string[] => {
-      const children = accounts.filter(a => a.parentId === id);
-      return [...children.map(c => c.id), ...children.flatMap(c => getDescendants(c.id))];
+    // Find all descendants of current edited account to prevent circular links (cycle-safe)
+    const getDescendants = (id: string, visited = new Set<string>()): string[] => {
+      if (visited.has(id)) return [];
+      visited.add(id);
+      const children = accounts.filter(a => a.parentId === id && !visited.has(a.id));
+      return [...children.map(c => c.id), ...children.flatMap(c => getDescendants(c.id, visited))];
     };
     
     const excludedIds = [editingId, ...getDescendants(editingId)];
@@ -1698,7 +1762,7 @@ export function ChartOfAccounts() {
     });
   };
   const allCollapsibleIds = Array.from(childrenByParent.keys());
-  const allParentsCollapsed = allCollapsibleIds.length > 0 && collapsedAccountIds.size >= allCollapsibleIds.length;
+  const allParentsCollapsed = allCollapsibleIds.length > 0 && allCollapsibleIds.every(id => collapsedAccountIds.has(id));
   const toggleCollapseAll = () => {
     if (allParentsCollapsed) setCollapsedAccountIds(new Set());
     else setCollapsedAccountIds(new Set(allCollapsibleIds));
@@ -1898,9 +1962,12 @@ export function ChartOfAccounts() {
     // never renumbers Liabilities, and alphanumeric codes (COH-1000) stay within
     // their own prefix family.
     const deletedType = String(deleted.type || '').toLowerCase();
+    const deletedParent = String(deleted.parentId || '');
     const group = accountsList
       .filter(a =>
+        !a.isHeader &&
         String(a.type || '').toLowerCase() === deletedType &&
+        String(a.parentId || '') === deletedParent &&
         String(a.id).startsWith(prefix) &&
         /\d+$/.test(String(a.id))
       )
@@ -1934,7 +2001,7 @@ export function ChartOfAccounts() {
     // account that is NOT itself being renamed away, abort the renumber.
     const beingRenamedAway = new Set(renames.keys());
     for (const newCode of renames.values()) {
-      const occupant = accountsList.find(a => String(a.id) === newCode);
+      const occupant = accountsList.find(a => String(a.id) !== deletedId && String(a.id) === newCode);
       if (occupant && !beingRenamedAway.has(String(occupant.id))) {
         return { accounts: accountsList, renames: new Map() };
       }
@@ -1953,16 +2020,24 @@ export function ChartOfAccounts() {
     return { accounts: shifted, renames };
   };
 
-  const applyPreset = (format: 'numeric' | 'alphanumeric') => {
+  const applyPreset = async (format: 'numeric' | 'alphanumeric') => {
     if (!canCoaAction('manage')) { showToast('Your profile does not have permission to reset or reformat the Chart of Accounts.'); return; }
-    if (accounts.length > 0) {
+    if (postedAccountIds.size > 0) {
+      if (!confirm(
+        `Warning: This client already has posted transactions in ${postedAccountIds.size} account(s).\n\n` +
+        `Replacing the Chart of Accounts with the ${format} preset may orphan existing GL postings.\n\n` +
+        `Proceed anyway?`
+      )) {
+        return;
+      }
+    } else if (accounts.length > 0) {
       if (!confirm(`Are you sure you want to replace all your accounts with the ${format} preset? This will delete all custom accounts.`)) {
         return;
       }
     }
     const newDefaults = defaultAccountsFor(currentClient?.taxpayerClassification, format, currentClient?.industry, currentClient?.vatRegistrationType);
-    handleSaveAccounts(newDefaults, format);
-    setShowPresets(false);
+    const saved = await handleSaveAccounts(newDefaults, format);
+    if (saved) setShowPresets(false);
   };
 
   const suggestChildCode = (parentId: string, kind: 'postable' | 'group'): string => {
@@ -2014,9 +2089,18 @@ export function ChartOfAccounts() {
 
     let workingAccounts = accounts;
     let resolvedParentId = newParentId || undefined;
+    let insertRenames: Array<[string, string]> = [];
     const conflicting = accounts.find(a => a.id === cleanCode);
     if (conflicting) {
-      const preview = shiftAccountsForInsertion(accounts, cleanCode, newType);
+      if (lockedHierarchyIds.has(conflicting.id)) {
+        showToast(FIXED_HIERARCHY_MESSAGE);
+        return;
+      }
+      const preview = shiftAccountsForInsertion(accounts, cleanCode, newType, conflicting.parentId);
+      if (preview.shiftedCount === 0) {
+        showToast(`Account code "${cleanCode}" is already used by "${conflicting.name}" and cannot be shifted automatically. Please choose another code.`);
+        return;
+      }
       const proceed = confirm(
         `Account code "${cleanCode}" is already used by "${conflicting.name}".\n\n` +
         `Insert the new account at "${cleanCode}" and move ${preview.shiftedCount} existing account${preview.shiftedCount === 1 ? '' : 's'} forward by one code?`
@@ -2024,6 +2108,10 @@ export function ChartOfAccounts() {
       if (!proceed) return;
 
       workingAccounts = preview.accounts;
+      // Cascade JV renames in descending code order so 2002->2003 runs before 2001->2002.
+      insertRenames = Array.from(preview.mapping.entries()).sort((a, b) =>
+        b[0].localeCompare(a[0], undefined, { numeric: true })
+      );
       if (resolvedParentId) resolvedParentId = preview.mapping.get(resolvedParentId) || resolvedParentId;
     }
 
@@ -2031,8 +2119,8 @@ export function ChartOfAccounts() {
       showToast('A hierarchy group must have a parent: pick a 1st-level section or 2nd-level group.');
       return;
     }
-    const isGroupHeader = newAccountKind === 'group' && resolvedParentId
-      && /^\d{6}$/.test(String(resolvedParentId)) && Number(resolvedParentId) % 100000 === 0;
+    const parentNode = resolvedParentId ? workingAccounts.find(a => a.id === resolvedParentId) : undefined;
+    const isGroupHeader = newAccountKind === 'group' && Boolean(parentNode) && !parentNode?.parentId;
 
     const customFields: Record<string, any> = {};
     Object.keys(newCustomValues).forEach(key => {
@@ -2040,10 +2128,12 @@ export function ChartOfAccounts() {
     });
 
     const trimmedOpening = newOpeningBalance.trim();
-    const parsedOpening = parseFloat(trimmedOpening);
-    const openingBal = newAccountKind === 'postable' && trimmedOpening !== '' && Number.isFinite(parsedOpening)
-      ? parsedOpening
-      : undefined;
+    const parsedOpening = parseOpeningBalanceValue(trimmedOpening);
+    if (newAccountKind === 'postable' && trimmedOpening !== '' && parsedOpening === undefined) {
+      showToast('Opening Balance must be a valid number.');
+      return;
+    }
+    const openingBal = newAccountKind === 'postable' && trimmedOpening !== '' ? parsedOpening : undefined;
 
     const newAccount: CoaAccount = {
       id: cleanCode,
@@ -2071,6 +2161,9 @@ export function ChartOfAccounts() {
     try {
       const saved = await handleSaveAccounts(updatedAccounts);
       if (!saved) return;
+      for (const [from, to] of insertRenames) {
+        await renameVoucherLinesAccountId(from, to);
+      }
       if (autoCreatedContra) {
         showToast(`Added "${cleanName}" with contra sub-account "${autoCreatedContra.name}" (${autoCreatedContra.id}).`);
       }
@@ -2109,7 +2202,7 @@ export function ChartOfAccounts() {
       const changed = edited.find(account => account.id === accountId);
       // If an account was moved out of PPE, drop any zero-balance auto-linked contra sub-account beneath it.
       const cleaned = changed && !isDepreciablePpeAccount(changed, [...edited, ...reviewFixedAccounts])
-        ? edited.filter(a => !(String(a.parentId) === String(accountId) && ACCUM_DEP_RE.test(a.name) && !(Number(a.openingBalance) > 0)))
+        ? edited.filter(a => !(String(a.parentId) === String(accountId) && ACCUM_DEP_RE.test(a.name) && Math.abs(Number(a.openingBalance) || 0) < 0.005))
         : edited;
       const regrouped = changed
         ? [...cleaned.filter(account => account.id !== accountId), changed]
@@ -2127,18 +2220,39 @@ export function ChartOfAccounts() {
   const updatePendingReviewCategory = (accountId: string, parentId: string) => {
     const reviewFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
     const reviewFixedAccounts = defaultAccountsFor(currentClient?.taxpayerClassification, reviewFormat, currentClient?.industry, currentClient?.vatRegistrationType);
-    let addedContraForName: string | null = null;
+    const chosenOpt = reviewCategoryOptions.find(o => String(o.id) === String(parentId));
+    const currentRow = pendingReviewAccounts.find(a => a.id === accountId);
+    const willBecomeDepreciablePpe = Boolean(
+      currentRow &&
+      isDepreciablePpeAccount(
+        {
+          ...currentRow,
+          parentId: parentId || undefined,
+          type: chosenOpt ? chosenOpt.type : currentRow.type,
+          normalSide: chosenOpt ? inferNormalSide(chosenOpt.type, currentRow.name) : currentRow.normalSide,
+        },
+        [...pendingReviewAccounts, ...reviewFixedAccounts]
+      ) &&
+      !findMatchingPpeContra(currentRow, pendingReviewAccounts)
+    );
     setPendingReviewAccounts(prev => {
-      const updated = prev.map(account => account.id === accountId ? { ...account, parentId: parentId || undefined } : account);
+      const updated = prev.map(account => {
+        if (account.id !== accountId) return account;
+        const nextType = chosenOpt ? chosenOpt.type : account.type;
+        const typeChanged = chosenOpt && nextType !== account.type;
+        const base: CoaAccount = {
+          ...account,
+          parentId: parentId || undefined,
+          ...(typeChanged ? { type: nextType, normalSide: inferNormalSide(nextType, account.name) } : {}),
+        };
+        return typeChanged ? moveBalanceForType(base) : base;
+      });
       const target = updated.find(a => a.id === accountId);
       // If moved OUT of PPE, remove any zero-balance auto-linked Accumulated Depreciation sub-account beneath it.
       const cleaned = target && !isDepreciablePpeAccount(target, [...updated, ...reviewFixedAccounts])
-        ? updated.filter(a => !(String(a.parentId) === String(accountId) && ACCUM_DEP_RE.test(a.name) && !(Number(a.openingBalance) > 0)))
+        ? updated.filter(a => !(String(a.parentId) === String(accountId) && ACCUM_DEP_RE.test(a.name) && Math.abs(Number(a.openingBalance) || 0) < 0.005))
         : updated;
       const withContra = withPpeContraAccounts(cleaned, reviewFixedAccounts);
-      if (withContra.contraAdded > 0 && target) {
-        addedContraForName = target.name.trim();
-      }
       return recodeReviewWithHierarchy(
         withContra.accounts,
         reviewFixedAccounts,
@@ -2146,8 +2260,8 @@ export function ChartOfAccounts() {
         reviewCategoryOptions
       ).postable;
     });
-    if (addedContraForName) {
-      showToast(`Auto-created sub-account "Accumulated Depreciation - ${addedContraForName}".`);
+    if (willBecomeDepreciablePpe && currentRow) {
+      showToast(`Auto-created sub-account "Accumulated Depreciation - ${currentRow.name.trim()}".`);
     }
   };
 
@@ -2164,7 +2278,7 @@ export function ChartOfAccounts() {
       const moveFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
       return recodeReviewWithHierarchy(
         next,
-        defaultAccountsFor(currentClient?.taxpayerClassification, moveFormat, currentClient?.industry),
+        defaultAccountsFor(currentClient?.taxpayerClassification, moveFormat, currentClient?.industry, currentClient?.vatRegistrationType),
         moveFormat,
         reviewCategoryOptions
       ).postable;
@@ -2203,7 +2317,8 @@ export function ChartOfAccounts() {
       const fixedAccounts = defaultAccountsFor(
         currentClient?.taxpayerClassification,
         format,
-        currentClient?.industry
+        currentClient?.industry,
+        currentClient?.vatRegistrationType
       );
       const analysis = smartImportAccounts(rawRows, coaColumns, format, fixedAccounts);
       const postableAccounts = onlyPostableUploadedAccounts(analysis.accounts, fixedAccounts);
@@ -2213,7 +2328,7 @@ export function ChartOfAccounts() {
         const taxpayerType = isIndividualTaxpayer(currentClient?.taxpayerClassification)
           ? (normalizedType === 'Equity' ? 'Capital' : normalizedType)
           : (normalizedType === 'Capital' ? 'Equity' : normalizedType);
-        const normalizedAccount = { ...account, type: taxpayerType, normalSide: getNormalSide(taxpayerType) };
+        const normalizedAccount = { ...account, type: taxpayerType, normalSide: account.normalSide || inferNormalSide(taxpayerType, account.name) };
         return {
           ...normalizedAccount,
           parentId: fixedHierarchyParent(normalizedAccount, fixedAccounts, resolveCoaTemplateBusinessType(currentClient?.industry)),
@@ -2278,7 +2393,7 @@ export function ChartOfAccounts() {
         .filter(item => {
           if (item.id === accountId) return false;
           // Drop zero-balance auto-linked contra sub-accounts when their parent PPE row is removed
-          if (String(item.parentId) === String(accountId) && ACCUM_DEP_RE.test(item.name) && !(Number(item.openingBalance) > 0)) {
+          if (String(item.parentId) === String(accountId) && ACCUM_DEP_RE.test(item.name) && Math.abs(Number(item.openingBalance) || 0) < 0.005) {
             return false;
           }
           return true;
@@ -2296,9 +2411,7 @@ export function ChartOfAccounts() {
   // the source of truth; codes are regenerated one final time for Merge mode.
   const applyPendingUpload = async (overwrite: boolean) => {
     if (savingUpload) return;
-    const reviewAccounts = pendingReviewAccounts.length
-      ? pendingReviewAccounts
-      : (pendingUploadAnalysis?.accounts || []);
+    const reviewAccounts = pendingReviewAccounts;
     if (!reviewAccounts.length) {
       showToast('No accounts to apply.');
       return;
@@ -2341,9 +2454,13 @@ export function ChartOfAccounts() {
         return false;
       };
       const businessType = resolveCoaTemplateBusinessType(currentClient?.industry);
+      const existingById = new Map(accounts.map(a => [String(a.id), a]));
       const baseAccounts = overwrite
         ? fixedAccounts
-        : [...fixedAccounts.filter(def => !underDroppedGroup(def)), ...accounts.filter(existing => !fixedAccounts.some(def => String(def.id) === String(existing.id)))];
+        : [
+            ...fixedAccounts.filter(def => !underDroppedGroup(def)).map(def => existingById.get(String(def.id)) || def),
+            ...accounts.filter(existing => !fixedAccounts.some(def => String(def.id) === String(existing.id))),
+          ];
 
       const reviewAccountIds = new Set(reviewAccounts.map(a => String(a.id)));
       const categorisedRaw = reviewAccounts
@@ -2391,12 +2508,17 @@ export function ChartOfAccounts() {
       }
 
       const existingKeys = new Set(keptBase.map(a => `${fixedTitleKey(a.name)}::${a.parentId || ''}`));
-      const uniqueFinalAccounts = finalAccounts.filter(a => {
+      const keptIds = new Set(keptBase.map(a => String(a.id)));
+      const uniqueFinalAccounts: CoaAccount[] = [];
+      for (const a of finalAccounts) {
         const key = `${fixedTitleKey(a.name)}::${a.parentId || ''}`;
-        if (existingKeys.has(key)) return false;
+        if (existingKeys.has(key)) continue;
+        // Skip orphaned contra sub-account if its parent PPE row was dropped as a duplicate.
+        if (a.parentId && isContraAssetSubAccount(a) && !keptIds.has(String(a.parentId))) continue;
         existingKeys.add(key);
-        return true;
-      });
+        keptIds.add(String(a.id));
+        uniqueFinalAccounts.push(a);
+      }
 
       const analysis = pendingUploadAnalysis;
       // Persist BEFORE closing the modal so a failed save never discards the user's review edits.
@@ -2453,18 +2575,33 @@ export function ChartOfAccounts() {
       return;
     }
 
-    const hasChildren = accounts.some(a => a.parentId === id);
+    const childAccounts = accounts.filter(a => a.parentId === id);
+    const hasChildren = childAccounts.length > 0;
+    const autoRemoveContraIds = new Set(
+      childAccounts
+        .filter(c =>
+          isContraAssetSubAccount(c) &&
+          !postedAccountIds.has(String(c.id)) &&
+          Math.abs(Number(c.openingBalance) || 0) < 0.005
+        )
+        .map(c => c.id)
+    );
+    const remainingChildren = childAccounts.filter(c => !autoRemoveContraIds.has(c.id));
     const closeGap = hierarchyNodeIds.has(id)
       ? { accounts, renames: new Map<string, string>() }
-      : shiftDownAfterDeletion(accounts, id);
+      : shiftDownAfterDeletion(accounts.filter(a => !autoRemoveContraIds.has(a.id)), id);
     const renames = closeGap.renames;
     const shiftedAccounts = renames.size > 0
       ? closeGap.accounts
-      : accounts.filter(a => a.id !== id).map(a => a.parentId === id ? { ...a, parentId: undefined } : a);
+      : accounts
+          .filter(a => a.id !== id && !autoRemoveContraIds.has(a.id))
+          .map(a => a.parentId === id ? { ...a, parentId: undefined } : a);
 
     let question = "Are you sure you want to delete this account?";
-    if (hasChildren) {
+    if (remainingChildren.length > 0) {
       question = "Warning: This account has sub-accounts! Deleting this main account will make its sub-accounts top-level main accounts. Are you sure you want to proceed?";
+    } else if (hasChildren && autoRemoveContraIds.size > 0) {
+      question = "Are you sure you want to delete this PPE account along with its zero-balance Accumulated Depreciation contra sub-account?";
     }
     if (renames.size > 0) {
       question += `\n\nDeleting it will also renumber ${renames.size} following account code(s) to close the gap — linked journal voucher lines will be updated automatically.`;
@@ -2508,6 +2645,10 @@ export function ChartOfAccounts() {
 
       const conflicting = accounts.find(a => a.id === cleanCode && a.id !== oldId);
       if (conflicting) {
+        if (lockedHierarchyIds.has(conflicting.id)) {
+          showToast(FIXED_HIERARCHY_MESSAGE);
+          return;
+        }
         const shiftedCode = nextAvailableCode(cleanCode, accounts.map(a => a.id));
         const proceed = confirm(
           `Account code "${cleanCode}" is already used by "${conflicting.name}".\n\n` +
@@ -2525,11 +2666,21 @@ export function ChartOfAccounts() {
       renames.push([oldId, cleanCode]);
     }
 
+    if (resolvedParentId && (resolvedParentId === oldId || resolvedParentId === cleanCode || !editParentCandidates.some(c => c.id === editParentId))) {
+      showToast('Invalid parent account selection (would create a circular hierarchy).');
+      return;
+    }
+
     const trimmedOpening = editOpeningBalance.trim();
-    const parsedOpening = parseFloat(trimmedOpening);
-    const openingBalance = trimmedOpening !== ''
-      ? (Number.isFinite(parsedOpening) ? parsedOpening : 0)
-      : undefined;
+    const parsedOpening = parseOpeningBalanceValue(trimmedOpening);
+    if (trimmedOpening !== '' && parsedOpening === undefined) {
+      showToast('Opening Balance must be a valid number.');
+      return;
+    }
+    const openingBalance = trimmedOpening !== '' ? parsedOpening : undefined;
+
+    const prevAccount = accounts.find(a => a.id === oldId);
+    const prevContraTitle = prevAccount ? `Accumulated Depreciation - ${prevAccount.name.trim()}`.toLowerCase() : '';
 
     const updatedAccounts = workingAccounts.map(a => {
       if (a.id === oldId) {
@@ -2562,11 +2713,33 @@ export function ChartOfAccounts() {
 
     const editedAccount = updatedAccounts.find(a => a.id === cleanCode);
     let autoCreatedContra: CoaAccount | null = null;
-    const finalUpdatedAccounts = [...updatedAccounts];
-    if (editedAccount && isDepreciablePpeAccount(editedAccount, finalUpdatedAccounts) && !findMatchingPpeContra(editedAccount, finalUpdatedAccounts)) {
-      const coaFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
-      autoCreatedContra = buildPpeContraSubAccount(editedAccount, finalUpdatedAccounts, coaFormat);
-      finalUpdatedAccounts.push(autoCreatedContra);
+    let finalUpdatedAccounts = updatedAccounts.map(a => {
+      // Sync linked contra sub-account name if the parent PPE asset was renamed.
+      if (
+        editedAccount &&
+        prevAccount &&
+        prevAccount.name.trim() !== cleanName &&
+        String(a.parentId) === String(cleanCode) &&
+        a.name.trim().toLowerCase() === prevContraTitle
+      ) {
+        return { ...a, name: `Accumulated Depreciation - ${cleanName}` };
+      }
+      return a;
+    });
+    if (editedAccount && isDepreciablePpeAccount(editedAccount, finalUpdatedAccounts)) {
+      if (!findMatchingPpeContra(editedAccount, finalUpdatedAccounts)) {
+        const coaFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
+        autoCreatedContra = buildPpeContraSubAccount(editedAccount, finalUpdatedAccounts, coaFormat);
+        finalUpdatedAccounts.push(autoCreatedContra);
+      }
+    } else if (editedAccount) {
+      // If moved out of PPE, drop any zero-balance unposted auto-linked contra sub-account beneath it.
+      finalUpdatedAccounts = finalUpdatedAccounts.filter(a => !(
+        String(a.parentId) === String(cleanCode) &&
+        ACCUM_DEP_RE.test(a.name) &&
+        !postedAccountIds.has(String(a.id)) &&
+        Math.abs(Number(a.openingBalance) || 0) < 0.005
+      ));
     }
 
     setSavingEdit(true);
@@ -2649,14 +2822,16 @@ export function ChartOfAccounts() {
       return `${candidate}_${suffix}`;
     };
 
-    // Recursive helper to get all descendants in stable sorted order
-    const getDescendantsRecursive = (id: string): CoaAccount[] => {
-      const children = accounts.filter(a => a.parentId === id);
+    // Recursive helper to get all descendants in stable sorted order (cycle-safe)
+    const getDescendantsRecursive = (id: string, visited = new Set<string>()): CoaAccount[] => {
+      if (visited.has(id)) return [];
+      visited.add(id);
+      const children = accounts.filter(a => a.parentId === id && !visited.has(a.id));
       const sortedChildren = [...children].sort((x, y) => x.id.localeCompare(y.id, undefined, { numeric: true }));
       const list: CoaAccount[] = [];
       sortedChildren.forEach(c => {
         list.push(c);
-        list.push(...getDescendantsRecursive(c.id));
+        list.push(...getDescendantsRecursive(c.id, visited));
       });
       return list;
     };
@@ -2768,24 +2943,29 @@ export function ChartOfAccounts() {
   // Moves an account up one position by swapping codes with the account directly above it
   // in the currently displayed (filtered) list.
   const handleMoveUp = (id: string) => {
-    const idx = filteredAccounts.findIndex(a => a.id === id);
-    if (idx <= 0) return; // already at the top or not found
-    const neighbor = filteredAccounts[idx - 1];
+    const target = displayRows.find(a => a.id === id);
+    if (!target) return;
+    const siblings = displayRows.filter(a => String(a.parentId || '') === String(target.parentId || ''));
+    const idx = siblings.findIndex(a => a.id === id);
+    if (idx <= 0) return;
+    const neighbor = siblings[idx - 1];
     if (lockedHierarchyIds.has(id) || lockedHierarchyIds.has(neighbor.id)) { showToast(FIXED_HIERARCHY_MESSAGE); return; }
     const result = performAccountSwap(id, neighbor.id);
     if (result) {
       showToast(`Moved "${result.nameA}" up.`);
-      // The swap trades two account codes; mirror it on the voucher lines.
       void swapVoucherLinesAccountId(id, neighbor.id);
     }
   };
 
-  // Moves an account down one position by swapping codes with the account directly below it
-  // in the currently displayed (filtered) list.
+  // Moves an account down one position by swapping codes with the next visible sibling
+  // sharing the same parentId.
   const handleMoveDown = (id: string) => {
-    const idx = filteredAccounts.findIndex(a => a.id === id);
-    if (idx === -1 || idx >= filteredAccounts.length - 1) return; // already at the bottom or not found
-    const neighbor = filteredAccounts[idx + 1];
+    const target = displayRows.find(a => a.id === id);
+    if (!target) return;
+    const siblings = displayRows.filter(a => String(a.parentId || '') === String(target.parentId || ''));
+    const idx = siblings.findIndex(a => a.id === id);
+    if (idx === -1 || idx >= siblings.length - 1) return;
+    const neighbor = siblings[idx + 1];
     if (lockedHierarchyIds.has(id) || lockedHierarchyIds.has(neighbor.id)) { showToast(FIXED_HIERARCHY_MESSAGE); return; }
     const result = performAccountSwap(id, neighbor.id);
     if (result) {
@@ -2807,7 +2987,10 @@ export function ChartOfAccounts() {
 
   const sumPostableDescendants = (accountId: string): number => {
     let total = 0;
+    const visited = new Set<string>();
     const walk = (id: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
       const kids = childrenByParent.get(id);
       if (!kids || kids.length === 0) {
         // Leaf = postable account — its stored balance rolls up into the group.
@@ -3473,6 +3656,10 @@ export function ChartOfAccounts() {
                         const nextType = e.target.value;
                         setNewType(nextType);
                         setNewNormalSide(inferNormalSide(nextType, newName));
+                        if (newParentId) {
+                          const p = accounts.find(a => a.id === newParentId);
+                          if (p && p.type !== nextType) setNewParentId('');
+                        }
                       }}
                       className="w-full form-input text-xs"
                     >
@@ -4008,18 +4195,24 @@ export function ChartOfAccounts() {
                                     </span>
                                   )}
                                   {account.hidden && (
-                                    <button
-                                      type="button"
-                                      onClick={async () => {
-                                        const restored = accounts.map(a => (a.id === account.id ? { ...a, hidden: false } : a));
-                                        const ok = await handleSaveAccounts(restored);
-                                        if (ok) showToast(`Restored "${account.name}"`);
-                                      }}
-                                      className="no-print inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-blue-100 dark:hover:bg-blue-900/40"
-                                      title="Click to unhide / restore account"
-                                    >
-                                      Hidden · Restore
-                                    </button>
+                                    canCoaAction('edit') ? (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const restored = accounts.map(a => (a.id === account.id ? { ...a, hidden: false } : a));
+                                          const ok = await handleSaveAccounts(restored);
+                                          if (ok) showToast(`Restored "${account.name}"`);
+                                        }}
+                                        className="no-print inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-blue-100 dark:hover:bg-blue-900/40"
+                                        title="Click to unhide / restore account"
+                                      >
+                                        Hidden · Restore
+                                      </button>
+                                    ) : (
+                                      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                        Hidden
+                                      </span>
+                                    )
                                   )}
                                 </span>
                               </td>
@@ -4085,7 +4278,7 @@ export function ChartOfAccounts() {
                                       <Lock className="w-3.5 h-3.5 shrink-0" />
                                       Fixed hierarchy
                                     </div>
-                                    {canCoaAction('create') && (
+                                    {canCoaAction('add') && (
                                       <button
                                         type="button"
                                         onClick={() => openAddSubAccount(account)}
@@ -4136,7 +4329,7 @@ export function ChartOfAccounts() {
                                     </>
                                   ) : (
                                     <>
-                                    {canCoaAction('create') && (account.isHeader || hasChildren) && (
+                                    {canCoaAction('add') && (account.isHeader || hasChildren) && (
                                       <button
                                         type="button"
                                         onClick={() => openAddSubAccount(account)}

@@ -367,7 +367,7 @@ const DEFAULT_CODE_ORDER = new Map<string, number>(
  * default COA can appear scrambled after the save/refresh cycle.
  */
 export function sortAccountsChronologically(accounts: CoaAccount[]): CoaAccount[] {
-  return [...accounts].sort((a, b) => {
+  const baseSorted = [...accounts].sort((a, b) => {
     const aId = String(a.id || '').trim();
     const bId = String(b.id || '').trim();
     const aDefaultOrder = DEFAULT_CODE_ORDER.get(aId);
@@ -391,6 +391,36 @@ export function sortAccountsChronologically(accounts: CoaAccount[]): CoaAccount[
     }
     return aId.localeCompare(bId, undefined, { numeric: true, sensitivity: 'base' });
   });
+
+  // Enforce parent-before-child ordering (cycle-safe) so shared alphanumeric
+  // codes across industries never place a sub-account ahead of its parent.
+  const idSet = new Set(baseSorted.map(a => String(a.id)));
+  const childrenByParent = new Map<string, CoaAccount[]>();
+  const roots: CoaAccount[] = [];
+  for (const acc of baseSorted) {
+    const pid = acc.parentId ? String(acc.parentId) : '';
+    if (pid && pid !== String(acc.id) && idSet.has(pid)) {
+      const list = childrenByParent.get(pid) || [];
+      list.push(acc);
+      childrenByParent.set(pid, list);
+    } else {
+      roots.push(acc);
+    }
+  }
+  const ordered: CoaAccount[] = [];
+  const visited = new Set<string>();
+  const visit = (acc: CoaAccount) => {
+    const id = String(acc.id);
+    if (visited.has(id)) return;
+    visited.add(id);
+    ordered.push(acc);
+    const kids = childrenByParent.get(id);
+    if (kids) kids.forEach(visit);
+  };
+  roots.forEach(visit);
+  // Append any remaining accounts involved in a cycle without dropping rows.
+  baseSorted.forEach(visit);
+  return ordered;
 }
 function toAccounts(seeds: AccountSeed[], format: 'numeric' | 'alphanumeric'): CoaAccount[] {
   // Build a code map so parentId references resolve in the selected format.
@@ -497,7 +527,16 @@ export function getDefaultAccountsForIndustry(
  */
 export function getPostableCoaAccounts(accounts: CoaAccount[] | null | undefined): CoaAccount[] {
   if (!accounts?.length) return [];
-  const parentIds = new Set(accounts.map(account => account.parentId).filter((id): id is string => Boolean(id)).map(String));
+  // Contra-asset sub-accounts (e.g. Accumulated Depreciation) sit directly
+  // beneath their parent PPE asset; the parent PPE asset itself remains postable.
+  const isContraSub = (account: CoaAccount): boolean =>
+    /accumulated\s*dep/i.test(String(account.name || '')) ||
+    (String(account.type || '').toLowerCase() === 'asset' && account.normalSide === 'credit');
+  const parentIds = new Set(
+    accounts
+      .filter(account => Boolean(account.parentId) && !isContraSub(account))
+      .map(account => String(account.parentId))
+  );
   return accounts.filter(account =>
     !account.hidden && account.isHeader !== true && !parentIds.has(String(account.id))
   );
@@ -518,8 +557,13 @@ export function glOpeningBalance(account?: { type?: string; openingBalance?: num
   return Number(account.openingBalance) || 0;
 }
 export function getNormalSide(type: string): 'debit' | 'credit' {
-  const t = type.toLowerCase();
-  if (t === 'asset' || t === 'assets' || t === 'expense' || t === 'expenses' || t === 'costs' || t === 'cost' || t === 'other expense') {
+  const t = String(type || '').toLowerCase().trim();
+  if (
+    t === 'asset' || t === 'assets' ||
+    t === 'expense' || t === 'expenses' ||
+    t === 'costs' || t === 'cost' || t === 'cost of sales' ||
+    t === 'other expense' || t === 'other expenses'
+  ) {
     return 'debit';
   }
   return 'credit';
@@ -527,14 +571,14 @@ export function getNormalSide(type: string): 'debit' | 'credit' {
 /**
  * Contra-aware normal side helper. Preserves debit/credit normal sides for
  * PAS/PFRS/SEC contra accounts (Accumulated Depreciation, Accumulated Amortization,
- * Allowance for Doubtful Accounts, Sales Returns/Discounts, Owner's Drawings,
- * Treasury Shares, Dividends Declared).
+ * Allowance for Doubtful Accounts, Sales Returns/Discounts, Purchase Returns/Discounts,
+ * Owner's Drawings, Treasury Shares, Dividends Declared).
  */
 export function inferNormalSide(type: string, accountName?: string): 'debit' | 'credit' {
   const base = getNormalSide(type);
   const name = String(accountName || '').toLowerCase();
   if (!name) return base;
-  const t = type.toLowerCase();
+  const t = String(type || '').toLowerCase().trim();
   if ((t === 'asset' || t === 'assets') && /accumulated\s+(depreciation|amortization|depletion|impairment)|allowance\s+for\s+(doubtful|credit\s+loss|bad\s+debt|impairment)/.test(name)) {
     return 'credit';
   }
@@ -546,6 +590,9 @@ export function inferNormalSide(type: string, accountName?: string): 'debit' | '
   }
   if ((t === 'revenue' || t === 'revenues' || t === 'sales' || t === 'income') && /\b(return|returns|allowance|allowances|discount|discounts)\b/.test(name)) {
     return 'debit';
+  }
+  if ((t === 'cost' || t === 'costs' || t === 'cost of sales') && /\b(return|returns|allowance|allowances|discount|discounts)\b/.test(name)) {
+    return 'credit';
   }
   return base;
 }

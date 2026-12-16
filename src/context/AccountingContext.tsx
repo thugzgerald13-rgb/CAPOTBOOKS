@@ -1072,7 +1072,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     sales: sRows.map((r: any) => mapSaleRow(r)),
      expenses: purchasesToExpenses(pRows),
     coaColumns: ccRows.map((r:any) => ({ id:strId(r.id), name:r.name, isSystem:!!r.is_system })),
-    accounts: sortAccountsChronologically(caRows.map((r:any) => ({ id:strId(r.id), name:r.name, type:r.type, normalSide:r.normal_side, parentId:r.parent_id, hidden:!!r.hidden, openingBalance:Number(r.opening_balance||0), ...(r.custom_values||{}) }))),
+    accounts: sortAccountsChronologically(caRows.map((r:any) => ({ ...(r.custom_values||{}), id:strId(r.id), name:r.name, type:r.type, normalSide:r.normal_side, parentId:r.parent_id, hidden:!!r.hidden, openingBalance:Number(r.opening_balance||0) }))),
     crjColumns: jcRows.filter((r:any)=>r.journal_type==='CRJ').map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,category:r.category,isSystem:!!r.is_system})),
     cdjColumns: jcRows.filter((r:any)=>r.journal_type==='CDJ').map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,category:r.category,isSystem:!!r.is_system})),
     pjColumns: jcRows.filter((r:any)=>r.journal_type==='PJ').map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,category:r.category,isSystem:!!r.is_system})),
@@ -1800,8 +1800,9 @@ export function AccountingProvider({
               }
             } else if (table === 'coa_accounts') {
               replaceRow('accounts', eventType === 'DELETE' ? null : {
+                ...(row.custom_values || {}),
                 id: String(row.id), name: row.name, type: row.type, normalSide: row.normal_side, parentId: row.parent_id,
-                hidden: !!row.hidden, openingBalance: Number(row.opening_balance || 0), ...(row.custom_values || {})
+                hidden: !!row.hidden, openingBalance: Number(row.opening_balance || 0)
               });
             } else if (table === 'coa_columns') {
               replaceRow('coaColumns', eventType === 'DELETE' ? null : { id: String(row.id), name: row.name, isSystem: !!row.is_system });
@@ -2656,8 +2657,21 @@ export function AccountingProvider({
     if (readError) throw readError;
     const keep = new Set(rows.map(r => r.id));
     const stale = (existing || []).map((r: any) => String(r.id)).filter(id => !keep.has(id));
-    if (rows.length) { const { error } = await supabase.from('coa_columns').upsert(rows, { onConflict: 'id' }); if (error) throw error; }
+    if (rows.length) { const { error } = await supabase.from('coa_columns').upsert(rows, { onConflict: 'client_id,id' }); if (error) throw error; }
     if (stale.length) { const { error } = await supabase.from('coa_columns').delete().eq('client_id', currentClientId).in('id', stale); if (error) throw error; }
+    try {
+      const cacheEntry = deltaSyncCache.get(currentClientId);
+      if (cacheEntry) {
+        cacheEntry.rows.set('coa_columns', new Map(rows.map((row: any) => [String(row.id), row])));
+      }
+      await Promise.all([
+        ...stale.map((id: string) => applyCachedRowDelta('coa_columns', currentClientId, 'delete', { id })),
+        ...rows.map((row: any) => applyCachedRowDelta('coa_columns', currentClientId, 'put', row)),
+      ]);
+      if (stale.length) await clearCachedCursor(currentClientId);
+    } catch (cacheError) {
+      console.warn('Failed to update cached COA columns', cacheError);
+    }
     updateClientState(currentClientId, { coaColumns: columns });
   };
 

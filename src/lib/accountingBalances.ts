@@ -1,5 +1,5 @@
 import { Client, CoaAccount, GeneralLedgerAccount, GeneralLedgerEntry } from '../types';
-import { getNormalSide, getDefaultAccountsForIndustry, glOpeningBalance, isNominalAccountType } from './journalDefaults';
+import { inferNormalSide, getDefaultAccountsForIndustry, glOpeningBalance, isNominalAccountType } from './journalDefaults';
 
 export interface AccountBalance {
   account: CoaAccount;
@@ -89,7 +89,14 @@ export function getCurrentYear(client: Client): number {
 export function getCoaAccounts(client: Client): CoaAccount[] {
   const list = client.accounts && client.accounts.length > 0
     ? client.accounts
-    : getDefaultAccountsForIndustry(client.industry, client.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric');
+    : getDefaultAccountsForIndustry(
+        client.industry,
+        client.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+        {
+          taxpayerClassification: client.taxpayerClassification,
+          vatRegistrationType: client.vatRegistrationType,
+        }
+      );
   return list.filter(a => !a.hidden);
 }
 
@@ -98,9 +105,10 @@ export function getAccountBalances(client: Client, year = getCurrentYear(client)
   return getCoaAccounts(client).map(account => {
     const g = gl.find(x => x.accountId === account.id || x.id === account.id);
     const opening = glOpeningBalance(account);
-    const normal = account.normalSide || getNormalSide(account.type || '');
-    let debit = normal === 'debit' ? opening : 0;
-    let credit = normal === 'credit' ? opening : 0;
+    const normal = account.normalSide || inferNormalSide(account.type || '', account.name);
+    const signedOpening = normal === 'debit' ? opening : -opening;
+    let debit = signedOpening > 0 ? signedOpening : 0;
+    let credit = signedOpening < 0 ? Math.abs(signedOpening) : 0;
     let currentYearDebit = 0;
     let currentYearCredit = 0;
 
@@ -109,12 +117,14 @@ export function getAccountBalances(client: Client, year = getCurrentYear(client)
       const c = num(e.credit);
       debit += d;
       credit += c;
-      if (entryYear(e.dateDr) === year) currentYearDebit += d;
-      if (entryYear(e.dateCr) === year) currentYearCredit += c;
+      const drYear = entryYear(e.dateDr || e.dateCr || '');
+      const crYear = entryYear(e.dateCr || e.dateDr || '');
+      if (drYear === year) currentYearDebit += d;
+      if (crYear === year) currentYearCredit += c;
     });
 
     const balance = debit - credit;
-    const currentYearBalance = (normal === 'debit' ? opening : -opening) + currentYearDebit - currentYearCredit;
+    const currentYearBalance = signedOpening + currentYearDebit - currentYearCredit;
     return { account, debit, credit, balance, currentYearDebit, currentYearCredit, currentYearBalance };
   });
 }
@@ -135,9 +145,10 @@ export function balanceFor(client: Client, accountId: string): AccountBalance | 
   const gl = client.glAccounts || [];
   const g = gl.find(x => x.accountId === account.id || x.id === account.id);
   const opening = glOpeningBalance(account);
-  const normal = account.normalSide || getNormalSide(account.type || '');
-  let debit = normal === 'debit' ? opening : 0;
-  let credit = normal === 'credit' ? opening : 0;
+  const normal = account.normalSide || inferNormalSide(account.type || '', account.name);
+  const signedOpening = normal === 'debit' ? opening : -opening;
+  let debit = signedOpening > 0 ? signedOpening : 0;
+  let credit = signedOpening < 0 ? Math.abs(signedOpening) : 0;
   let currentYearDebit = 0;
   let currentYearCredit = 0;
   const year = getCurrentYear(client);
@@ -147,19 +158,21 @@ export function balanceFor(client: Client, accountId: string): AccountBalance | 
     const c = num(e.credit);
     debit += d;
     credit += c;
-    if (entryYear(e.dateDr) === year) currentYearDebit += d;
-    if (entryYear(e.dateCr) === year) currentYearCredit += c;
+    const drYear = entryYear(e.dateDr || e.dateCr || '');
+    const crYear = entryYear(e.dateCr || e.dateDr || '');
+    if (drYear === year) currentYearDebit += d;
+    if (crYear === year) currentYearCredit += c;
   });
 
   const balance = debit - credit;
-  const currentYearBalance = (normal === 'debit' ? opening : -opening) + currentYearDebit - currentYearCredit;
+  const currentYearBalance = signedOpening + currentYearDebit - currentYearCredit;
   return { account, debit, credit, balance, currentYearDebit, currentYearCredit, currentYearBalance };
 }
 
 export function getRunningBalances(client: Client, account: CoaAccount): { entryId: string; debit: number; credit: number; balance: number }[] {
   const gl = client.glAccounts || [];
   const g = gl.find(x => x.accountId === account.id || x.id === account.id);
-  const normal = account.normalSide || getNormalSide(account.type || '');
+  const normal = account.normalSide || inferNormalSide(account.type || '', account.name);
   let running = (normal === 'debit' ? 1 : -1) * glOpeningBalance(account);
   return (g?.entries || []).map(e => {
     const d = num(e.debit);
@@ -269,15 +282,17 @@ export interface PeriodPnL {
 }
 
 export function getProfitAndLossForPeriod(client: Client, startISO: string, endExclusiveISO: string): PeriodPnL {
-  const balances = (client.glAccounts || []).map((account: any) => {
-    const entries = Array.isArray(account.entries) ? account.entries : [];
+  const gl = client.glAccounts || [];
+  const balances = getCoaAccounts(client).map((coaAccount) => {
+    const g = gl.find(x => x.accountId === coaAccount.id || x.id === coaAccount.id);
+    const entries = Array.isArray(g?.entries) ? g.entries : [];
     const periodEntries = entries.filter((entry: any) => {
       const d = normalizeDateISO(entry.date || entry.dateDr || entry.dateCr || '');
       return Boolean(d) && d >= startISO && d < endExclusiveISO;
     });
-    const period_debit = periodEntries.reduce((n: number, e: any) => n + Number(String(e.debit ?? '').replace(/,/g, '') || 0), 0);
-    const period_credit = periodEntries.reduce((n: number, e: any) => n + Number(String(e.credit ?? '').replace(/,/g, '') || 0), 0);
-    return { account_type: String(account.accountType || ''), period_debit, period_credit };
+    const period_debit = periodEntries.reduce((n: number, e: any) => n + num(e.debit), 0);
+    const period_credit = periodEntries.reduce((n: number, e: any) => n + num(e.credit), 0);
+    return { account_type: String(coaAccount.type || g?.accountType || ''), period_debit, period_credit };
   });
   // Signed netting preserves contra-revenue, contra-cost, and credit-memo reversals
   const revenueTotal = balances.filter(x => ['revenue', 'other income'].includes(x.account_type.toLowerCase()))
@@ -360,7 +375,8 @@ const glAmount = (value: unknown) => {
  */
 export function glAccountBalanceBefore(account: GeneralLedgerAccount, cutoffDateExclusive: string): number {
   const openingRaw = isNominalAccountType(account.accountType) ? 0 : glAmount(account.openingBalance);
-  const opening = account.normalSide === 'credit' ? -openingRaw : openingRaw;
+  const normal = account.normalSide || inferNormalSide(account.accountType || '', account.accountName || '');
+  const opening = normal === 'credit' ? -openingRaw : openingRaw;
   return (account.entries || []).reduce((total, entry) => {
     const d = entryDateKey(entry);
     if (!(d && d < cutoffDateExclusive)) return total;
@@ -425,7 +441,7 @@ export function getAccountBalancesForRange(
   return getCoaAccounts(client).map(account => {
     const g = gl.find(x => x.accountId === account.id || x.id === account.id);
     const openingRaw = isNominalAccountType(account.type) ? 0 : glOpeningBalance(account);
-    const normal = account.normalSide || getNormalSide(account.type || '');
+    const normal = account.normalSide || inferNormalSide(account.type || '', account.name);
     let beginningBalance = normal === 'credit' ? -openingRaw : openingRaw;
     let periodDebit = 0;
     let periodCredit = 0;
@@ -436,15 +452,16 @@ export function getAccountBalancesForRange(
 
     (g?.entries || []).forEach(e => {
       const d = entryDateKey(e);
+      if (!d) return;
       const dr = num(e.debit);
       const cr = num(e.credit);
-      if (d && d < startISO) {
+      if (d < startISO) {
         if (!isNominalAccountType(account.type)) {
           beginningBalance += dr - cr;
         }
         return;
       }
-      if (d && (d < startISO || d > endISO)) return;
+      if (d > endISO) return;
       periodDebit += dr;
       periodCredit += cr;
       const isAdjusting = !e.auto || /journal voucher/i.test(String(e.autoSource || ''));
