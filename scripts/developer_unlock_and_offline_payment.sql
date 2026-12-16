@@ -3,7 +3,32 @@
 -- Idempotent migration — safe to run multiple times in Supabase SQL Editor.
 -- ============================================================================
 
--- 1. Optional offline payment metadata columns on payment_requests
+-- 1. Ensure account_modules & payment_requests constraints accept all current modules, admin grants, and offline payment metadata
+alter table public.account_modules drop constraint if exists account_modules_module_check;
+alter table public.account_modules
+  add constraint account_modules_module_check
+  check (module in ('accounting_books','reports','billing','compliance','inventory','team'));
+
+alter table public.account_modules drop constraint if exists account_modules_source_check;
+alter table public.account_modules
+  add constraint account_modules_source_check
+  check (source in ('purchase','admin','legacy_plan'));
+
+alter table public.account_modules add column if not exists billing_cycle text not null default 'monthly';
+alter table public.account_modules add column if not exists annual_expires_at timestamptz;
+alter table public.account_modules drop constraint if exists account_modules_billing_cycle_check;
+alter table public.account_modules
+  add constraint account_modules_billing_cycle_check
+  check (billing_cycle in ('monthly','annual'));
+
+alter table public.payment_requests drop constraint if exists payment_requests_plan_check;
+alter table public.payment_requests add column if not exists modules text[];
+alter table public.payment_requests add column if not exists billing_cycle text not null default 'monthly';
+alter table public.payment_requests drop constraint if exists payment_requests_billing_cycle_check;
+alter table public.payment_requests
+  add constraint payment_requests_billing_cycle_check
+  check (billing_cycle in ('monthly','annual'));
+
 alter table public.payment_requests
   add column if not exists payment_method text,
   add column if not exists cheque_number text,
