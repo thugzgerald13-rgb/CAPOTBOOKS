@@ -272,7 +272,31 @@ export function SpecializedBooks() {
   });
 
   useEffect(() => {
-    if (!currentClientId) return;
+    // Reset transient filters/modals on client switch to prevent cross-client state bleed
+    setSelectedCashAccount('ALL');
+    setCashOpeningBalance('0');
+    setSelectedProjectId('ALL');
+    setScheduleLoan(null);
+    setVoidMemoTarget(null);
+    setVoidReason('');
+    setMemoModalKind(null);
+    setPettyConfigOpen(false);
+    setPettyEntryOpen(false);
+    setProjectModalOpen(false);
+    setProjectEntryModalOpen(false);
+    setLoanModalOpen(false);
+    setEquityModalOpen(false);
+
+    if (!currentClientId) {
+      const emptyPc: PettyCashStore = { config: { fundName: 'Petty Cash Fund', custodian: '', imprestLimit: 0, replenishThreshold: 0 }, entries: [] };
+      setPettyCash(emptyPc);
+      setPettyConfigDraft(emptyPc.config);
+      setProjectStore({ projects: [], entries: [] });
+      setLoanEquity({ loans: [], equityEntries: [] });
+      setCommercialStore(EMPTY_COMMERCIAL_STORE);
+      setStatutoryStore(EMPTY_STATUTORY_STORE);
+      return;
+    }
     const pc = loadPettyCashStore(currentClientId);
     setPettyCash(pc);
     setPettyConfigDraft(pc.config);
@@ -280,44 +304,30 @@ export function SpecializedBooks() {
     setLoanEquity(loadLoanEquityStore(currentClientId));
     setCommercialStore(loadCommercialBooksStore(currentClientId));
     setStatutoryStore(loadStatutorySubledgersStore(currentClientId));
-    setSelectedCashAccount('ALL');
-    setSelectedProjectId('ALL');
   }, [currentClientId]);
 
-  // Strict developer-only guard inside the component in addition to ADMIN_ONLY_ROUTES
-  if (!isAdmin) {
-    return (
-      <div className="mt-6 rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 p-6 text-sm text-rose-700 dark:text-rose-300 flex items-center gap-3">
-        <ShieldAlert className="w-5 h-5 shrink-0" />
-        <span>Specialized &amp; Auxiliary Accounting Books is currently restricted to Developer (DEV) accounts only.</span>
-      </div>
-    );
-  }
-
-  if (!currentClient || !currentClientId) return null;
-
-  const activeTabMeta = BOOK_TABS.find((t) => t.id === activeTab) || BOOK_TABS[0];
-  const periodLabel = periodFrom || periodTo ? `${periodFrom || 'Start'} to ${periodTo || 'Present'}` : 'All Dates';
-  const lockPeriodKey = (periodTo || periodFrom || getLocalTodayIso()).slice(0, 7);
-
-  // Derived data per book
+  // Derived data per book (all hooks MUST run unconditionally before early returns)
   const salesReturnRows = useMemo(
-    () => buildReturnsJournalRows(currentClient.debitCreditMemos, 'sales-returns', periodFrom, periodTo, searchTerm),
-    [currentClient.debitCreditMemos, periodFrom, periodTo, searchTerm],
+    () => (currentClient ? buildReturnsJournalRows(currentClient.debitCreditMemos, 'sales-returns', periodFrom, periodTo, searchTerm) : []),
+    [currentClient, periodFrom, periodTo, searchTerm],
   );
 
   const purchaseReturnRows = useMemo(
-    () => buildReturnsJournalRows(currentClient.debitCreditMemos, 'purchase-returns', periodFrom, periodTo, searchTerm),
-    [currentClient.debitCreditMemos, periodFrom, periodTo, searchTerm],
+    () => (currentClient ? buildReturnsJournalRows(currentClient.debitCreditMemos, 'purchase-returns', periodFrom, periodTo, searchTerm) : []),
+    [currentClient, periodFrom, periodTo, searchTerm],
   );
 
   const cashBookData = useMemo(
-    () => buildCashBookRows(currentClient, selectedCashAccount, Number(cashOpeningBalance) || 0, periodFrom, periodTo, searchTerm),
+    () => (currentClient
+      ? buildCashBookRows(currentClient, selectedCashAccount, Number(cashOpeningBalance) || 0, periodFrom, periodTo, searchTerm)
+      : { rows: [], accountOptions: [], totalIn: 0, totalOut: 0, endingBalance: 0 }),
     [currentClient, selectedCashAccount, cashOpeningBalance, periodFrom, periodTo, searchTerm],
   );
 
   const checkVoucherData = useMemo(
-    () => buildCheckVoucherRegister(currentClient, cvDocType, cvStatus, periodFrom, periodTo, searchTerm),
+    () => (currentClient
+      ? buildCheckVoucherRegister(currentClient, cvDocType, cvStatus, periodFrom, periodTo, searchTerm)
+      : { rows: [], gapAlerts: [] }),
     [currentClient, cvDocType, cvStatus, periodFrom, periodTo, searchTerm],
   );
 
@@ -330,7 +340,7 @@ export function SpecializedBooks() {
   }, [pettyCash.entries, periodFrom, periodTo, searchTerm]);
 
   const unreplenishedTotal = useMemo(
-    () => pettyCash.entries.filter((e) => e.type === 'disbursement' && !e.replenished).reduce((s, e) => s + (Number(e.amount) || 0), 0),
+    () => Math.round(pettyCash.entries.filter((e) => e.type === 'disbursement' && !e.replenished).reduce((s, e) => s + (Number(e.amount) || 0), 0) * 100) / 100,
     [pettyCash.entries],
   );
   const pettyCashOnHand = Math.round(((Number(pettyCash.config.imprestLimit) || 0) - unreplenishedTotal) * 100) / 100;
@@ -347,17 +357,41 @@ export function SpecializedBooks() {
   const filteredEquityEntries = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     let running = 0;
-    return loanEquity.equityEntries
-      .filter((e) => isIsoDateInRange(e.date, periodFrom, periodTo))
-      .filter((e) => !q || [e.certificateOrRefNo, e.holderName, e.entryType, e.notes].join(' ').toLowerCase().includes(q))
-      .sort((a, b) => a.date.localeCompare(b.date))
+    // Compute chronological running equity across all entries BEFORE filtering; Stock Dividend is a PFRS equity reclassification (net 0)
+    const withRunning = [...loanEquity.equityEntries]
+      .sort((a, b) => a.date.localeCompare(b.date) || a.certificateOrRefNo.localeCompare(b.certificateOrRefNo))
       .map((e) => {
         const isOutflow = e.entryType === 'Drawings' || e.entryType === 'Cash Dividend' || e.entryType === 'Capital Withdrawal';
-        const signed = isOutflow ? -(Number(e.amount) || 0) : (Number(e.amount) || 0);
+        const signed = e.entryType === 'Stock Dividend'
+          ? 0
+          : isOutflow
+            ? -(Number(e.amount) || 0)
+            : (Number(e.amount) || 0);
         running = Math.round((running + signed) * 100) / 100;
         return { ...e, signedAmount: signed, runningBalance: running };
       });
+    return withRunning
+      .filter((e) => isIsoDateInRange(e.date, periodFrom, periodTo))
+      .filter((e) => !q || [e.certificateOrRefNo, e.holderName, e.entryType, e.notes].join(' ').toLowerCase().includes(q));
   }, [loanEquity.equityEntries, periodFrom, periodTo, searchTerm]);
+
+  const scheduleRows = useMemo(() => (scheduleLoan ? generateAmortizationSchedule(scheduleLoan) : []), [scheduleLoan]);
+
+  // Strict developer-only guard inside the component in addition to ADMIN_ONLY_ROUTES
+  if (!isAdmin) {
+    return (
+      <div className="mt-6 rounded-2xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 p-6 text-sm text-rose-700 dark:text-rose-300 flex items-center gap-3">
+        <ShieldAlert className="w-5 h-5 shrink-0" />
+        <span>Specialized &amp; Auxiliary Accounting Books is currently restricted to Developer (DEV) accounts only.</span>
+      </div>
+    );
+  }
+
+  if (!currentClient || !currentClientId) return null;
+
+  const activeTabMeta = BOOK_TABS.find((t) => t.id === activeTab) || BOOK_TABS[0];
+  const periodLabel = periodFrom || periodTo ? `${periodFrom || 'Start'} to ${periodTo || 'Present'}` : 'All Dates';
+  const lockPeriodKey = (periodTo || periodFrom || getLocalTodayIso()).slice(0, 7);
 
   const persistPettyCash = (next: PettyCashStore) => {
     setPettyCash(next);
@@ -427,7 +461,7 @@ export function SpecializedBooks() {
         invoiceId: '',
         invoiceNumber: memoForm.invoiceNumber.trim(),
         customerName: isSalesReturn ? memoForm.partyName.trim() : '',
-        supplierName: memoForm.partyName.trim(),
+        supplierName: isSalesReturn ? '' : memoForm.partyName.trim(),
         customerTin: memoForm.partyTin.trim(),
         customerAddress: memoForm.partyAddress.trim(),
         vatType: memoForm.vatType,
@@ -508,7 +542,27 @@ export function SpecializedBooks() {
       amount,
       replenished: pettyEntryDraft.type === 'replenishment',
     };
-    persistPettyCash({ ...pettyCash, entries: [...pettyCash.entries, entry] });
+    let nextEntries = pettyCash.entries;
+    if (pettyEntryDraft.type === 'replenishment') {
+      // Mark oldest unreplenished disbursements up to the replenished amount so imprest Cash on Hand reconciles
+      let remainingBudget = Math.round(amount * 100) / 100;
+      const repRef = entry.receiptNo || entry.pcvNo;
+      const unreplIds = new Set<string>();
+      [...pettyCash.entries]
+        .filter((x) => x.type === 'disbursement' && !x.replenished)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.pcvNo.localeCompare(b.pcvNo))
+        .forEach((x) => {
+          const amt = Math.round((Number(x.amount) || 0) * 100) / 100;
+          if (amt <= remainingBudget + 0.005) {
+            unreplIds.add(x.id);
+            remainingBudget = Math.round((remainingBudget - amt) * 100) / 100;
+          }
+        });
+      nextEntries = pettyCash.entries.map((x) =>
+        unreplIds.has(x.id) ? { ...x, replenished: true, replenishedJvRef: repRef } : x,
+      );
+    }
+    persistPettyCash({ ...pettyCash, entries: [...nextEntries, entry] });
     toast.success(`Recorded ${entry.pcvNo}.`);
     setPettyEntryOpen(false);
     setPettyEntryDraft({
@@ -533,10 +587,11 @@ export function SpecializedBooks() {
       const acct = e.expenseAccount || 'Miscellaneous Expense';
       grouped.set(acct, Math.round(((grouped.get(acct) || 0) + e.amount) * 100) / 100);
     });
-    const total = Array.from(grouped.values()).reduce((s, v) => s + v, 0);
+    const total = Math.round(Array.from(grouped.values()).reduce((s, v) => s + v, 0) * 100) / 100;
     const today = getLocalTodayIso();
     const jvId = crypto.randomUUID();
     const refNo = `JV-PCF-${today.replace(/-/g, '')}-${jvId.slice(0, 4).toUpperCase()}`;
+    const custodianLabel = pettyCash.config.custodian || 'Petty Cash Custodian';
     const lines = [
       ...Array.from(grouped.entries()).map(([acct, amt]) => ({
         id: crypto.randomUUID(),
@@ -550,16 +605,15 @@ export function SpecializedBooks() {
         accountId: '',
         accountName: 'Cash in Bank',
         debit: 0,
-        credit: Math.round(total * 100) / 100,
+        credit: total,
       },
     ];
     try {
       await saveJournalVoucher(currentClientId, {
         id: jvId,
-        refNo,
+        reference: refNo,
         date: today,
-        payee: pettyCash.config.custodian || 'Petty Cash Custodian',
-        description: `Petty Cash Replenishment (${unreplenished.length} PCV${unreplenished.length > 1 ? 's' : ''})`,
+        memo: `Petty Cash Replenishment (${unreplenished.length} PCV${unreplenished.length > 1 ? 's' : ''}) — ${custodianLabel}`,
         lines,
       });
       const replenishmentEntry: PettyCashEntry = {
@@ -741,8 +795,6 @@ export function SpecializedBooks() {
     ]);
     toast.success('Loan & Equity Register CSV exported.');
   };
-
-  const scheduleRows = useMemo(() => (scheduleLoan ? generateAmortizationSchedule(scheduleLoan) : []), [scheduleLoan]);
 
   return (
     <div className="w-full flex flex-col print-area">
@@ -1160,6 +1212,7 @@ export function SpecializedBooks() {
                   <option value="Cleared">Cleared</option>
                   <option value="Withdrawn">Withdrawn</option>
                   <option value="Reversed">Reversed</option>
+                  <option value="Voided">Voided</option>
                 </select>
               </div>
             </div>
@@ -1192,7 +1245,7 @@ export function SpecializedBooks() {
                       <td className="px-3 py-2 text-slate-600 dark:text-slate-300 max-w-[220px] truncate">{r.particulars}</td>
                       <td className="px-3 py-2 text-right font-mono tabular-nums font-bold">{formatPeso(r.amount)}</td>
                       <td className="px-3 py-2">
-                        <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold', r.status === 'Reversed' ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300')}>
+                        <span className={cn('px-2 py-0.5 rounded-full text-[10px] font-bold', (r.status === 'Reversed' || r.status === 'Voided') ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300' : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300')}>
                           {r.status}
                         </span>
                       </td>
@@ -1410,6 +1463,7 @@ export function SpecializedBooks() {
       {/* WAVE 2: 13 COMMERCIAL ERP / PH TAX / PFRS BOOKS */}
       {isCommercialTab && (
         <CommercialBooksSection
+          key={currentClientId}
           activeTab={activeTab as CommercialBookTab}
           client={currentClient}
           clientId={currentClientId}
@@ -1429,6 +1483,7 @@ export function SpecializedBooks() {
       {/* WAVE 3: 4 STATUTORY SUB-LEDGERS & BIR TAX COMPLIANCE REGISTERS */}
       {isStatutoryTab && (
         <StatutorySubledgersSection
+          key={currentClientId}
           activeTab={activeTab as StatutorySubledgerTab}
           client={currentClient}
           clientId={currentClientId}

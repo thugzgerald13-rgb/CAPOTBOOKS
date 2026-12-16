@@ -102,7 +102,7 @@ export function SalesExcelImportModal({
     if (incomeTypeOverride) return incomeTypeOverride;
     if (vatSplitAccounts.hasSplit || vatSplitAccounts.exemptAccounts.length > 0) {
       const hasVatable = sh.totalVatable > 0 || sh.rows.some((r) => r.vatType === 'VATable');
-      const hasExempt = sh.totalExempt > 0 || sh.rows.some((r) => r.vatType === 'VAT Exempt' || r.vatType === 'Non-VAT');
+      const hasExempt = sh.totalExempt > 0 || sh.rows.some((r) => r.vatType === 'VAT Exempt');
       if (hasVatable && hasExempt) {
         return 'VATable / Exempt (COA split)';
       }
@@ -116,9 +116,6 @@ export function SalesExcelImportModal({
     const matched = matchRevenueCoaAccount(sh.detectedIncomeType, coaRevenueAccounts);
     return matched?.name || sh.detectedIncomeType;
   };
-
-  // Defense-in-depth dev-only gate
-  if (!isAdmin) return null;
 
   const selectedSheetList = useMemo(() => {
     if (!workbook) return [];
@@ -141,6 +138,15 @@ export function SalesExcelImportModal({
 
   const handleFileSelected = async (file: File | null) => {
     if (!file) return;
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (ext !== 'xlsx' && ext !== 'xls') {
+      setParseError('Please upload a valid Excel workbook (.xlsx or .xls).');
+      return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      setParseError('Excel workbook exceeds the 25 MB maximum file size.');
+      return;
+    }
     setParseBusy(true);
     setParseError(null);
     setLastPostError(null);
@@ -191,6 +197,7 @@ export function SalesExcelImportModal({
         .from('sales')
         .select('ref')
         .eq('client_id', currentClientId)
+        .order('id', { ascending: true })
         .range(from, from + pageSize - 1);
       if (error || !data || data.length === 0) break;
       for (const row of data) {
@@ -221,13 +228,15 @@ export function SalesExcelImportModal({
       for (const sh of sheetsToPost) {
         if (stopRequestedRef.current) break;
 
-        const sheetHint = sheetAccountOverrides[sh.sheetName] || incomeTypeOverride || sh.detectedIncomeType;
+        const explicitOverride = sheetAccountOverrides[sh.sheetName] || incomeTypeOverride;
+        const sheetHint = explicitOverride || sh.detectedIncomeType;
         const { payloads, skippedExisting } = buildSalePayloadsForSheet(sh, {
           clientId: currentClientId,
           paymentType,
           incomeTypeOverride: resolveSheetAccountTitle(sh),
-          resolveRowIncomeType: (row) =>
-            resolveVatAwareRevenueAccount(row.vatType, coaRevenueAccounts, sheetHint)?.name,
+          resolveRowIncomeType: explicitOverride
+            ? undefined
+            : (row) => resolveVatAwareRevenueAccount(row.vatType, coaRevenueAccounts, sheetHint)?.name,
           existingRefsLower,
           skipExistingRefs,
         });
@@ -335,6 +344,9 @@ export function SalesExcelImportModal({
     }
     setSelectedSheets(next);
   };
+
+  // Defense-in-depth dev-only gate (placed after all hooks)
+  if (!isAdmin) return null;
 
   return (
     <Modal

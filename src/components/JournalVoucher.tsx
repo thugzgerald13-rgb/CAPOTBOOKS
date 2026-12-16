@@ -12,6 +12,7 @@ import { addIntervalISO, loadJVTemplates, persistJVTemplates, readJVAttachment, 
 import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts } from '../lib/journalDefaults';
+import { getLocalTodayIso } from '../lib/utils';
 
 interface DraftLine {
   id: string;
@@ -43,8 +44,9 @@ export function JournalVoucher() {
   const { currentClient, currentClientId, saveJournalVoucher, deleteJournalVoucher, showToast } = useAccounting();
   const { canAction: canJournalVoucherAction } = useGranularPermissions('journal_voucher');
 
-  const today = new Date().toISOString().split('T')[0];
+  const today = getLocalTodayIso();
   const [date, setDate] = useState(today);
+  const [saving, setSaving] = useState(false);
   const [reference, setReference] = useState('');
   const [memo, setMemo] = useState('');
   const [lines, setLines] = useState<DraftLine[]>([newDraftLine(), newDraftLine()]);
@@ -57,7 +59,23 @@ export function JournalVoucher() {
   const [templateName, setTemplateName] = useState('');
   const [attachments, setAttachments] = useState<JVAttachment[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (currentClientId) setTemplates(loadJVTemplates(currentClientId)); }, [currentClientId]);
+  const prevClientIdRef = useRef<string | null>(currentClientId || null);
+  useEffect(() => {
+    if (currentClientId) setTemplates(loadJVTemplates(currentClientId));
+    if (prevClientIdRef.current && prevClientIdRef.current !== currentClientId) {
+      setEditingVoucher(null);
+      setDate(getLocalTodayIso());
+      setReference('');
+      setMemo('');
+      setLines([newDraftLine(), newDraftLine()]);
+      setIsRecurring(false);
+      setAttachments([]);
+      setVoidTarget(null);
+      setVoidReason('');
+      setExpandedId(null);
+    }
+    prevClientIdRef.current = currentClientId || null;
+  }, [currentClientId]);
 
   const [voidTarget, setVoidTarget] = useState<JournalVoucherType | null>(null);
   const [voidReason, setVoidReason] = useState('');
@@ -120,6 +138,10 @@ export function JournalVoucher() {
   const isCasMode = currentClient.booksMode === 'cas';
 
   const startEditVoucher = (v: JournalVoucherType) => {
+    if ((v as any).isVoided || (v as any).is_voided) {
+      showToast('Voided journal vouchers cannot be edited.');
+      return;
+    }
     if (isCasMode) {
       showToast('Posted journal vouchers cannot be modified in place (CAS / BIR Annex B). Use Reverse JV or Void instead.');
       return;
@@ -234,9 +256,14 @@ export function JournalVoucher() {
   const effectiveReference = reference.trim() || nextSequentialJvRef;
 
   const handleSave = async () => {
+    if (saving) return;
     const isEditing = Boolean(editingVoucher);
     if (!canJournalVoucherAction(isEditing ? 'edit' : 'add')) {
       showToast(`Your profile does not have permission to ${isEditing ? 'edit' : 'add'} journal vouchers.`);
+      return;
+    }
+    if (isEditing && ((editingVoucher as any)?.isVoided || (editingVoucher as any)?.is_voided)) {
+      showToast('Voided journal vouchers cannot be modified.');
       return;
     }
     if (isEditing && isCasMode) {
@@ -265,24 +292,40 @@ export function JournalVoucher() {
       return;
     }
 
-    const validLines = lines.filter(l => l.accountName && (parseFloat(l.debit) > 0 || parseFloat(l.credit) > 0));
-    if (validLines.length < 2) {
-      showToast('Add at least two lines, each with an account and a debit or credit amount.');
-      return;
+    for (const l of lines) {
+      const drRaw = l.debit.trim();
+      const crRaw = l.credit.trim();
+      const dr = drRaw === '' ? 0 : Number(drRaw);
+      const cr = crRaw === '' ? 0 : Number(crRaw);
+      if (!Number.isFinite(dr) || !Number.isFinite(cr) || dr < 0 || cr < 0) {
+        showToast('Debit and credit amounts must be valid non-negative numbers.');
+        return;
+      }
+      if ((dr > 0 || cr > 0) && !l.accountName.trim()) {
+        showToast('Every line with a debit or credit amount must have an account selected.');
+        return;
+      }
     }
 
-    if (!isBalanced) {
-      showToast(`Debits and credits must balance. Currently off by ₱${Math.abs(totalDebit - totalCredit).toLocaleString(undefined, { minimumFractionDigits: 2 })}.`);
+    const validLines = lines.filter(l => l.accountName.trim() && (Number(l.debit || 0) > 0 || Number(l.credit || 0) > 0));
+    if (validLines.length < 2) {
+      showToast('Add at least two lines, each with an account and a debit or credit amount.');
       return;
     }
 
     const finalLines: JournalVoucherLine[] = validLines.map(l => ({
       id: l.id,
       accountId: l.accountId,
-      accountName: l.accountName,
-      debit: parseFloat(l.debit) || 0,
-      credit: parseFloat(l.credit) || 0
+      accountName: l.accountName.trim(),
+      debit: Math.round((Number(l.debit) || 0) * 100) / 100,
+      credit: Math.round((Number(l.credit) || 0) * 100) / 100,
     }));
+    const finalDebit = Math.round(finalLines.reduce((s, l) => s + l.debit, 0) * 100) / 100;
+    const finalCredit = Math.round(finalLines.reduce((s, l) => s + l.credit, 0) * 100) / 100;
+    if (finalDebit <= 0 || Math.abs(finalDebit - finalCredit) >= 0.01) {
+      showToast(`Debits and credits must balance. Currently off by ₱${Math.abs(finalDebit - finalCredit).toLocaleString(undefined, { minimumFractionDigits: 2 })}.`);
+      return;
+    }
 
     let finalReference = effectiveReference;
     if (!reference.trim() && !isEditing) {
@@ -306,6 +349,7 @@ export function JournalVoucher() {
       ...(attachments.length ? { attachments } : {}),
     } as unknown as JournalVoucherType;
 
+    setSaving(true);
     try {
       await saveJournalVoucher(currentClientId, newVoucher, buildGjEntries(newVoucher));
       const { logAudit } = await import('../lib/accessControl');
@@ -333,6 +377,8 @@ export function JournalVoucher() {
       const msg = (err as any)?.message || (err instanceof Error ? err.message : '') || 'Unable to save journal voucher.';
       showToast(msg);
       return;
+    } finally {
+      setSaving(false);
     }
 
     setEditingVoucher(null);
@@ -344,27 +390,39 @@ export function JournalVoucher() {
   };
 
   const handleCreateReversal = async (orig: JournalVoucherType) => {
+    if (saving) return;
     if (!canJournalVoucherAction('add')) { showToast('Your profile does not have permission to post reversing vouchers.'); return; }
-    const revDate = today;
-    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
-    if (isDateInLockedPeriod(currentClientId, revDate)) {
-      alert(`Cannot post reversal on ${revDate}: period is locked.`);
+    if ((orig as any).isVoided || (orig as any).is_voided) {
+      showToast('Voided journal vouchers cannot be reversed.');
       return;
     }
-    const revVoucher: JournalVoucherType = {
-      id: crypto.randomUUID(),
-      date: revDate,
-      reference: `${nextSequentialJvRef}`,
-      memo: `Reversal of ${orig.reference}${orig.memo ? ` (${orig.memo})` : ''}`,
-      lines: orig.lines.map(l => ({
-        id: crypto.randomUUID(),
-        accountId: l.accountId,
-        accountName: l.accountName,
-        debit: Number(l.credit) || 0,
-        credit: Number(l.debit) || 0,
-      })),
-    };
+    const revDate = getLocalTodayIso();
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+    if (isDateInLockedPeriod(currentClientId, revDate)) {
+      showToast(`Cannot post reversal on ${revDate}: period is locked.`);
+      return;
+    }
+    setSaving(true);
     try {
+      const { serial } = await getNextDocumentSerial(currentClientId, 'JV', {
+        prefix: 'JV',
+        year: Number(revDate.slice(0, 4)) || new Date().getFullYear(),
+        minDigits: 6,
+        existingNumbers: vouchers.map((v) => String(v.reference || '')),
+      });
+      const revVoucher: JournalVoucherType = {
+        id: crypto.randomUUID(),
+        date: revDate,
+        reference: serial,
+        memo: `Reversal of ${orig.reference}${orig.memo ? ` (${orig.memo})` : ''}`,
+        lines: orig.lines.map(l => ({
+          id: crypto.randomUUID(),
+          accountId: l.accountId,
+          accountName: l.accountName,
+          debit: Number(l.credit) || 0,
+          credit: Number(l.debit) || 0,
+        })),
+      };
       await saveJournalVoucher(currentClientId, revVoucher, buildGjEntries(revVoucher));
       const { logAudit } = await import('../lib/accessControl');
       logAudit({
@@ -380,6 +438,8 @@ export function JournalVoucher() {
       showToast(`Reversing voucher ${revVoucher.reference} posted`);
     } catch {
       showToast('Failed to create reversing voucher');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -425,9 +485,11 @@ export function JournalVoucher() {
   // ---- Run 010 / T010 handlers ----
   const handleSaveTemplate = () => {
     if (!canJournalVoucherAction('edit')) { showToast('Your profile does not have permission to manage journal voucher templates.'); return; }
-    const validLines = lines.filter(l => l.accountName && (parseFloat(l.debit) > 0 || parseFloat(l.credit) > 0));
-    if (validLines.length < 2 || !templateName.trim()) {
-      alert('Enter a template name and at least two balanced lines before saving.');
+    const validLines = lines.filter(l => l.accountName.trim() && (Number(l.debit || 0) > 0 || Number(l.credit || 0) > 0));
+    const tplDebit = Math.round(validLines.reduce((s, l) => s + (Number(l.debit) || 0), 0) * 100) / 100;
+    const tplCredit = Math.round(validLines.reduce((s, l) => s + (Number(l.credit) || 0), 0) * 100) / 100;
+    if (validLines.length < 2 || !templateName.trim() || tplDebit <= 0 || Math.abs(tplDebit - tplCredit) >= 0.01) {
+      showToast('Enter a template name and at least two balanced lines before saving.');
       return;
     }
     const tpl: JVTemplate = {
@@ -450,34 +512,68 @@ export function JournalVoucher() {
   const handleAttachmentUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const fileList: File[] = e.target.files ? Array.from(e.target.files) : [];
     if (!fileList.length) return;
+    const ALLOWED_EXT = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp', 'csv', 'xlsx', 'xls', 'docx', 'txt']);
+    const BLOCKED_MIME = /(svg|html|javascript|xml)/i;
+    const MAX_BYTES = 10 * 1024 * 1024;
     const read: JVAttachment[] = [];
+    let rejected = 0;
     for (const f of fileList) {
-      try { read.push(await readJVAttachment(f)); } catch { /* skip unreadable */ }
+      const ext = f.name.split('.').pop()?.toLowerCase() || '';
+      if (!ALLOWED_EXT.has(ext) || BLOCKED_MIME.test(f.type || '') || f.size > MAX_BYTES) {
+        rejected++;
+        continue;
+      }
+      try { read.push(await readJVAttachment(f)); } catch { rejected++; }
     }
-    setAttachments(prev => [...prev, ...read]);
+    if (rejected > 0) {
+      showToast(`${rejected} file(s) skipped: only PDF, JPG/PNG/WebP, CSV, XLSX, DOCX, or TXT up to 10 MB are allowed.`);
+    }
+    if (read.length > 0) setAttachments(prev => [...prev, ...read]);
     e.target.value = '';
   };
-  const handleGenerateNext = (v: JournalVoucherType & { nextDate?: string; recurrenceFrequency?: RecurrenceFrequency }) => {
+  const handleGenerateNext = async (v: JournalVoucherType & { nextDate?: string; recurrenceFrequency?: RecurrenceFrequency }) => {
+    if (saving) return;
     if (!canJournalVoucherAction('add')) { showToast('Your profile does not have permission to generate journal vouchers.'); return; }
+    if ((v as any).isVoided || (v as any).is_voided) {
+      showToast('Voided journal vouchers cannot generate recurring entries.');
+      return;
+    }
     const freq = v.recurrenceFrequency || 'Monthly';
     const nextRunDate = v.nextDate || addIntervalISO(v.date || today, freq);
-    const generated: any = {
-      ...v,
-      id: crypto.randomUUID(),
-      reference: nextSequentialJvRef,
-      date: nextRunDate,
-      lines: (v.lines || []).map(l => ({ ...l, id: crypto.randomUUID() })),
-      isRecurring: false,
-      nextDate: undefined,
-      recurrenceFrequency: undefined,
-      parentVoucherId: v.id,
-    };
-    const updatedTemplate: any = { ...v, isRecurring: true, recurrenceFrequency: freq, nextDate: addIntervalISO(nextRunDate, freq) };
-    Promise.all([
-      saveJournalVoucher(currentClientId, updatedTemplate, buildGjEntries(updatedTemplate)),
-      saveJournalVoucher(currentClientId, generated, buildGjEntries(generated)),
-    ]).then(() => showToast(`Generated recurring voucher for ${generated.date}`))
-      .catch(() => showToast('Failed to generate recurring voucher'));
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+    if (isDateInLockedPeriod(currentClientId, nextRunDate)) {
+      showToast(`Posting blocked: ${nextRunDate} falls within a locked accounting period (RR No. 9-2009).`);
+      return;
+    }
+    setSaving(true);
+    try {
+      const { serial } = await getNextDocumentSerial(currentClientId, 'JV', {
+        prefix: 'JV',
+        year: Number(nextRunDate.slice(0, 4)) || new Date().getFullYear(),
+        minDigits: 6,
+        existingNumbers: vouchers.map((x) => String(x.reference || '')),
+      });
+      const generated: any = {
+        ...v,
+        id: crypto.randomUUID(),
+        reference: serial,
+        date: nextRunDate,
+        lines: (v.lines || []).map(l => ({ ...l, id: crypto.randomUUID() })),
+        isRecurring: false,
+        nextDate: undefined,
+        recurrenceFrequency: undefined,
+        attachments: undefined,
+        parentVoucherId: v.id,
+      };
+      const updatedTemplate: any = { ...v, isRecurring: true, recurrenceFrequency: freq, nextDate: addIntervalISO(nextRunDate, freq) };
+      await saveJournalVoucher(currentClientId, updatedTemplate, buildGjEntries(updatedTemplate));
+      await saveJournalVoucher(currentClientId, generated, buildGjEntries(generated));
+      showToast(`Generated recurring voucher ${serial} for ${generated.date}`);
+    } catch {
+      showToast('Failed to generate recurring voucher');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -542,7 +638,7 @@ export function JournalVoucher() {
         <button type="button" onClick={() => fileInputRef.current?.click()} className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200">
           <Paperclip className="w-3.5 h-3.5" /> Attach{attachments.length > 0 && ` (${attachments.length})`}
         </button>
-        <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleAttachmentUpload} />
+        <input ref={fileInputRef} type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.csv,.xlsx,.xls,.docx,.txt" className="hidden" onChange={handleAttachmentUpload} />
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-1.5 w-full">
             {attachments.map((a, i) => (
@@ -651,10 +747,10 @@ export function JournalVoucher() {
 
       <button
         onClick={handleSave}
-        disabled={!isBalanced}
+        disabled={!isBalanced || saving}
         className="w-full bg-cyan-600 hover:bg-cyan-700 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold py-3 rounded-xl transition-colors shadow-sm shadow-cyan-500/20 flex justify-center items-center gap-2 mb-8"
       >
-        {editingVoucher ? <><Save className="w-5 h-5" /> Update Journal Voucher</> : <><Plus className="w-5 h-5" /> Save Journal Voucher</>}
+        {saving ? 'Saving…' : editingVoucher ? <><Save className="w-5 h-5" /> Update Journal Voucher</> : <><Plus className="w-5 h-5" /> Save Journal Voucher</>}
       </button>
 
       </section>}
@@ -703,7 +799,8 @@ export function JournalVoucher() {
                   {canGenerateNext && canJournalVoucherAction('add') && (
                     <button
                       type="button"
-                      onClick={(e) => { e.stopPropagation(); handleGenerateNext(vAny); }}
+                      disabled={saving}
+                      onClick={(e) => { e.stopPropagation(); void handleGenerateNext(vAny); }}
                       title={vAny.nextDate ? `Generate next recurring voucher for ${vAny.nextDate}` : 'Generate next recurring voucher'}
                       className={`inline-flex items-center gap-1 text-[10px] font-bold rounded-lg px-2 py-1 border transition ${
                         isDueNow
@@ -733,6 +830,7 @@ export function JournalVoucher() {
                   {canJournalVoucherAction('add') && (
                     <button
                       type="button"
+                      disabled={saving}
                       onClick={(e) => { e.stopPropagation(); void handleCreateReversal(v); }}
                       title="Post a BIR-compliant reversing voucher (swaps Debits & Credits)"
                       className="text-[10px] font-bold px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"

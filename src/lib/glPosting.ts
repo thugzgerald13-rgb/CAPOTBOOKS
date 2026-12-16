@@ -101,12 +101,12 @@ export function findAccountByLabel(label: string, accounts: CoaAccount[]): CoaAc
   return best;
 }
 
-export function getCoaAccounts(client: Client): CoaAccount[] {
-  const list = client.accounts && client.accounts.length > 0
+export function getCoaAccounts(client: Partial<Client>): CoaAccount[] {
+  const list = client?.accounts && client.accounts.length > 0
     ? client.accounts
     : getDefaultAccountsForIndustry(
-        client.industry,
-        client.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
+        client?.industry,
+        client?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
       );
   return list.filter(a => !a.hidden);
 }
@@ -409,7 +409,7 @@ const CDJ_SUNDRY_COL_IDS = new Set([CDJ_SUNDRY_DEBIT_ID, CDJ_SUNDRY_CREDIT_ID, C
 // account is typed into the companion "Sundry Account Title" field).
 const CRJ_LABEL_OVERRIDES: Record<string, string> = {
   output_vat: 'Output Tax',
-  sundry: 'Output Tax',
+  sundry: 'Advances to Clients',
   cwt: 'Creditable Withholding Tax',
 };
 const CDJ_LABEL_OVERRIDES: Record<string, string> = {
@@ -513,12 +513,20 @@ function postColumnarJournal(
         account = findWithholdingTaxAccount(accounts);
       } else if (col.id === 'output_vat') {
         account = findAccountByLabel('Output Tax', accounts) || findAccountByLabel('Output VAT', accounts) || findAccountByLabel('Output VAT Payable', accounts);
+      } else if (opts.prefix === 'crj' && col.id === 'sundry') {
+        const descLabel = String(values.description || '').trim();
+        account =
+          (descLabel ? findAccountByLabel(descLabel, accounts) : undefined) ||
+          findAccountByLabel('Advances to Clients', accounts) ||
+          findAccountByLabel('Due from Clients', accounts) ||
+          findAccountByLabel(label, accounts);
       } else {
         account = findAccountByLabel(label, accounts);
       }
       if (!account) return;
 
-      const side: 'debit' | 'credit' = col.category === 'Dr' ? 'debit' : 'credit';
+      const baseSide: 'debit' | 'credit' = col.category === 'Dr' ? 'debit' : 'credit';
+      const side: 'debit' | 'credit' = amount < 0 ? (baseSide === 'debit' ? 'credit' : 'debit') : baseSide;
       const key = `${opts.prefix}:${entry.id}:${col.id}`;
       const accountLabel = String(account.name || '').toLowerCase();
       const partyName = [
@@ -537,7 +545,7 @@ function postColumnarJournal(
       const party = partyType && partyName ? { name: partyName, type: partyType } : undefined;
       postings.push({
         accountId: account.id,
-        entry: makeLeg(key, side, amount, date, particulars, ref, opts.sourceLabel, party),
+        entry: makeLeg(key, side, Math.abs(amount), date, particulars, ref, opts.sourceLabel, party),
       });
     });
   });
@@ -811,6 +819,9 @@ function incomeSalesToSjEntries(client: Client): JournalEntry[] {
           default: break;
         }
       });
+      if (isAdvances && gross !== 0) {
+        values.advances = two(gross);
+      }
 
       return {
         id: `sale_${sale.id}`,
@@ -847,6 +858,7 @@ function postIncomeHistory(client: Client, accounts: CoaAccount[]): Posting[] {
     accounts.find(a => /creditable.*withholding/i.test(String(a.name || '')) && !/payable/i.test(String(a.name || '')));
   if (cwtAcct) {
     (client.sales || []).forEach((sale: any) => {
+      if (sale?.isVoided || sale?.is_voided) return;
       const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with')
         ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0)
         : 0;
@@ -934,6 +946,7 @@ function postJournalVouchers(client: Client): Posting[] {
 
   const postings: Posting[] = [];
   (client.journalVouchers || []).forEach(v => {
+    if ((v as any)?.isVoided || (v as any)?.is_voided) return;
     (v.lines || []).forEach(line => {
       const accountId = resolveAccountId(line);
       if (!accountId) return;
@@ -977,6 +990,7 @@ function purchaseAccountLines(p: any, netAmount: number): Array<{ accountId?: st
 function postPurchases(client: Client, accounts: CoaAccount[]): Posting[] {
   const postings: Posting[] = [];
   (client.purchases || []).forEach(p => {
+    if ((p as any)?.isVoided || (p as any)?.is_voided) return;
     const particulars = p.supplierName + (p.transactionDetails ? ` - ${p.transactionDetails}` : '');
     const ref = p.invoiceNo || '';
     // The full purchase cost includes the vatable net (amount) plus the
@@ -1260,7 +1274,7 @@ function cashPurchasesToCdjEntries(client: Client): JournalEntry[] {
   };
 
   return (client.purchases || [])
-    .filter(p => !!p.paymentMethod && p.paymentMethod !== 'On Account')
+    .filter(p => !(p as any)?.isVoided && !(p as any)?.is_voided && !!p.paymentMethod && p.paymentMethod !== 'On Account')
     .map(p => {
       const net = (Number(p.amount) || 0) + (Number(p.exemptAmount) || 0) + (Number(p.zeroRatedAmount) || 0);
       const tax = Number(p.inputTax) || 0;
@@ -1308,6 +1322,7 @@ function cashJournalVouchersToCdjEntries(client: Client, accounts: CoaAccount[])
 
   const entries: JournalEntry[] = [];
   (client.journalVouchers || []).forEach(v => {
+    if ((v as any)?.isVoided || (v as any)?.is_voided) return;
     const lines = Array.isArray(v.lines) ? v.lines : [];
     const creditLines = lines.filter(l => Number(l.credit) > 0);
     if (creditLines.length === 0) return;
@@ -1444,7 +1459,7 @@ export function syncCashReceiptsJournal(client: Client): Client {
 function purchasesToPjEntries(client: Client): JournalEntry[] {
   const suppliers = client.tinLibrary?.suppliers || [];
   return (client.purchases || [])
-    .filter(p => !p.paymentMethod || p.paymentMethod === 'On Account')
+    .filter(p => !(p as any)?.isVoided && !(p as any)?.is_voided && (!p.paymentMethod || p.paymentMethod === 'On Account'))
     .map(p => {
       const net = Number(p.amount) || 0;
       const exempt = Number(p.exemptAmount) || 0;
@@ -1551,86 +1566,105 @@ export function computeAutoPostings(client: Client): Posting[] {
 
     const num = (id: string) => {
       const n = parseFloat(String(v[id] ?? '').replace(/,/g, ''));
-      return Number.isFinite(n) ? Math.abs(n) : 0;
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const pushSjLeg = (
+      key: string,
+      accountId: string,
+      baseSide: 'debit' | 'credit',
+      amount: number,
+      party?: { name: string; type: 'customer' | 'supplier' }
+    ) => {
+      if (Math.abs(amount) <= 0.004) return;
+      const side: 'debit' | 'credit' = amount < 0 ? (baseSide === 'debit' ? 'credit' : 'debit') : baseSide;
+      sjPostings.push({
+        accountId,
+        entry: makeLeg(key, side, Math.abs(amount), date, particulars, ref, 'Sales Journal', party),
+      });
     };
 
     const ar = num('accounts_receivable');
-    if (ar > 0) {
+    if (Math.abs(ar) > 0.004) {
       const acct = findAccountByLabel('Accounts Receivable', accounts);
       if (acct) {
-        sjPostings.push({
-          accountId: acct.id,
-          entry: makeLeg(`sj:${entry.id}:ar`, 'debit', ar, date, particulars, ref, 'Sales Journal',
-            v.customer_name ? { name: String(v.customer_name), type: 'customer' } : undefined),
-        });
+        pushSjLeg(
+          `sj:${entry.id}:ar`,
+          acct.id,
+          'debit',
+          ar,
+          v.customer_name ? { name: String(v.customer_name), type: 'customer' } : undefined
+        );
       }
     }
 
     const cc = num('credit_card');
-    if (cc > 0) {
+    if (Math.abs(cc) > 0.004) {
       const acct = findAccountByLabel('Credit Card', accounts)
         || findAccountByLabel('Credit Card Receivable', accounts)
         || findAccountByLabel('Accounts Receivable', accounts);
       if (acct) {
-        sjPostings.push({
-          accountId: acct.id,
-          entry: makeLeg(`sj:${entry.id}:cc`, 'debit', cc, date, particulars, ref, 'Sales Journal'),
-        });
+        pushSjLeg(`sj:${entry.id}:cc`, acct.id, 'debit', cc);
       }
     }
 
     const sjCwt = num('cwt');
-    if (sjCwt > 0 && cwtAcct) {
-      sjPostings.push({
-        accountId: cwtAcct.id,
-        entry: makeLeg(`sj:${entry.id}:cwt`, 'debit', sjCwt, date, particulars, ref, 'Sales Journal'),
-      });
+    if (Math.abs(sjCwt) > 0.004 && cwtAcct) {
+      pushSjLeg(`sj:${entry.id}:cwt`, cwtAcct.id, 'debit', sjCwt);
     }
 
     // Revenue = VATable Net + VAT-Exempt + Zero-Rated (with fallback to legacy exempt_zero_rated)
     const splitExemptZero = num('vat_exempt') + num('zero_rated');
-    const revenueAmount = num('net_of_vat') + (splitExemptZero > 0 ? splitExemptZero : num('exempt_zero_rated'));
+    const revenueAmount = num('net_of_vat') + (Math.abs(splitExemptZero) > 0.004 ? splitExemptZero : num('exempt_zero_rated'));
     const revenueAccount = findAccountByLabel(String(v.account_title || 'Sales'), accounts) || resolvePrimaryRevenueAccount(accounts);
-    if (revenueAccount && revenueAmount > 0) {
-      sjPostings.push({
-        accountId: revenueAccount.id,
-        entry: makeLeg(`sj:${entry.id}:revenue`, 'credit', revenueAmount, date, particulars, ref, 'Sales Journal'),
-      });
+    if (revenueAccount && Math.abs(revenueAmount) > 0.004) {
+      pushSjLeg(`sj:${entry.id}:revenue`, revenueAccount.id, 'credit', revenueAmount);
     }
 
     const outputVat = num('output_vat');
-    if (outputVat > 0) {
+    if (Math.abs(outputVat) > 0.004) {
       const acct = findAccountByLabel('Output Tax', accounts)
         || findAccountByLabel('Output VAT', accounts)
         || findAccountByLabel('Output VAT Payable', accounts);
       if (acct) {
-        sjPostings.push({
-          accountId: acct.id,
-          entry: makeLeg(`sj:${entry.id}:outputvat`, 'credit', outputVat, date, particulars, ref, 'Sales Journal'),
-        });
+        pushSjLeg(`sj:${entry.id}:outputvat`, acct.id, 'credit', outputVat);
       }
     }
 
-    const systemIds = new Set([...DEFAULT_SJ_COLUMNS.map(c => c.id), 'exempt_zero_rated']);
+    // On-account Client Advances credit leg (prevents one-sided AR debit)
+    const explicitAdvances = num('advances');
+    const inferredAdvances =
+      Math.abs(explicitAdvances) > 0.004
+        ? explicitAdvances
+        : (Math.abs(revenueAmount) <= 0.004 && Math.abs(outputVat) <= 0.004 && /advance/i.test(String(v.account_title || ''))
+            ? round2(ar + cc + sjCwt)
+            : 0);
+    if (Math.abs(inferredAdvances) > 0.004) {
+      const advAcct =
+        findAccountByLabel(String(v.account_title || 'Advances to Clients'), accounts) ||
+        findAccountByLabel('Advances to Clients', accounts) ||
+        findAccountByLabel('Due from Clients', accounts) ||
+        findAccountByLabel('Accounts Receivable', accounts);
+      if (advAcct) {
+        pushSjLeg(
+          `sj:${entry.id}:advances`,
+          advAcct.id,
+          'credit',
+          inferredAdvances,
+          v.customer_name ? { name: String(v.customer_name), type: 'customer' } : undefined
+        );
+      }
+    }
+
+    const systemIds = new Set([...DEFAULT_SJ_COLUMNS.map(c => c.id), 'exempt_zero_rated', 'advances']);
     sjColumns
       .filter(c => !systemIds.has(c.id) && c.type === 'number' && c.category !== 'None')
       .forEach(col => {
         const amount = num(col.id);
-        if (amount === 0) return;
+        if (Math.abs(amount) <= 0.004) return;
         const acct = findAccountByLabel(col.name, accounts);
         if (!acct) return;
-        sjPostings.push({
-          accountId: acct.id,
-          entry: makeLeg(
-            `sj:${entry.id}:${col.id}`,
-            col.category === 'Dr' ? 'debit' : 'credit',
-            amount,
-            date,
-            particulars,
-            ref,
-            'Sales Journal'
-          ),
-        });
+        pushSjLeg(`sj:${entry.id}:${col.id}`, acct.id, col.category === 'Dr' ? 'debit' : 'credit', amount);
       });
   });
 
@@ -1641,6 +1675,7 @@ export function computeAutoPostings(client: Client): Posting[] {
         .map(p => String(p.entry.id || ''))
     );
     (client.sales || []).forEach((sale: any) => {
+      if (sale?.isVoided || sale?.is_voided) return;
       const wht = (sale.withholdingOption === 'with' || sale.withholding_option === 'with')
         ? (Number(sale.whtAmount ?? sale.wht_amount ?? 0) || 0)
         : 0;
@@ -1776,8 +1811,9 @@ export function syncGeneralLedger(client: Client): Client {
   const nextByAccount = new Map<string, GeneralLedgerAccount>();
 
   existing.forEach(g => {
-    if (!g.accountId) return;
-    nextByAccount.set(g.accountId, g);
+    const resolvedId = g.accountId || findAccountByLabel(g.accountTitle || '', accounts)?.id || g.id;
+    if (!resolvedId) return;
+    nextByAccount.set(resolvedId, { ...g, accountId: resolvedId });
   });
 
   const touchedAccountIds = new Set<string>([...nextByAccount.keys(), ...autoByAccount.keys()]);
@@ -1816,14 +1852,20 @@ export function syncGeneralLedger(client: Client): Client {
 
 export type RecurrenceFrequency = 'Monthly' | 'Quarterly' | 'Annually';
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
+
 export function addIntervalISO(dateStr: string, frequency: RecurrenceFrequency): string {
   const m = String(dateStr || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   if (!m) {
     const d = new Date(dateStr + 'T00:00:00Z');
+    if (Number.isNaN(d.getTime())) return getLocalTodayIso();
     if (frequency === 'Monthly') d.setUTCMonth(d.getUTCMonth() + 1);
     else if (frequency === 'Quarterly') d.setUTCMonth(d.getUTCMonth() + 3);
     else d.setUTCFullYear(d.getUTCFullYear() + 1);
-    return d.toISOString().split('T')[0];
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
   }
   let year = Number(m[1]);
   let monthIndex = Number(m[2]) - 1;
@@ -2058,6 +2100,7 @@ export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPo
  * Build strictly balanced DB GL posting lines (ΣDebits = ΣCredits) for a Purchase / AP Bill.
  */
 export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[]): DbGlPostingLine[] {
+  if (purchase?.isVoided || purchase?.is_voided) return [];
   const baseAmt = round2(Number(purchase?.amount || 0));
   const inputTax = round2(Number(purchase?.inputTax || 0));
   const exemptAmt = round2(Number(purchase?.exemptAmount || 0));
@@ -2073,22 +2116,27 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
 
   const supplierName = String(purchase?.supplierName || '').trim() || null;
   const particulars = String(purchase?.transactionDetails || purchase?.accountTitle || supplierName || 'Purchase transaction').trim();
-  const paymentMethod = String(purchase?.paymentMethod || '').toLowerCase();
-  const isAp = paymentMethod.includes('account') || (paymentMethod === '' && String(purchase?.entrySource || '') === 'ap');
+  const paymentMethod = String(purchase?.paymentMethod || '').trim().toLowerCase();
+  const isAp = !paymentMethod || paymentMethod.includes('account');
 
   const lines: DbGlPostingLine[] = [];
 
   // Debit leg(s): Expense / Asset account(s)
   const splitEntries = Array.isArray(purchase?.paymentEntries) && purchase.paymentEntries.length > 1
     ? purchase.paymentEntries
-    : null;
+    : (Array.isArray(purchase?.otherPaymentEntries) && purchase.otherPaymentEntries.length > 1
+        ? purchase.otherPaymentEntries
+        : null);
 
   if (splitEntries) {
-    let splitSum = 0;
+    let remaining = expenseNet;
     for (const entry of splitEntries) {
-      const amt = round2(Number(entry?.amount || 0));
+      if (remaining <= 0.005) break;
+      const rawAmt = round2(Number(entry?.amount || 0));
+      if (rawAmt <= 0) continue;
+      const amt = round2(Math.min(rawAmt, remaining));
       if (amt <= 0) continue;
-      splitSum = round2(splitSum + amt);
+      remaining = round2(remaining - amt);
       lines.push({
         account_id: resolveDbAccountId(entry?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
         debit: amt,
@@ -2098,11 +2146,10 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
         particulars: `${entry?.accountTitle || 'Expense'} — ${particulars}`,
       });
     }
-    const remainder = round2(expenseNet - splitSum);
-    if (remainder > 0.005) {
+    if (remaining > 0.005) {
       lines.push({
         account_id: resolveDbAccountId(purchase?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
-        debit: remainder,
+        debit: remaining,
         credit: 0,
         party_type: supplierName ? 'supplier' : null,
         party_name: supplierName,
@@ -2170,6 +2217,7 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
  * Build strictly balanced DB GL posting lines for a Journal Voucher.
  */
 export function buildDbGlLinesForJournalVoucher(voucher: any, accounts: CoaAccount[]): DbGlPostingLine[] {
+  if (voucher?.isVoided || voucher?.is_voided) return [];
   const rawLines = Array.isArray(voucher?.lines) ? voucher.lines : [];
   const lines: DbGlPostingLine[] = [];
   for (const l of rawLines) {
@@ -2193,30 +2241,58 @@ export function buildDbGlLinesForJournalVoucher(voucher: any, accounts: CoaAccou
  * Build strictly balanced DB GL posting lines for a Customer Credit/Debit Memo.
  */
 export function buildDbGlLinesForDebitCreditMemo(memo: any, accounts: CoaAccount[]): DbGlPostingLine[] {
+  if (memo?.isVoided || memo?.is_voided) return [];
   const gross = round2(Number(memo?.amount || 0));
   if (gross <= 0) return [];
   const vatAmt = round2(Number(memo?.vatAmount || 0));
   const netAmt = round2(memo?.netOfVat != null ? Number(memo.netOfVat) : (gross - vatAmt));
-  const partyName = String(memo?.customerName || memo?.supplierName || '').trim() || null;
-  const particulars = `${memo?.type || 'Credit'} Memo ${memo?.memoNo || memo?.id} (Ref: ${memo?.invoiceNumber || 'N/A'}) — ${memo?.reason || ''}`.trim();
+  const isCredit = String(memo?.type || 'credit').trim().toLowerCase() === 'credit';
+  const isSupplier = String(memo?.partyType || '').trim().toLowerCase() === 'supplier';
+  const memoLabel = isCredit ? 'Credit' : 'Debit';
+  const partyType: 'customer' | 'supplier' = isSupplier ? 'supplier' : 'customer';
+  const partyName = isSupplier
+    ? (String(memo?.supplierName || memo?.customerName || '').trim() || null)
+    : (String(memo?.customerName || memo?.supplierName || '').trim() || null);
+  const particulars = `${memoLabel} Memo ${memo?.memoNo || memo?.id} (Ref: ${memo?.invoiceNumber || 'N/A'}) — ${memo?.reason || ''}`.trim();
+
+  const lines: DbGlPostingLine[] = [];
+  if (isSupplier) {
+    const apId = resolveDbAccountId('Accounts Payable', accounts, '211000', ['Accounts Payable', 'Payable']);
+    const purchAdjId = !isCredit
+      ? resolveDbAccountId('Purchase Returns and Allowances', accounts, '519000', ['Purchase Returns', 'Purchases', 'Operating Expenses'])
+      : resolveDbAccountId('Purchases', accounts, '510000', ['Purchases', 'Operating Expenses']);
+    const inputVatId = resolveDbAccountId('Input VAT', accounts, '114000', ['Input VAT', 'Input Tax']);
+
+    if (!isCredit) {
+      // Supplier Debit Memo reduces AP: Dr AP, Cr Purchase Returns/Purchases + Cr Input VAT
+      lines.push({ account_id: apId, debit: gross, credit: 0, party_type: partyName ? partyType : null, party_name: partyName, particulars });
+      if (netAmt > 0) lines.push({ account_id: purchAdjId, debit: 0, credit: netAmt, party_type: partyName ? partyType : null, party_name: partyName, particulars });
+      if (vatAmt > 0) lines.push({ account_id: inputVatId, debit: 0, credit: vatAmt, party_type: partyName ? partyType : null, party_name: partyName, particulars: `Input VAT Adj — ${particulars}` });
+    } else {
+      // Supplier Credit Memo increases AP: Dr Purchases + Dr Input VAT, Cr AP
+      if (netAmt > 0) lines.push({ account_id: purchAdjId, debit: netAmt, credit: 0, party_type: partyName ? partyType : null, party_name: partyName, particulars });
+      if (vatAmt > 0) lines.push({ account_id: inputVatId, debit: vatAmt, credit: 0, party_type: partyName ? partyType : null, party_name: partyName, particulars: `Input VAT Adj — ${particulars}` });
+      lines.push({ account_id: apId, debit: 0, credit: gross, party_type: partyName ? partyType : null, party_name: partyName, particulars });
+    }
+    return lines;
+  }
 
   const arId = resolveDbAccountId('Accounts Receivable', accounts, '112000', ['Accounts Receivable']);
-  const revAdjId = memo?.type === 'Credit'
+  const revAdjId = isCredit
     ? resolveDbAccountId('Sales Returns and Allowances', accounts, '419000', ['Sales Returns', 'Sales Discounts', 'Sales', 'Service Revenue'])
     : resolveDbAccountId('Sales', accounts, '410000', ['Sales', 'Service Revenue', 'Revenue']);
   const vatId = resolveDbAccountId('Output VAT', accounts, '212000', ['Output VAT', 'VAT Payable']);
 
-  const lines: DbGlPostingLine[] = [];
-  if (memo?.type === 'Credit') {
+  if (isCredit) {
     // Credit Memo reduces AR: Dr Sales Returns/Allowances + Dr Output VAT, Cr AR
-    if (netAmt > 0) lines.push({ account_id: revAdjId, debit: netAmt, credit: 0, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
-    if (vatAmt > 0) lines.push({ account_id: vatId, debit: vatAmt, credit: 0, party_type: partyName ? 'customer' : null, party_name: partyName, particulars: `Output VAT Adj — ${particulars}` });
-    lines.push({ account_id: arId, debit: 0, credit: gross, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
+    if (netAmt > 0) lines.push({ account_id: revAdjId, debit: netAmt, credit: 0, party_type: partyName ? partyType : null, party_name: partyName, particulars });
+    if (vatAmt > 0) lines.push({ account_id: vatId, debit: vatAmt, credit: 0, party_type: partyName ? partyType : null, party_name: partyName, particulars: `Output VAT Adj — ${particulars}` });
+    lines.push({ account_id: arId, debit: 0, credit: gross, party_type: partyName ? partyType : null, party_name: partyName, particulars });
   } else {
     // Debit Memo increases AR: Dr AR, Cr Revenue + Cr Output VAT
-    lines.push({ account_id: arId, debit: gross, credit: 0, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
-    if (netAmt > 0) lines.push({ account_id: revAdjId, debit: 0, credit: netAmt, party_type: partyName ? 'customer' : null, party_name: partyName, particulars });
-    if (vatAmt > 0) lines.push({ account_id: vatId, debit: 0, credit: vatAmt, party_type: partyName ? 'customer' : null, party_name: partyName, particulars: `Output VAT Adj — ${particulars}` });
+    lines.push({ account_id: arId, debit: gross, credit: 0, party_type: partyName ? partyType : null, party_name: partyName, particulars });
+    if (netAmt > 0) lines.push({ account_id: revAdjId, debit: 0, credit: netAmt, party_type: partyName ? partyType : null, party_name: partyName, particulars });
+    if (vatAmt > 0) lines.push({ account_id: vatId, debit: 0, credit: vatAmt, party_type: partyName ? partyType : null, party_name: partyName, particulars: `Output VAT Adj — ${particulars}` });
   }
   return lines;
 }
@@ -2249,7 +2325,7 @@ export async function postBalancedGlBatchToDb(
     throw new Error(`Unbalanced GL batch blocked before DB post: Debits (₱${totalDr.toFixed(2)}) <> Credits (₱${totalCr.toFixed(2)})`);
   }
 
-  const postingDate = normalizeIsoDate(params.postingDate) || new Date().toISOString().slice(0, 10);
+  const postingDate = normalizeIsoDate(params.postingDate) || getLocalTodayIso();
   const { data, error } = await supabaseClient.rpc('post_balanced_gl_batch', {
     p_client_id: params.clientId,
     p_source_type: params.sourceType,

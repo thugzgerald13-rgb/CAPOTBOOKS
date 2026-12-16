@@ -89,6 +89,71 @@ export function CommercialBooksSection({
   const poGrniRows = useMemo(() => buildMergedPoGrniRows(client, store.poGrniEntries), [client, store.poGrniEntries]);
   const leaseSchedule = useMemo(() => (leaseScheduleTarget ? computePfrs16Schedule(leaseScheduleTarget) : null), [leaseScheduleTarget]);
 
+  // Shared filtered views used by both tables and CSV exports
+  const filteredPrepayments = useMemo(
+    () => store.prepayments.filter((p) => isIsoDateInRange(p.startDate, periodFrom, periodTo) && (!q || [p.refNo, p.description, p.vendorName].join(' ').toLowerCase().includes(q))),
+    [store.prepayments, periodFrom, periodTo, q],
+  );
+  const filteredDeferred = useMemo(
+    () => store.deferredRevenues.filter((d) => isIsoDateInRange(d.startDate, periodFrom, periodTo) && (!q || [d.refNo, d.customerName, d.description].join(' ').toLowerCase().includes(q))),
+    [store.deferredRevenues, periodFrom, periodTo, q],
+  );
+  const filteredAccruals = useMemo(
+    () => store.accruals.filter((a) => isIsoDateInRange(a.accrualDate, periodFrom, periodTo) && (!q || [a.refNo, a.description, a.expenseAccount].join(' ').toLowerCase().includes(q))),
+    [store.accruals, periodFrom, periodTo, q],
+  );
+  const filteredPdcs = useMemo(
+    () => store.pdcEntries.filter((p) => isIsoDateInRange(p.maturityDate, periodFrom, periodTo) && (!q || [p.checkNo, p.bankName, p.partyName, p.referenceInvoice].join(' ').toLowerCase().includes(q))),
+    [store.pdcEntries, periodFrom, periodTo, q],
+  );
+  const filteredFx = useMemo(
+    () => store.fxEntries.filter((f) => isIsoDateInRange(f.date, periodFrom, periodTo) && (!q || [f.partyOrAccount, f.currency, f.refNo].join(' ').toLowerCase().includes(q))),
+    [store.fxEntries, periodFrom, periodTo, q],
+  );
+  const filteredCardEwallet = useMemo(() => {
+    // Compute chronological running balance PER INSTRUMENT before applying date/search display filters
+    const balByInstrument = new Map<string, number>();
+    const withRunning = [...store.cardEwalletEntries]
+      .sort((a, b) => a.date.localeCompare(b.date) || a.refNo.localeCompare(b.refNo))
+      .map((c) => {
+        const key = (c.instrument || 'Default').trim().toLowerCase();
+        const isWallet = /gcash|maya|paypal|wallet/i.test(c.instrument || '');
+        const delta = isWallet ? (c.paymentIn - c.chargeOut) : (c.chargeOut - c.paymentIn);
+        const nextBal = Math.round(((balByInstrument.get(key) || 0) + delta) * 100) / 100;
+        balByInstrument.set(key, nextBal);
+        return { ...c, running: nextBal };
+      });
+    return withRunning.filter((c) => isIsoDateInRange(c.date, periodFrom, periodTo) && (!q || [c.instrument, c.refNo, c.merchantOrParty, c.categoryAccount].join(' ').toLowerCase().includes(q)));
+  }, [store.cardEwalletEntries, periodFrom, periodTo, q]);
+  const filteredPoGrni = useMemo(
+    () => poGrniRows.filter((r) => isIsoDateInRange(r.date, periodFrom, periodTo) && (!q || [r.poNumber, r.rrNumber, r.supplierName, r.description].join(' ').toLowerCase().includes(q))),
+    [poGrniRows, periodFrom, periodTo, q],
+  );
+  const filteredConsignment = useMemo(
+    () => store.consignmentEntries.filter((c) => isIsoDateInRange(c.date, periodFrom, periodTo) && (!q || [c.docNo, c.partnerName, c.itemName, c.mode].join(' ').toLowerCase().includes(q))),
+    [store.consignmentEntries, periodFrom, periodTo, q],
+  );
+  const filteredBudget = useMemo(
+    () => store.budgetEntries.filter((b) => !q || [b.period, b.department, b.accountTitle].join(' ').toLowerCase().includes(q)),
+    [store.budgetEntries, q],
+  );
+  const filteredIntercompany = useMemo(
+    () => store.intercompanyEntries.filter((i) => isIsoDateInRange(i.date, periodFrom, periodTo) && (!q || [i.refNo, i.affiliateName, i.entryType, i.description].join(' ').toLowerCase().includes(q))),
+    [store.intercompanyEntries, periodFrom, periodTo, q],
+  );
+  const filteredImportation = useMemo(
+    () => store.importationEntries.filter((im) => isIsoDateInRange(im.assessmentDate, periodFrom, periodTo) && (!q || [im.ieirdNo, im.supplierName, im.countryOfOrigin, im.description].join(' ').toLowerCase().includes(q))),
+    [store.importationEntries, periodFrom, periodTo, q],
+  );
+  const filteredLeases = useMemo(
+    () => store.pfrs16Leases.filter((l) => !q || [l.leaseNo, l.lessorName, l.leasedAsset].join(' ').toLowerCase().includes(q)),
+    [store.pfrs16Leases, q],
+  );
+  const filteredNolco = useMemo(
+    () => store.nolcoMcitEntries.filter((n) => !q || [String(n.taxYear), n.type, n.notes].join(' ').toLowerCase().includes(q)).sort((a, b) => a.taxYear - b.taxYear),
+    [store.nolcoMcitEntries, q],
+  );
+
   const exportActiveCommercialCsv = () => {
     if (!canExport) {
       toast.error('Export Data permission is required.');
@@ -99,39 +164,39 @@ export function CommercialBooksSection({
       case 'prepayments':
         generateCSV(`prepayments-book-${lockPeriodKey}.csv`, [
           ['Ref No.', 'Description', 'Vendor', 'Start Date', 'Total Amount', 'Term (Mos)', 'Monthly Amort.', 'Amortized To Date', 'Remaining Prepaid'],
-          ...store.prepayments.map((p) => {
-            const mo = p.termMonths > 0 ? p.totalAmount / p.termMonths : 0;
-            const done = Math.min(p.totalAmount, mo * p.monthsAmortized);
-            return [s(p.refNo), s(p.description), s(p.vendorName), s(p.startDate), p.totalAmount.toFixed(2), p.termMonths, mo.toFixed(2), done.toFixed(2), (p.totalAmount - done).toFixed(2)];
+          ...filteredPrepayments.map((p) => {
+            const mo = Math.round((p.totalAmount / Math.max(1, p.termMonths)) * 100) / 100;
+            const done = p.monthsAmortized >= p.termMonths ? p.totalAmount : Math.min(p.totalAmount, Math.round(mo * p.monthsAmortized * 100) / 100);
+            return [s(p.refNo), s(p.description), s(p.vendorName), s(p.startDate), p.totalAmount.toFixed(2), p.termMonths, mo.toFixed(2), done.toFixed(2), (Math.round((p.totalAmount - done) * 100) / 100).toFixed(2)];
           }),
         ]);
         break;
       case 'deferred-revenue':
         generateCSV(`deferred-revenue-${lockPeriodKey}.csv`, [
           ['Ref No.', 'Customer', 'Description', 'Start Date', 'Total Amount', 'Term (Mos)', 'Monthly Recog.', 'Earned To Date', 'Unearned Balance'],
-          ...store.deferredRevenues.map((d) => {
-            const mo = d.termMonths > 0 ? d.totalAmount / d.termMonths : 0;
-            const done = Math.min(d.totalAmount, mo * d.monthsRecognized);
-            return [s(d.refNo), s(d.customerName), s(d.description), s(d.startDate), d.totalAmount.toFixed(2), d.termMonths, mo.toFixed(2), done.toFixed(2), (d.totalAmount - done).toFixed(2)];
+          ...filteredDeferred.map((d) => {
+            const mo = Math.round((d.totalAmount / Math.max(1, d.termMonths)) * 100) / 100;
+            const done = d.monthsRecognized >= d.termMonths ? d.totalAmount : Math.min(d.totalAmount, Math.round(mo * d.monthsRecognized * 100) / 100);
+            return [s(d.refNo), s(d.customerName), s(d.description), s(d.startDate), d.totalAmount.toFixed(2), d.termMonths, mo.toFixed(2), done.toFixed(2), (Math.round((d.totalAmount - done) * 100) / 100).toFixed(2)];
           }),
         ]);
         break;
       case 'accruals':
         generateCSV(`accrued-expenses-${lockPeriodKey}.csv`, [
           ['Ref No.', 'Accrual Date', 'Reversal Date', 'Description', 'Expense Account', 'Liability Account', 'Amount', 'Status'],
-          ...store.accruals.map((a) => [s(a.refNo), s(a.accrualDate), s(a.reversalDate), s(a.description), s(a.expenseAccount), s(a.liabilityAccount), a.amount.toFixed(2), s(a.status)]),
+          ...filteredAccruals.map((a) => [s(a.refNo), s(a.accrualDate), s(a.reversalDate), s(a.description), s(a.expenseAccount), s(a.liabilityAccount), a.amount.toFixed(2), s(a.status)]),
         ]);
         break;
       case 'pdc-register':
         generateCSV(`pdc-register-${lockPeriodKey}.csv`, [
           ['Direction', 'Check No.', 'Bank', 'Party', 'Issue Date', 'Maturity Date', 'Ref Invoice', 'Amount', 'Status'],
-          ...store.pdcEntries.map((p) => [s(p.direction), s(p.checkNo), s(p.bankName), s(p.partyName), s(p.issueDate), s(p.maturityDate), s(p.referenceInvoice), p.amount.toFixed(2), s(p.status)]),
+          ...filteredPdcs.map((p) => [s(p.direction), s(p.checkNo), s(p.bankName), s(p.partyName), s(p.issueDate), s(p.maturityDate), s(p.referenceInvoice), p.amount.toFixed(2), s(p.status)]),
         ]);
         break;
       case 'fx-revaluation':
         generateCSV(`fx-revaluation-${lockPeriodKey}.csv`, [
           ['Date', 'Type', 'Party/Account', 'Currency', 'Foreign Amt', 'Booking Rate', 'Closing Rate', 'Booked PHP', 'Revalued PHP', 'Unrealized FX Gain/(Loss)'],
-          ...store.fxEntries.map((f) => {
+          ...filteredFx.map((f) => {
             const m = computeFxMetrics(f);
             return [s(f.date), s(f.accountType), s(f.partyOrAccount), s(f.currency), f.foreignAmount.toFixed(2), f.bookingRate.toFixed(4), f.closingRate.toFixed(4), m.bookedPhp.toFixed(2), m.revaluedPhp.toFixed(2), m.unrealizedGainLoss.toFixed(2)];
           }),
@@ -139,20 +204,20 @@ export function CommercialBooksSection({
         break;
       case 'card-ewallet':
         generateCSV(`card-ewallet-ledger-${lockPeriodKey}.csv`, [
-          ['Date', 'Instrument', 'Ref No.', 'Merchant/Party', 'Account', 'Charges (Out)', 'Payments (In)', 'Reconciled'],
-          ...store.cardEwalletEntries.map((c) => [s(c.date), s(c.instrument), s(c.refNo), s(c.merchantOrParty), s(c.categoryAccount), c.chargeOut.toFixed(2), c.paymentIn.toFixed(2), c.reconciled ? 'Yes' : 'No']),
+          ['Date', 'Instrument', 'Ref No.', 'Merchant/Party', 'Account', 'Charges (Out)', 'Payments (In)', 'Running Balance', 'Reconciled'],
+          ...filteredCardEwallet.map((c) => [s(c.date), s(c.instrument), s(c.refNo), s(c.merchantOrParty), s(c.categoryAccount), c.chargeOut.toFixed(2), c.paymentIn.toFixed(2), c.running.toFixed(2), c.reconciled ? 'Yes' : 'No']),
         ]);
         break;
       case 'po-grni':
         generateCSV(`po-grni-register-${lockPeriodKey}.csv`, [
           ['Date', 'PO No.', 'RR No.', 'Supplier', 'Description', 'PO Amount', 'Received', 'Invoiced', 'GRNI Liability', 'Status'],
-          ...poGrniRows.map((r) => [s(r.date), s(r.poNumber), s(r.rrNumber), s(r.supplierName), s(r.description), r.poAmount.toFixed(2), r.receivedAmount.toFixed(2), r.invoicedAmount.toFixed(2), Math.max(0, r.receivedAmount - r.invoicedAmount).toFixed(2), s(r.status)]),
+          ...filteredPoGrni.map((r) => [s(r.date), s(r.poNumber), s(r.rrNumber), s(r.supplierName), s(r.description), r.poAmount.toFixed(2), r.receivedAmount.toFixed(2), r.invoicedAmount.toFixed(2), (Math.round((r.receivedAmount - r.invoicedAmount) * 100) / 100).toFixed(2), s(r.status)]),
         ]);
         break;
       case 'consignment':
         generateCSV(`consignment-ledger-${lockPeriodKey}.csv`, [
           ['Date', 'Mode', 'Doc No.', 'Partner', 'Item', 'Delivered', 'Sold', 'Returned', 'On Hand', 'Unit Price', 'Net Value'],
-          ...store.consignmentEntries.map((c) => {
+          ...filteredConsignment.map((c) => {
             const onHand = c.qtyDelivered - c.qtySold - c.qtyReturned;
             const grossSold = c.qtySold * c.unitPrice;
             const net = grossSold * (1 - c.commissionPct / 100);
@@ -163,7 +228,7 @@ export function CommercialBooksSection({
       case 'budget-actual':
         generateCSV(`budget-vs-actual-${lockPeriodKey}.csv`, [
           ['Period', 'Department', 'Account', 'Type', 'Budget', 'Actual', 'Variance', 'Variance %'],
-          ...store.budgetEntries.map((b) => {
+          ...filteredBudget.map((b) => {
             const actual = computeActualForBudgetLine(client, b);
             const variance = b.accountType === 'Revenue' ? actual - b.budgetAmount : b.budgetAmount - actual;
             const pct = b.budgetAmount > 0 ? (variance / b.budgetAmount) * 100 : 0;
@@ -174,13 +239,13 @@ export function CommercialBooksSection({
       case 'intercompany':
         generateCSV(`intercompany-elimination-${lockPeriodKey}.csv`, [
           ['Date', 'Ref No.', 'Affiliate', 'Type', 'Description', 'Amount', 'Status'],
-          ...store.intercompanyEntries.map((i) => [s(i.date), s(i.refNo), s(i.affiliateName), s(i.entryType), s(i.description), i.amount.toFixed(2), i.eliminated ? 'Eliminated' : 'Open']),
+          ...filteredIntercompany.map((i) => [s(i.date), s(i.refNo), s(i.affiliateName), s(i.entryType), s(i.description), i.amount.toFixed(2), i.eliminated ? 'Eliminated' : 'Open']),
         ]);
         break;
       case 'importation-sli':
         generateCSV(`importation-sli-book-${lockPeriodKey}.csv`, [
-          ['Assessment Date', 'IEIRD No.', 'Supplier', 'Country', 'Dutiable Value', 'Customs Duty', 'Freight/Ins.', 'Brokerage', 'Total Landed Cost', '12% Import VAT'],
-          ...store.importationEntries.map((im) => {
+          ['Assessment Date', 'IEIRD No.', 'Supplier', 'Country', 'Dutiable Value (CIF)', 'Customs Duty', 'Freight/Ins. (Info)', 'Brokerage', 'Total Landed Cost', '12% Import VAT'],
+          ...filteredImportation.map((im) => {
             const t = computeImportationTotals(im);
             return [s(im.assessmentDate), s(im.ieirdNo), s(im.supplierName), s(im.countryOfOrigin), im.dutiableValue.toFixed(2), im.customsDuty.toFixed(2), im.freightAndInsurance.toFixed(2), im.brokerageAndOther.toFixed(2), t.totalLandedCost.toFixed(2), t.importVat.toFixed(2)];
           }),
@@ -189,7 +254,7 @@ export function CommercialBooksSection({
       case 'pfrs16-lease':
         generateCSV(`pfrs16-leases-${lockPeriodKey}.csv`, [
           ['Lease No.', 'Lessor', 'Leased Asset', 'Start Date', 'Term (Mos)', 'Monthly Rent', 'IBR %', 'Initial PV (ROU / Liability)', 'Total Interest'],
-          ...store.pfrs16Leases.map((l) => {
+          ...filteredLeases.map((l) => {
             const sc = computePfrs16Schedule(l);
             return [s(l.leaseNo), s(l.lessorName), s(l.leasedAsset), s(l.startDate), l.termMonths, l.monthlyRent.toFixed(2), l.annualIbrPct.toFixed(2), sc.initialPv.toFixed(2), sc.totalInterest.toFixed(2)];
           }),
@@ -198,27 +263,27 @@ export function CommercialBooksSection({
       case 'nolco-mcit':
         generateCSV(`nolco-mcit-register-${lockPeriodKey}.csv`, [
           ['Tax Year', 'Type', 'Expiry Year', 'Original Amount', 'Applied', 'Expired', 'Remaining Carry-Forward', 'Notes'],
-          ...store.nolcoMcitEntries.map((n) => [n.taxYear, s(n.type), n.expiryYear, n.originalAmount.toFixed(2), n.appliedAmount.toFixed(2), n.expiredAmount.toFixed(2), (n.originalAmount - n.appliedAmount - n.expiredAmount).toFixed(2), s(n.notes)]),
+          ...filteredNolco.map((n) => [n.taxYear, s(n.type), n.expiryYear, n.originalAmount.toFixed(2), n.appliedAmount.toFixed(2), n.expiredAmount.toFixed(2), (Math.round((n.originalAmount - n.appliedAmount - n.expiredAmount) * 100) / 100).toFixed(2), s(n.notes)]),
         ]);
         break;
     }
     toast.success('CSV exported.');
   };
 
-  const postBalancedJv = async (refPrefix: string, desc: string, drAccount: string, crAccount: string, amount: number) => {
+  const postBalancedJv = async (refPrefix: string, desc: string, drAccount: string, crAccount: string, amount: number, postingDate?: string) => {
     const amt = Math.round(Math.abs(amount) * 100) / 100;
     if (amt <= 0) {
       toast.error('Amount must be greater than zero.');
       return null;
     }
+    const effectiveDate = postingDate || today;
     const jvId = crypto.randomUUID();
-    const refNo = `${refPrefix}-${today.replace(/-/g, '')}-${jvId.slice(0, 4).toUpperCase()}`;
+    const refNo = `${refPrefix}-${effectiveDate.replace(/-/g, '')}-${jvId.slice(0, 4).toUpperCase()}`;
     await onPostJv(clientId, {
       id: jvId,
-      refNo,
-      date: today,
-      payee: '',
-      description: desc,
+      reference: refNo,
+      date: effectiveDate,
+      memo: desc,
       lines: [
         { id: crypto.randomUUID(), accountId: '', accountName: drAccount, debit: amt, credit: 0 },
         { id: crypto.randomUUID(), accountId: '', accountName: crAccount, debit: 0, credit: amt },
@@ -331,7 +396,7 @@ export function CommercialBooksSection({
       const fAmt = Number(fxDraft.foreignAmount);
       const bRate = Number(fxDraft.bookingRate);
       const cRate = Number(fxDraft.closingRate);
-      if (!fxDraft.partyOrAccount.trim() || fAmt <= 0 || bRate <= 0 || cRate <= 0) return toast.error('Party/account, foreign amount, and rates (>0) required.');
+      if (!fxDraft.partyOrAccount.trim() || !Number.isFinite(fAmt) || fAmt <= 0 || !Number.isFinite(bRate) || bRate <= 0 || !Number.isFinite(cRate) || cRate <= 0) return toast.error('Party/account, foreign amount, and rates (>0) required.');
       const item: FxRevaluationEntry = {
         id: crypto.randomUUID(),
         date: fxDraft.date || today,
@@ -493,7 +558,7 @@ export function CommercialBooksSection({
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm overflow-hidden">
       {/* 1. PREPAYMENTS */}
       {activeTab === 'prepayments' && (() => {
-        const rows = store.prepayments.filter((p) => isIsoDateInRange(p.startDate, periodFrom, periodTo) && (!q || [p.refNo, p.description, p.vendorName].join(' ').toLowerCase().includes(q)));
+        const rows = filteredPrepayments;
         return (
           <>
             {renderActionBar('Prepaid Expenses & Amortization Book', 'Tracks prepaid rent, insurance, and annual subscriptions with monthly amortization JVs.', 'Add Prepayment')}
@@ -509,7 +574,7 @@ export function CommercialBooksSection({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {rows.length === 0 ? <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400">No prepaid expenses recorded yet.</td></tr> : rows.map((p) => {
                     const monthly = Math.round((p.totalAmount / Math.max(1, p.termMonths)) * 100) / 100;
-                    const amortized = Math.min(p.totalAmount, Math.round(monthly * p.monthsAmortized * 100) / 100);
+                    const amortized = p.monthsAmortized >= p.termMonths ? p.totalAmount : Math.min(p.totalAmount, Math.round(monthly * p.monthsAmortized * 100) / 100);
                     const remaining = Math.round((p.totalAmount - amortized) * 100) / 100;
                     return (
                       <tr key={p.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -526,7 +591,8 @@ export function CommercialBooksSection({
                             disabled={p.monthsAmortized >= p.termMonths}
                             onClick={async () => {
                               try {
-                                const amt = Math.min(monthly, remaining);
+                                const isFinalMonth = p.monthsAmortized + 1 >= p.termMonths;
+                                const amt = isFinalMonth ? remaining : Math.min(monthly, remaining);
                                 const ref = await postBalancedJv('JV-PPD', `Monthly Amortization: ${p.description} (${p.monthsAmortized + 1}/${p.termMonths})`, p.expenseAccount, p.assetAccount, amt);
                                 if (ref) {
                                   onUpdateStore({ ...store, prepayments: store.prepayments.map((x) => x.id === p.id ? { ...x, monthsAmortized: x.monthsAmortized + 1 } : x) });
@@ -551,7 +617,7 @@ export function CommercialBooksSection({
 
       {/* 2. DEFERRED REVENUE */}
       {activeTab === 'deferred-revenue' && (() => {
-        const rows = store.deferredRevenues.filter((d) => isIsoDateInRange(d.startDate, periodFrom, periodTo) && (!q || [d.refNo, d.customerName, d.description].join(' ').toLowerCase().includes(q)));
+        const rows = filteredDeferred;
         return (
           <>
             {renderActionBar('Unearned / Deferred Revenue Ledger', 'Tracks customer retainers, deposits, and advance billings recognized incrementally into revenue.', 'Add Deferred Revenue')}
@@ -567,7 +633,7 @@ export function CommercialBooksSection({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {rows.length === 0 ? <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400">No deferred revenue entries recorded yet.</td></tr> : rows.map((d) => {
                     const monthly = Math.round((d.totalAmount / Math.max(1, d.termMonths)) * 100) / 100;
-                    const earned = Math.min(d.totalAmount, Math.round(monthly * d.monthsRecognized * 100) / 100);
+                    const earned = d.monthsRecognized >= d.termMonths ? d.totalAmount : Math.min(d.totalAmount, Math.round(monthly * d.monthsRecognized * 100) / 100);
                     const unearned = Math.round((d.totalAmount - earned) * 100) / 100;
                     return (
                       <tr key={d.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -584,7 +650,8 @@ export function CommercialBooksSection({
                             disabled={d.monthsRecognized >= d.termMonths}
                             onClick={async () => {
                               try {
-                                const amt = Math.min(monthly, unearned);
+                                const isFinalMonth = d.monthsRecognized + 1 >= d.termMonths;
+                                const amt = isFinalMonth ? unearned : Math.min(monthly, unearned);
                                 const ref = await postBalancedJv('JV-DEF', `Revenue Recognition: ${d.customerName} (${d.monthsRecognized + 1}/${d.termMonths})`, d.liabilityAccount, d.revenueAccount, amt);
                                 if (ref) {
                                   onUpdateStore({ ...store, deferredRevenues: store.deferredRevenues.map((x) => x.id === d.id ? { ...x, monthsRecognized: x.monthsRecognized + 1 } : x) });
@@ -609,7 +676,7 @@ export function CommercialBooksSection({
 
       {/* 3. ACCRUED EXPENSES & AUTO-REVERSING */}
       {activeTab === 'accruals' && (() => {
-        const rows = store.accruals.filter((a) => isIsoDateInRange(a.accrualDate, periodFrom, periodTo) && (!q || [a.refNo, a.description, a.expenseAccount].join(' ').toLowerCase().includes(q)));
+        const rows = filteredAccruals;
         return (
           <>
             {renderActionBar('Accrued Expenses & Auto-Reversing Register', 'Tracks month-end expense accruals with one-click Accrual JV and next-month Reversing JV.', 'Add Accrual')}
@@ -635,15 +702,19 @@ export function CommercialBooksSection({
                       <td className="px-3 py-2 text-right no-print whitespace-nowrap space-x-1">
                         {!a.jvRef && (
                           <button type="button" onClick={async () => {
-                            const ref = await postBalancedJv('JV-ACC', `Accrual: ${a.description}`, a.expenseAccount, a.liabilityAccount, a.amount);
-                            if (ref) { onUpdateStore({ ...store, accruals: store.accruals.map((x) => x.id === a.id ? { ...x, jvRef: ref } : x) }); toast.success(`Posted Accrual JV ${ref}.`); }
+                            try {
+                              const ref = await postBalancedJv('JV-ACC', `Accrual: ${a.description}`, a.expenseAccount, a.liabilityAccount, a.amount, a.accrualDate);
+                              if (ref) { onUpdateStore({ ...store, accruals: store.accruals.map((x) => x.id === a.id ? { ...x, jvRef: ref } : x) }); toast.success(`Posted Accrual JV ${ref}.`); }
+                            } catch (err: any) { toast.error(err?.message || 'Accrual JV posting failed.'); }
                           }} className="rounded bg-blue-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-blue-700">Post Accrual</button>
                         )}
                         {a.status !== 'Reversed' && (
-                          <button type="button" onClick={async () => {
-                            const ref = await postBalancedJv('JV-REV', `Auto-Reversal: ${a.description}`, a.liabilityAccount, a.expenseAccount, a.amount);
-                            if (ref) { onUpdateStore({ ...store, accruals: store.accruals.map((x) => x.id === a.id ? { ...x, status: 'Reversed', reversalJvRef: ref } : x) }); toast.success(`Posted Reversing JV ${ref}.`); }
-                          }} className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700">Reverse JV</button>
+                          <button type="button" disabled={!a.jvRef} title={!a.jvRef ? 'Post the Accrual JV first before reversing.' : 'Post Auto-Reversing JV'} onClick={async () => {
+                            try {
+                              const ref = await postBalancedJv('JV-REV', `Auto-Reversal: ${a.description}`, a.liabilityAccount, a.expenseAccount, a.amount, a.reversalDate);
+                              if (ref) { onUpdateStore({ ...store, accruals: store.accruals.map((x) => x.id === a.id ? { ...x, status: 'Reversed', reversalJvRef: ref } : x) }); toast.success(`Posted Reversing JV ${ref}.`); }
+                            } catch (err: any) { toast.error(err?.message || 'Reversing JV posting failed.'); }
+                          }} className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40">Reverse JV</button>
                         )}
                       </td>
                     </tr>
@@ -657,7 +728,7 @@ export function CommercialBooksSection({
 
       {/* 4. PDC REGISTER */}
       {activeTab === 'pdc-register' && (() => {
-        const rows = store.pdcEntries.filter((p) => isIsoDateInRange(p.maturityDate, periodFrom, periodTo) && (!q || [p.checkNo, p.bankName, p.partyName, p.referenceInvoice].join(' ').toLowerCase().includes(q)));
+        const rows = filteredPdcs;
         const dueToday = rows.filter((r) => r.status === 'Pending' && r.maturityDate <= today);
         return (
           <>
@@ -706,7 +777,7 @@ export function CommercialBooksSection({
 
       {/* 5. MULTI-CURRENCY & FX REVALUATION */}
       {activeTab === 'fx-revaluation' && (() => {
-        const rows = store.fxEntries.filter((f) => isIsoDateInRange(f.date, periodFrom, periodTo) && (!q || [f.partyOrAccount, f.currency, f.refNo].join(' ').toLowerCase().includes(q)));
+        const rows = filteredFx;
         const netFx = rows.reduce((s, f) => s + computeFxMetrics(f).unrealizedGainLoss, 0);
         return (
           <>
@@ -734,12 +805,23 @@ export function CommercialBooksSection({
                         <td className="px-3 py-2 text-right font-mono tabular-nums">{formatPeso(m.revaluedPhp)}</td>
                         <td className={cn('px-3 py-2 text-right font-mono tabular-nums font-bold', m.unrealizedGainLoss < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-700 dark:text-emerald-400')}>{formatPeso(m.unrealizedGainLoss)}</td>
                         <td className="px-3 py-2 text-right no-print">
-                          <button type="button" disabled={Math.abs(m.unrealizedGainLoss) < 0.01} onClick={async () => {
-                            const dr = m.unrealizedGainLoss > 0 ? `${f.accountType} — ${f.partyOrAccount}` : 'Unrealized Foreign Exchange Loss';
-                            const cr = m.unrealizedGainLoss > 0 ? 'Unrealized Foreign Exchange Gain' : `${f.accountType} — ${f.partyOrAccount}`;
-                            const ref = await postBalancedJv('JV-FX', `PAS 21 FX Revaluation: ${f.currency} ${f.partyOrAccount}`, dr, cr, m.unrealizedGainLoss);
-                            if (ref) toast.success(`Posted FX Revaluation JV ${ref}.`);
-                          }} className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40">Post FX JV</button>
+                          {f.postedJvRef ? (
+                            <span className="inline-flex items-center rounded-full bg-emerald-100 dark:bg-emerald-900/40 px-2 py-0.5 text-[10px] font-mono font-bold text-emerald-800 dark:text-emerald-300">
+                              {f.postedJvRef}
+                            </span>
+                          ) : (
+                            <button type="button" disabled={Math.abs(m.unrealizedGainLoss) < 0.01} onClick={async () => {
+                              try {
+                                const dr = m.unrealizedGainLoss > 0 ? `${f.accountType} — ${f.partyOrAccount}` : 'Unrealized Foreign Exchange Loss';
+                                const cr = m.unrealizedGainLoss > 0 ? 'Unrealized Foreign Exchange Gain' : `${f.accountType} — ${f.partyOrAccount}`;
+                                const ref = await postBalancedJv('JV-FX', `PAS 21 FX Revaluation: ${f.currency} ${f.partyOrAccount}`, dr, cr, m.unrealizedGainLoss, f.date);
+                                if (ref) {
+                                  onUpdateStore({ ...store, fxEntries: store.fxEntries.map((x) => x.id === f.id ? { ...x, postedJvRef: ref } : x) });
+                                  toast.success(`Posted FX Revaluation JV ${ref}.`);
+                                }
+                              } catch (err: any) { toast.error(err?.message || 'FX Revaluation JV posting failed.'); }
+                            }} className="rounded bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40">Post FX JV</button>
+                          )}
                         </td>
                       </tr>
                     );
@@ -758,11 +840,7 @@ export function CommercialBooksSection({
 
       {/* 6. CORPORATE CREDIT CARD & E-WALLET LEDGER */}
       {activeTab === 'card-ewallet' && (() => {
-        let bal = 0;
-        const rows = store.cardEwalletEntries
-          .filter((c) => isIsoDateInRange(c.date, periodFrom, periodTo) && (!q || [c.instrument, c.refNo, c.merchantOrParty, c.categoryAccount].join(' ').toLowerCase().includes(q)))
-          .sort((a, b) => a.date.localeCompare(b.date))
-          .map((c) => { bal = Math.round((bal + c.chargeOut - c.paymentIn) * 100) / 100; return { ...c, running: bal }; });
+        const rows = filteredCardEwallet;
         return (
           <>
             {renderActionBar('Corporate Credit Card & E-Wallet Ledger', 'Tracks corporate credit cards, GCash Business, Maya Business, and PayPal statement cycles.', 'Add Transaction')}
@@ -801,7 +879,7 @@ export function CommercialBooksSection({
 
       {/* 7. PO & GRNI REGISTER */}
       {activeTab === 'po-grni' && (() => {
-        const rows = poGrniRows.filter((r) => isIsoDateInRange(r.date, periodFrom, periodTo) && (!q || [r.poNumber, r.rrNumber, r.supplierName, r.description].join(' ').toLowerCase().includes(q)));
+        const rows = filteredPoGrni;
         return (
           <>
             {renderActionBar('PO & Goods Received Not Invoiced (GRNI) Register', 'Combines system Purchase Orders & Receiving Reports with manual POs to quantify open commitments and GRNI liabilities.', 'Add PO / GRNI')}
@@ -839,7 +917,7 @@ export function CommercialBooksSection({
 
       {/* 8. CONSIGNMENT LEDGER */}
       {activeTab === 'consignment' && (() => {
-        const rows = store.consignmentEntries.filter((c) => isIsoDateInRange(c.date, periodFrom, periodTo) && (!q || [c.docNo, c.partnerName, c.itemName, c.mode].join(' ').toLowerCase().includes(q)));
+        const rows = filteredConsignment;
         return (
           <>
             {renderActionBar('Consignment Inventory Ledger (In & Out)', 'Tracks supplier-owned Consignment In and reseller-held Consignment Out separately from owned stock.', 'Add Consignment')}
@@ -878,7 +956,7 @@ export function CommercialBooksSection({
 
       {/* 9. BUDGET VS ACTUALS */}
       {activeTab === 'budget-actual' && (() => {
-        const rows = store.budgetEntries.filter((b) => !q || [b.period, b.department, b.accountTitle].join(' ').toLowerCase().includes(q));
+        const rows = filteredBudget;
         return (
           <>
             {renderActionBar('Budget vs. Actuals Book', 'Compares approved departmental/account budgets against live GL/Sales/Purchases actuals.', 'Add Budget Line')}
@@ -918,7 +996,7 @@ export function CommercialBooksSection({
 
       {/* 10. INTERCOMPANY ELIMINATION LEDGER */}
       {activeTab === 'intercompany' && (() => {
-        const rows = store.intercompanyEntries.filter((i) => isIsoDateInRange(i.date, periodFrom, periodTo) && (!q || [i.refNo, i.affiliateName, i.entryType, i.description].join(' ').toLowerCase().includes(q)));
+        const rows = filteredIntercompany;
         return (
           <>
             {renderActionBar('Intercompany & Elimination Ledger', 'Tracks Due-To / Due-From affiliate balances and consolidation elimination status.', 'Add Intercompany')}
@@ -955,7 +1033,7 @@ export function CommercialBooksSection({
 
       {/* 11. IMPORTATION & LANDED COST (BIR SLI) */}
       {activeTab === 'importation-sli' && (() => {
-        const rows = store.importationEntries.filter((im) => isIsoDateInRange(im.assessmentDate, periodFrom, periodTo) && (!q || [im.ieirdNo, im.supplierName, im.countryOfOrigin, im.description].join(' ').toLowerCase().includes(q)));
+        const rows = filteredImportation;
         return (
           <>
             {renderActionBar('Importation & Landed Cost Book (BIR SLI)', 'Tracks BOC IEIRD entries, customs duties, freight/insurance, landed cost, and 12% Import VAT.', 'Add Importation')}
@@ -971,7 +1049,7 @@ export function CommercialBooksSection({
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {rows.length === 0 ? <tr><td colSpan={7} className="px-4 py-8 text-center text-slate-400">No importation entries recorded yet.</td></tr> : rows.map((im) => {
                     const t = computeImportationTotals(im);
-                    const charges = im.customsDuty + im.freightAndInsurance + im.brokerageAndOther;
+                    const charges = im.customsDuty + im.brokerageAndOther + (im.dutiableIsCif === false ? im.freightAndInsurance : 0);
                     return (
                       <tr key={im.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="px-3 py-2 font-mono">{im.assessmentDate}</td>
@@ -993,7 +1071,7 @@ export function CommercialBooksSection({
 
       {/* 12. PFRS 16 LEASE LIABILITY & ROU ASSET */}
       {activeTab === 'pfrs16-lease' && (() => {
-        const rows = store.pfrs16Leases.filter((l) => !q || [l.leaseNo, l.lessorName, l.leasedAsset].join(' ').toLowerCase().includes(q));
+        const rows = filteredLeases;
         return (
           <>
             {renderActionBar('PFRS 16 Lease Liability & ROU Asset Register', 'Computes present value of lease liabilities, interest accretion, and Right-of-Use asset amortization.', 'Add Lease Contract')}
@@ -1035,7 +1113,7 @@ export function CommercialBooksSection({
 
       {/* 13. NOLCO & EXCESS MCIT REGISTER */}
       {activeTab === 'nolco-mcit' && (() => {
-        const rows = store.nolcoMcitEntries.filter((n) => !q || [String(n.taxYear), n.type, n.notes].join(' ').toLowerCase().includes(q)).sort((a, b) => a.taxYear - b.taxYear);
+        const rows = filteredNolco;
         return (
           <>
             {renderActionBar('NOLCO & Excess MCIT Carry-Forward Register (BIR 1702-RT)', 'Tracks 3-year NOLCO (5-year for 2020–2021 Bayanihan II) and 3-year Excess MCIT credits.', 'Add Carry-Forward')}

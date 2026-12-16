@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils';
 import { useAccounting } from '@/context/AccountingContext';
 import { useAuth } from '@/context/AuthContext';
 import { ADMIN_ONLY_PAGE_IDS, routeRequiresPermission, featureAllows } from '@/lib/pagePermissions';
+import { moduleIdsForRoute, modulePermissionKey, actionPermissionKey } from '@/lib/granularPermissions';
 import {
   isPageApplicableForWorkspace,
   isStrictSwitchedClientMode,
@@ -48,7 +49,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const { navigateToPage, setHistoryTab, currentClient, currentClientId, ownerClientId, clients, businessProfile } = useAccounting();
   // Goal A: hide commands for pages the current subuser or active taxpayer profile cannot open.
   // The route guard in App.tsx still blocks the destination if anything slips through.
-  const { isSubuser, hasPermission, isAdmin, userRole } = useAuth();
+  const { user, isSubuser, hasPermission, isAdmin, userRole } = useAuth();
   const [showAllPages] = useShowAllPages();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
@@ -57,6 +58,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const items: PaletteItem[] = useMemo(() => {
     const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
     const activeMatrixClient = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
+    const isSharedClient = Boolean(user?.id && currentClient?.userId && String(currentClient.userId) !== String(user.id));
+    const mustEnforceClientPerms = isSubuser || isSharedClient;
     const visibilityCtx = {
       userRole,
       isSubuser,
@@ -103,12 +106,17 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       const route = COMMAND_ROUTE[item.id];
       const required = route ? routeRequiresPermission(route) : null;
       const featureKey = route || (item.id === 'dashboard' ? null : item.id);
-      return (!isSubuser || !required || hasPermission(required))
+      const requiredUiModules = route ? moduleIdsForRoute(route) : [];
+      const uiModuleAllowed = !route || requiredUiModules.every((moduleId) => (
+        hasPermission(modulePermissionKey(moduleId)) && hasPermission(actionPermissionKey(moduleId, 'view'))
+      ));
+      return (!mustEnforceClientPerms || !required || hasPermission(required))
+        && uiModuleAllowed
         && (!ADMIN_ONLY_COMMANDS.has(item.id) || isAdmin)
         && (isAdmin || featureAllows(featureKey))
         && isPageApplicableForWorkspace(route || (item.id === 'dashboard' ? null : item.id), visibilityCtx).visible;
     });
-  }, [navigateToPage, setHistoryTab, isSubuser, hasPermission, isAdmin, userRole, currentClient, currentClientId, ownerClientId, clients, businessProfile, showAllPages]);
+  }, [navigateToPage, setHistoryTab, user?.id, isSubuser, hasPermission, isAdmin, userRole, currentClient, currentClientId, ownerClientId, clients, businessProfile, showAllPages]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

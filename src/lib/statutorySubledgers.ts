@@ -78,6 +78,7 @@ export interface ComputedFixedAssetRow {
   status: 'Active' | 'Fully Depreciated' | 'Disposed';
   disposalDate?: string;
   disposalProceeds?: number;
+  lastDepreciatedMonth?: string;
 }
 
 export interface PayrollRegisterEntry {
@@ -223,11 +224,13 @@ export function buildStockCardRows(
 
   const combined: RawMv[] = [];
   for (const mv of client.inventoryMovements || []) {
+    if ((mv as any).isVoided || (mv as any).is_voided) continue;
     const iso = parseDateToISO(mv.date) || mv.date || '';
     const code = (mv.itemCode || mv.itemId || 'ITEM').trim();
-    const qty = Math.abs(Number(mv.qty ?? mv.quantity ?? 0) || 0);
+    const signedQty = Number(mv.qty ?? mv.quantity ?? 0) || 0;
+    const qty = Math.abs(signedQty);
     const t = String(mv.type || '').toLowerCase();
-    const isOut = t.includes('out') || t.includes('sale') || t.includes('issue') || (Number(mv.qty) || 0) < 0;
+    const isOut = t.includes('out') || t.includes('sale') || t.includes('issue') || signedQty < 0;
     const unitCost = Number(mv.unitCost) || (qty > 0 ? Math.abs(Number(mv.totalValue) || 0) / qty : 0);
     combined.push({
       id: `live-${mv.id}`,
@@ -284,6 +287,11 @@ export function buildStockCardRows(
       outValue = r2(outQty * outUnitCost);
       st.qty = r2(st.qty - outQty);
       st.val = r2(st.val - outValue);
+      if (Math.abs(st.qty) < 0.0001) {
+        outValue = r2(outValue + st.val);
+        st.qty = 0;
+        st.val = 0;
+      }
     }
     stateByCode.set(m.itemCode, st);
 
@@ -357,17 +365,19 @@ export function buildFixedAssetsRegister(
     disposed: boolean;
     disposalDate?: string;
     disposalProceeds?: number;
+    lastDepreciatedMonth?: string;
   }): ComputedFixedAssetRow => {
     const cost = Math.max(0, Number(a.cost) || 0);
     const salvage = Math.max(0, Math.min(cost, Number(a.salvageValue) || 0));
     const depreciable = Math.max(0, cost - salvage);
     const totalMonths = Math.max(1, Math.round((Number(a.usefulLifeYears) || 1) * 12));
     const monthlyDepr = r2(depreciable / totalMonths);
-    const cutoff = a.disposed && a.disposalDate ? a.disposalDate : asOfIso;
+    const isDisposedAsOf = Boolean(a.disposed && (!a.disposalDate || !asOfIso || a.disposalDate <= asOfIso));
+    const cutoff = isDisposedAsOf && a.disposalDate ? a.disposalDate : asOfIso;
     const elapsed = Math.min(totalMonths, monthsBetweenIso(a.acquisitionDate, cutoff));
-    const accumDepr = r2(Math.min(depreciable, monthlyDepr * elapsed));
-    const netBookValue = a.disposed ? 0 : r2(cost - accumDepr);
-    const status: ComputedFixedAssetRow['status'] = a.disposed
+    const accumDepr = elapsed >= totalMonths ? r2(depreciable) : r2(Math.min(depreciable, monthlyDepr * elapsed));
+    const netBookValue = isDisposedAsOf ? 0 : r2(cost - accumDepr);
+    const status: ComputedFixedAssetRow['status'] = isDisposedAsOf
       ? 'Disposed'
       : accumDepr >= depreciable && depreciable > 0
         ? 'Fully Depreciated'
@@ -426,6 +436,7 @@ export function buildFixedAssetsRegister(
         disposed: item.disposed,
         disposalDate: item.disposalDate,
         disposalProceeds: item.disposalProceeds,
+        lastDepreciatedMonth: item.lastDepreciatedMonth,
       }),
     );
   });
@@ -476,14 +487,25 @@ export interface BirSlpRow {
 export function buildBirSlsRows(client: Client, periodFrom: string, periodTo: string, searchTerm: string): BirSlsRow[] {
   const q = searchTerm.trim().toLowerCase();
   return (client.sales || [])
+    .filter((s) => !(s as any).isVoided && !(s as any).is_voided && String(s.eisStatus || '').toLowerCase() !== 'cancelled')
     .map((s) => {
       const iso = parseDateToISO(s.date) || s.date || '';
       const gross = r2(Number(s.amount) || 0);
       const vt = String(s.vatType || '').toLowerCase();
-      const outputVat = r2(Number(s.outputTax) || (vt.includes('vat') && !vt.includes('non') && !vt.includes('exempt') && !vt.includes('zero') ? gross - gross / 1.12 : 0));
-      const exemptSales = vt.includes('exempt') || vt.includes('non') ? gross : 0;
-      const zeroRatedSales = vt.includes('zero') ? gross : 0;
-      const vatableSales = exemptSales === 0 && zeroRatedSales === 0 ? r2(gross - outputVat) : 0;
+      const isExemptOrNonVat = vt.includes('exempt') || vt.includes('non');
+      const isZeroRated = vt.includes('zero');
+      const hasExplicitVat = s.outputTax != null && Number.isFinite(Number(s.outputTax));
+      const outputVat = isExemptOrNonVat || isZeroRated
+        ? 0
+        : hasExplicitVat
+          ? r2(Number(s.outputTax))
+          : r2(gross - gross / 1.12);
+      const exemptSales = isExemptOrNonVat ? gross : 0;
+      const zeroRatedSales = isZeroRated ? gross : 0;
+      const hasExplicitNet = s.netOfVat != null && Number.isFinite(Number(s.netOfVat));
+      const vatableSales = !isExemptOrNonVat && !isZeroRated
+        ? (hasExplicitNet ? r2(Number(s.netOfVat)) : r2(gross - outputVat))
+        : 0;
       return {
         id: `sls-${s.id}`,
         date: iso,
@@ -506,15 +528,16 @@ export function buildBirSlsRows(client: Client, periodFrom: string, periodTo: st
 export function buildBirSlpRows(client: Client, periodFrom: string, periodTo: string, searchTerm: string): BirSlpRow[] {
   const q = searchTerm.trim().toLowerCase();
   return (client.purchases || [])
+    .filter((p) => !(p as any).isVoided && !(p as any).is_voided)
     .map((p) => {
       const iso = parseDateToISO(p.date) || p.date || '';
-      const gross = r2(Number(p.amount) || 0);
       const vt = String(p.vatType || '').toLowerCase();
-      const exemptPurchases = r2(Number(p.exemptAmount) || (vt === 'non-vat' ? gross : 0));
+      const isNonVat = vt === 'non-vat';
+      const vatablePurchases = isNonVat ? 0 : r2(Number(p.amount) || 0);
+      const exemptPurchases = r2(Number(p.exemptAmount) || (isNonVat ? (Number(p.amount) || 0) : 0));
       const zeroRatedPurchases = r2(Number(p.zeroRatedAmount) || 0);
-      const vatableGross = Math.max(0, r2(gross - exemptPurchases - zeroRatedPurchases));
-      const vatablePurchases = vt === 'non-vat' ? 0 : r2(vatableGross / 1.12);
-      const inputVat = vt === 'non-vat' ? 0 : r2(vatableGross - vatablePurchases);
+      const inputVat = isNonVat ? 0 : r2(Number(p.inputTax) || 0);
+      const grossPurchases = r2(vatablePurchases + exemptPurchases + zeroRatedPurchases + inputVat);
       return {
         id: `slp-${p.id}`,
         date: iso,
@@ -522,7 +545,7 @@ export function buildBirSlpRows(client: Client, periodFrom: string, periodTo: st
         supplierTin: p.supplierTin || '',
         supplierName: p.supplierName || 'Supplier',
         vatType: p.vatType || 'vat',
-        grossPurchases: gross,
+        grossPurchases,
         exemptPurchases,
         zeroRatedPurchases,
         vatablePurchases,

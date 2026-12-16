@@ -30,6 +30,7 @@ import imageCompression from 'browser-image-compression';
 export function Extras() {
   useFeatureVisibility();
   const canManageSettings = usePermission('manage_settings');
+  const canExportData = usePermission('export_data');
 
   const { 
     clients, 
@@ -106,6 +107,7 @@ export function Extras() {
   const [newBusinessName, setNewBusinessName] = useState('');
   const [isBusinessLocked, setIsBusinessLocked] = useState(false);
   const [pendingIndustrySwitch, setPendingIndustrySwitch] = useState<{ target: 'client' | 'business'; industry: ClientIndustry } | null>(null);
+  const [pendingBusinessFsReset, setPendingBusinessFsReset] = useState<ClientIndustry | null>(null);
 
   const validateTaxpayerProfile = (profile: Partial<Client & BusinessProfile>, requireTin: boolean): string | null => {
     const rawTin = String(profile.tin || '').trim();
@@ -113,7 +115,7 @@ export function Extras() {
     if (rawTin) {
       const parts = rawTin.split('-').map(p => p.trim()).filter((_, idx, arr) => idx < 3 || arr[idx] !== '');
       if (rawTin.includes('-')) {
-        const mainOk = parts.length >= 3 && /^\d{3}$/.test(parts[0]) && /^\d{3}$/.test(parts[1]) && /^\d{3}$/.test(parts[2]);
+        const mainOk = parts.length >= 3 && parts.length <= 4 && /^\d{3}$/.test(parts[0]) && /^\d{3}$/.test(parts[1]) && /^\d{3}$/.test(parts[2]);
         const branchOk = parts.length <= 3 || /^\d{3}(\d{2})?$/.test(parts[3]);
         if (!mainOk || !branchOk) {
           return 'Invalid TIN format. Use 9 digits (XXX-XXX-XXX) with an optional 3- or 5-digit BIR branch code (e.g., 123-456-789-000).';
@@ -123,6 +125,10 @@ export function Extras() {
         if (![9, 12, 14].includes(digits.length)) {
           return 'Invalid TIN format. Enter 9 digits (plus optional 3- or 5-digit branch code).';
         }
+      }
+      const tinDigits = rawTin.replace(/\D/g, '').slice(0, 9);
+      if (!isAdmin && (/^(\d)\1{8}$/.test(tinDigits) || tinDigits === '123456789' || tinDigits === '987654321' || tinDigits === '012345678')) {
+        return 'Please enter your actual BIR-issued 9-digit TIN (placeholder TINs like 123-456-789 or 000-000-000 are not allowed).';
       }
     }
     const blueprint = resolveTaxpayerComplianceBlueprint(profile);
@@ -140,7 +146,10 @@ export function Extras() {
     const missing: string[] = [];
     if (!String(p.tin || '').trim()) missing.push('TIN');
     if (!String(p.taxpayerClassification || '').trim()) missing.push('Taxpayer Classification');
-    if (!String(p.tradeName || '').trim()) missing.push('Trade Name');
+    const hasBusinessName = String(p.taxpayerClassification || '') === 'Non-Individual'
+      ? Boolean(String(p.registeredName || '').trim() || String(p.tradeName || '').trim())
+      : Boolean(String(p.tradeName || '').trim());
+    if (!hasBusinessName) missing.push(String(p.taxpayerClassification || '') === 'Non-Individual' ? 'Registered Name or Trade Name' : 'Trade Name');
     if (![p.substreet, p.street, p.barangay, p.district, p.city].some(v => String(v || '').trim())) missing.push('Address');
     if (!String(p.rdoCode || '').trim()) missing.push('RDO Code');
     return missing;
@@ -171,6 +180,7 @@ export function Extras() {
       setIsClientLocked(false);
       setIsNewClient(false);
       setIsBusinessLocked(false);
+      setPendingBusinessFsReset(null);
       setBirCorFile(null);
       setBirCorExtraction(null);
       setBirCorStatus(null);
@@ -196,10 +206,12 @@ export function Extras() {
     if (!file) return;
     if (!isNewClient) return;
 
-    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
-    const isImage = file.type.startsWith('image/') || /\.(jpe?g|png|gif|webp|bmp|tiff?|heic|heif)$/i.test(file.name);
-    if (!isPdf && !isImage) {
-      setBirCorError('Please choose a PDF or an image file.');
+    const ALLOWED_COR_EXTS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp']);
+    const ALLOWED_COR_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp']);
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const mimeOk = !file.type || ALLOWED_COR_MIMES.has(file.type.toLowerCase());
+    if (!ALLOWED_COR_EXTS.has(ext) || !mimeOk) {
+      setBirCorError('COR / 2303 must be a PDF, PNG, JPG, or WEBP file.');
       setBirCorStatus(null);
       return;
     }
@@ -243,9 +255,17 @@ export function Extras() {
   };
 
   const uploadBirCorAttachment = async (clientId: string, file: File, folderId?: string) => {
-    const ALLOWED_COR_EXTS = new Set(['pdf', 'png', 'jpg', 'jpeg', 'webp']);
+    const ALLOWED_COR_MIME_BY_EXT: Record<string, string> = {
+      pdf: 'application/pdf',
+      png: 'image/png',
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      webp: 'image/webp',
+    };
     const ext = (file.name.split('.').pop() || '').toLowerCase();
-    if (!ALLOWED_COR_EXTS.has(ext)) {
+    const expectedMime = ALLOWED_COR_MIME_BY_EXT[ext];
+    const allowedMimes = new Set(Object.values(ALLOWED_COR_MIME_BY_EXT));
+    if (!expectedMime || (file.type && !allowedMimes.has(file.type.toLowerCase()))) {
       throw new Error('COR / 2303 must be a PDF, PNG, JPG, or WEBP file.');
     }
     let fileToUpload: File = file;
@@ -266,7 +286,7 @@ export function Extras() {
     }
     const storageLimitBytes = getStorageLimitBytes(entitlements, isAdmin);
     if (storageLimitBytes !== null) {
-      const usedStorageBytes = clients.reduce(
+      const usedStorageBytes = (Object.values(clients) as Client[]).reduce(
         (total, c) => total + (c.files || []).reduce((sum, f) => sum + (Number(f.size) || 0), 0),
         0,
       );
@@ -280,7 +300,7 @@ export function Extras() {
     const storagePath = `${clientId}/registration/${id}/${safeName}`;
 
     const { error: uploadError } = await storageBucket('client-files').upload(storagePath, fileToUpload, {
-      contentType: fileToUpload.type || (ext === 'pdf' ? 'application/pdf' : 'application/octet-stream'),
+      contentType: expectedMime,
       cacheControl: 'public, max-age=31536000, immutable',
       upsert: false,
     });
@@ -290,7 +310,7 @@ export function Extras() {
       await saveFile({
         id,
         name: fileToUpload.name,
-        type: fileToUpload.type || 'application/octet-stream',
+        type: expectedMime,
         size: fileToUpload.size,
         uploadedAt: new Date().toISOString(),
         folderId: folderId || '',
@@ -298,7 +318,11 @@ export function Extras() {
         description: 'BIR Certificate of Registration (COR / BIR Form 2303) used to populate client profile',
       }, clientId);
     } catch (error) {
-      await storageBucket('client-files').remove([storagePath]);
+      try {
+        await storageBucket('client-files').remove([storagePath]);
+      } catch {
+        // ignore rollback cleanup failure so original save error surfaces
+      }
       throw error;
     }
   };
@@ -346,11 +370,11 @@ export function Extras() {
     }
   };
 
-  const handleSaveBusinessProfile = () => {
+  const handleSaveBusinessProfile = async () => {
     if (!editingBusiness) return;
     const missing = missingBusinessFields(editingBusiness);
     if (missing.length > 0) {
-      showToast(`Please complete required fields first: ${missing.join(', ')}.`);
+      showToast(`Please complete required fields first: ${missing.join(', ')}.`, 'error');
       return;
     }
     const validationErr = validateTaxpayerProfile(editingBusiness, true);
@@ -359,19 +383,37 @@ export function Extras() {
       return;
     }
     const wasAlreadySetup = Boolean(
-      businessProfile?.tin && businessProfile?.tradeName && businessProfile?.rdoCode
+      businessProfile?.tin
+      && (businessProfile?.tradeName || (businessProfile?.taxpayerClassification === 'Non-Individual' && businessProfile?.registeredName))
+      && businessProfile?.rdoCode
     );
-    saveBusinessProfile(editingBusiness);
-    setIsBusinessLocked(true);
-    if (wasAlreadySetup) {
-      showToast('Business profile updated.');
-    } else {
-      showToast('Business profile saved. Welcome aboard!');
-      navigateToPage(null);
+    try {
+      await saveBusinessProfile(editingBusiness);
+      if (pendingBusinessFsReset) {
+        const ownerClient = (ownerClientId ? clients[ownerClientId] : undefined) || currentClient;
+        if (ownerClient) {
+          const updatedClient = { ...ownerClient, industry: pendingBusinessFsReset };
+          updatedClient.plData = buildSeededPlData(updatedClient, { existing: ownerClient.plData, forceReset: true });
+          updatedClient.bsData = buildSeededBsData(updatedClient, { existing: ownerClient.bsData, forceReset: true });
+          await saveClientProfile(ownerClient.id, updatedClient);
+        }
+        setPendingBusinessFsReset(null);
+      }
+      setIsBusinessLocked(true);
+      if (wasAlreadySetup) {
+        showToast('Business profile updated.');
+      } else {
+        showToast('Business profile saved. Welcome aboard!');
+        navigateToPage(null);
+      }
+    } catch (error: any) {
+      console.error('Business profile save failed:', error);
+      const detail = error?.message ? ` (${error.message})` : '';
+      showToast(`Could not save business profile${detail}. Please try again.`, 'error');
     }
   };
 
-  const handleCreateBusinessProfile = () => {
+  const handleCreateBusinessProfile = async () => {
     if (newBusinessName.trim()) {
       const newBiz: BusinessProfile = {
         id: 'biz_' + Date.now(),
@@ -394,10 +436,15 @@ export function Extras() {
         fiscalMonthEnd: 12,
         vatRegistrationType: 'vat',
       };
-      saveBusinessProfile(newBiz);
-      setEditingBusiness(newBiz);
-      setIsBusinessLocked(true);
-      setNewBusinessName('');
+      try {
+        await saveBusinessProfile(newBiz);
+        setEditingBusiness(newBiz);
+        setIsBusinessLocked(false);
+        setNewBusinessName('');
+      } catch (error: any) {
+        console.error('Business profile creation failed:', error);
+        showToast('Could not create business profile. Please try again.', 'error');
+      }
     }
   };
 
@@ -444,14 +491,16 @@ export function Extras() {
     setBirCorError(null);
   };
 
-  const salesTotal = currentClient?.sales.reduce((s,i)=>s+i.amount,0) || 0;
-  const purchasesTotal = currentClient?.purchases.reduce((s,i)=>s+i.amount,0) || 0;
-  const totalIpTax = currentClient?.purchases.reduce((s,i)=>s+(i.inputTax||0),0) || 0;
+  const activeSales = (currentClient?.sales || []).filter(i => !i.isVoided && !(i as any).is_voided);
+  const activePurchases = (currentClient?.purchases || []).filter(i => !i.isVoided && !(i as any).is_voided);
+  const salesTotal = activeSales.reduce((s,i)=>s+i.amount,0);
+  const purchasesTotal = activePurchases.reduce((s,i)=>s+i.amount,0);
+  const totalIpTax = activePurchases.reduce((s,i)=>s+(i.inputTax||0),0);
   const gp = salesTotal - purchasesTotal;
   const gm = salesTotal ? ((gp/salesTotal)*100).toFixed(2) : 0;
 
   // Sales Journal: income entries posted with Credit Card or On Account payment types
-  const creditSalesEntries = (currentClient?.sales || []).filter(
+  const creditSalesEntries = activeSales.filter(
     s => s.paymentType === 'Credit Card' || s.paymentType === 'On Account'
   );
   const creditSalesTotal = creditSalesEntries.reduce((s, i) => s + i.amount, 0);
@@ -498,7 +547,7 @@ export function Extras() {
                   ref={birCorInputRef}
                   type="file"
                   className="hidden"
-                  accept="application/pdf,image/*,.pdf,.jpg,.jpeg,.png,.gif,.webp,.bmp,.tif,.tiff,.heic,.heif"
+                  accept="application/pdf,image/png,image/jpeg,image/webp,.pdf,.png,.jpg,.jpeg,.webp"
                   onChange={(e) => {
                     const target = e.target as HTMLInputElement;
                     const file = target.files?.[0];
@@ -606,7 +655,7 @@ export function Extras() {
                     <span>-</span>
                     <input 
                       type="text" 
-                      maxLength={3}
+                      maxLength={5}
                       value={(editingClient.tin || '').split('-')[3] || ''} 
                       onChange={e => {
                         const val = e.target.value.replace(/\D/g, '');
@@ -751,7 +800,7 @@ export function Extras() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 mb-4">
-                <div className="sm:col-span-5">
+                <div className="sm:col-span-4">
                   <label className="form-label">Income Tax Regime / Rate Option:</label>
                   <select
                     value={editingClient.incomeTaxRegime || ''}
@@ -1397,6 +1446,21 @@ export function Extras() {
                       }}
                       className="w-16 px-2 py-1.5 border border-slate-400 dark:border-slate-600 rounded bg-white dark:bg-slate-800 text-center font-mono"
                     />
+                    <span>-</span>
+                    <input 
+                      type="text" 
+                      maxLength={5}
+                      value={(editingBusiness.tin || '').split('-')[3] || ''} 
+                      onChange={e => {
+                        const val = e.target.value.replace(/\D/g, '');
+                        const parts = (editingBusiness.tin || '').split('-');
+                        while (parts.length < 4) parts.push('');
+                        parts[3] = val;
+                        setEditingBusiness({...editingBusiness, tin: parts.join('-')});
+                      }}
+                      placeholder="000"
+                      className="w-16 px-2 py-1.5 border border-slate-400 dark:border-slate-600 rounded bg-white dark:bg-slate-800 text-center font-mono"
+                    />
                   </div>
                 </div>
                 <div className="sm:col-span-7">
@@ -1406,6 +1470,7 @@ export function Extras() {
                     onChange={e => {
                       const cls = e.target.value;
                       setEditingBusiness(current => {
+                        if (!current) return current;
                         const next = { ...current, taxpayerClassification: cls };
                         if (cls === 'Individual') {
                           next.registeredName = '';
@@ -1434,6 +1499,7 @@ export function Extras() {
                   onChange={e => {
                     const vat = e.target.value as VatRegistrationType;
                     setEditingBusiness(current => {
+                      if (!current) return current;
                       const next = { ...current, vatRegistrationType: vat };
                       if (vat !== 'non-vat') {
                         next.percentageTaxRate = undefined;
@@ -1460,7 +1526,7 @@ export function Extras() {
                   value={editingBusiness.booksMode || 'loose-leaf'}
                   onChange={e => {
                     const mode = e.target.value as BooksRegistrationMode;
-                    setEditingBusiness(current => ({ ...current, booksMode: mode }));
+                    setEditingBusiness(current => current ? { ...current, booksMode: mode } : current);
                   }}
                   className="form-input"
                 >
@@ -1477,19 +1543,14 @@ export function Extras() {
                     value={editingBusiness.industry || DEFAULT_INDUSTRY}
                     onChange={e => {
                       const industry = e.target.value as ClientIndustry;
-                      const ownerClient = clients.find(c => c.id === ownerClientId) || currentClient;
+                      const ownerClient = (ownerClientId ? clients[ownerClientId] : undefined) || currentClient;
                       const hadCustomLayout = Boolean(ownerClient?.plData?.layout?.customized || ownerClient?.bsData?.layout?.customized);
                       if (hadCustomLayout) {
                         setPendingIndustrySwitch({ target: 'business', industry });
                         return;
                       }
                       setEditingBusiness(current => current ? { ...current, industry } : current);
-                      if (ownerClient) {
-                        const updatedClient = { ...ownerClient, industry };
-                        updatedClient.plData = buildSeededPlData(updatedClient, { existing: ownerClient.plData, forceReset: true });
-                        updatedClient.bsData = buildSeededBsData(updatedClient, { existing: ownerClient.bsData, forceReset: true });
-                        saveClientProfile(ownerClient.id, updatedClient).catch(() => {});
-                      }
+                      setPendingBusinessFsReset(industry);
                     }}
                     className="form-input"
                   >
@@ -1597,6 +1658,7 @@ export function Extras() {
                     onChange={e => {
                       const nextTier = (e.target.value || undefined) as TaxpayerSizeTier | undefined;
                       setEditingBusiness(current => {
+                        if (!current) return current;
                         const next = { ...current, taxpayerTier: nextTier };
                         if (nextTier && nextTier !== 'micro' && next.incomeTaxRegime === '8_percent_flat') {
                           next.incomeTaxRegime = 'graduated_itemized';
@@ -2012,6 +2074,7 @@ export function Extras() {
                   onClick={() => {
                     if (businessProfile) {
                       setEditingBusiness({ ...businessProfile });
+                      setPendingBusinessFsReset(null);
                       setIsBusinessLocked(true);
                     }
                   }}
@@ -2022,6 +2085,7 @@ export function Extras() {
                 </button>
                 <button 
                   onClick={() => {
+                    setPendingBusinessFsReset(null);
                     navigateToPage(null);
                     setIsBusinessLocked(false);
                   }}
@@ -2246,7 +2310,7 @@ export function Extras() {
         const itr = computeIncomeTaxByRegime({
           grossSalesOrReceipts: salesTotal,
           costOfSalesOrServices: purchasesTotal,
-          itemizedOperatingExpenses: (currentClient?.expenses || []).reduce((s, e) => s + (Number(e.amount) || 0), 0),
+          itemizedOperatingExpenses: (currentClient?.expenses || []).filter(e => !(e as any).isVoided && !(e as any).is_voided).reduce((s, e) => s + (Number(e.amount) || 0), 0),
           taxpayerClassification: wf.classification,
           taxpayerSubClassification: wf.subClassification,
           vatRegistrationType: wf.vatRegistrationType,
@@ -2620,8 +2684,22 @@ export function Extras() {
                 }
               };
 
+              const sanitizeCsvCell = (value: unknown): string => {
+                const s = String(value ?? '');
+                return /^[=+\-@\t\r]/.test(s.trimStart()) ? `'${s}` : s;
+              };
+
               const handleExportTbCsv = () => {
-                const legal = getClientLegalDisplayName(currentClient);
+                if (!canExportData) {
+                  showToast('You do not have permission to export Trial Balance data.', 'error');
+                  return;
+                }
+                if (!canPaidExport) {
+                  showToast('Trial Balance CSV export requires an active paid plan. Upgrade in Plan & Billing.', 'info');
+                  navigateToPage('plan-billing');
+                  return;
+                }
+                const legal = sanitizeCsvCell(getClientLegalDisplayName(currentClient));
                 if (tbMode === 'qbd') {
                   generateCSV(`trial-balance-${tbEnd}.csv`, [
                     [legal], ['Trial Balance'], [qbdAsOfLabel], ['Accrual Basis'], [],
@@ -2630,7 +2708,7 @@ export function Extras() {
                       const vals = n.hasChildren ? (n.isCollapsed ? n.rollup : n.own) : n.own;
                       const indent = '  '.repeat(n.depth);
                       return [
-                        `${indent}${n.displayCode} · ${n.title}`,
+                        sanitizeCsvCell(`${indent}${n.displayCode} · ${n.title}`),
                         vals.endingBalance > 0.004 ? vals.endingBalance.toFixed(2) : '',
                         vals.endingBalance < -0.004 ? Math.abs(vals.endingBalance).toFixed(2) : '',
                       ];
@@ -2645,7 +2723,7 @@ export function Extras() {
                       const vals = n.hasChildren ? (n.isCollapsed ? n.rollup : n.own) : n.own;
                       const indent = '  '.repeat(n.depth);
                       return [
-                        `${indent}${n.displayCode} · ${n.title}`,
+                        sanitizeCsvCell(`${indent}${n.displayCode} · ${n.title}`),
                         vals.unadjBal > 0.004 ? vals.unadjBal.toFixed(2) : '',
                         vals.unadjBal < -0.004 ? Math.abs(vals.unadjBal).toFixed(2) : '',
                         vals.adjDr ? vals.adjDr.toFixed(2) : '',
@@ -2664,7 +2742,7 @@ export function Extras() {
                       const vals = n.hasChildren ? (n.isCollapsed ? n.rollup : n.own) : n.own;
                       const indent = '  '.repeat(n.depth);
                       return [
-                        `${indent}${n.displayCode} · ${n.title}`,
+                        sanitizeCsvCell(`${indent}${n.displayCode} · ${n.title}`),
                         vals.beginningBalance ? vals.beginningBalance.toFixed(2) : '',
                         vals.debit ? vals.debit.toFixed(2) : '',
                         vals.credit ? vals.credit.toFixed(2) : '',
@@ -3325,13 +3403,7 @@ export function Extras() {
                   });
                 } else {
                   setEditingBusiness(current => current ? { ...current, industry } : current);
-                  const ownerClient = clients.find(c => c.id === ownerClientId) || currentClient;
-                  if (ownerClient) {
-                    const updatedClient = { ...ownerClient, industry };
-                    updatedClient.plData = buildSeededPlData(updatedClient, { existing: ownerClient.plData, forceReset: true });
-                    updatedClient.bsData = buildSeededBsData(updatedClient, { existing: ownerClient.bsData, forceReset: true });
-                    saveClientProfile(ownerClient.id, updatedClient).catch(() => {});
-                  }
+                  setPendingBusinessFsReset(industry);
                 }
                 setPendingIndustrySwitch(null);
               }}

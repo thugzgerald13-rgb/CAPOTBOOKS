@@ -86,14 +86,16 @@ const buildDatMonthYear = (isoDate: string): string => {
     return `${getMonthName(parts[1])} ${parts[0]}`;
   }
   const now = new Date();
-  return `${getMonthName(now.getUTCMonth() + 1)} ${now.getUTCFullYear()}`;
+  return `${getMonthName(now.getMonth() + 1)} ${now.getFullYear()}`;
 };
 
 const parseNumericCell = (value: unknown): number => {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value === 'string') {
-    const cleaned = value.trim().replace(/[₱$,\s]/g, '');
+    let cleaned = value.trim().replace(/[₱$,\s]/g, '');
     if (!cleaned || /^[-–—]+$/.test(cleaned)) return 0;
+    const negMatch = cleaned.match(/^\((.+)\)$/);
+    if (negMatch) cleaned = `-${negMatch[1]}`;
     const parsed = Number(cleaned);
     return Number.isFinite(parsed) ? parsed : 0;
   }
@@ -148,12 +150,22 @@ const parseExcelDateCell = (value: unknown): string | null => {
       if (y > 1900 && m >= 1 && m <= 12 && d >= 1 && d <= 31) return formatIsoYmd(y, m, d);
     }
 
-    // DD-Mon-YYYY or Mon DD, YYYY
+    // Mon DD, YYYY
     const namedMatch = raw.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
     if (namedMatch) {
       const m = MONTH_MAP[namedMatch[1].toLowerCase()];
       const d = Number(namedMatch[2]);
       const y = Number(namedMatch[3]);
+      if (m && y > 1900 && d >= 1 && d <= 31) return formatIsoYmd(y, m, d);
+    }
+
+    // DD-Mon-YYYY or DD Mon YY
+    const dmyNamedMatch = raw.match(/^(\d{1,2})[\s-]+([A-Za-z]+)[\s-]+(\d{2,4})$/);
+    if (dmyNamedMatch) {
+      const d = Number(dmyNamedMatch[1]);
+      const m = MONTH_MAP[dmyNamedMatch[2].toLowerCase()];
+      let y = Number(dmyNamedMatch[3]);
+      if (y < 100) y += 2000;
       if (m && y > 1900 && d >= 1 && d <= 31) return formatIsoYmd(y, m, d);
     }
   }
@@ -164,7 +176,7 @@ const parseExcelDateCell = (value: unknown): string | null => {
 const inferFallbackDateFromSheet = (periodLabel: string, sheetName: string): string => {
   const combined = `${periodLabel} ${sheetName}`.toLowerCase();
   const yearMatch = combined.match(/\b(20\d{2})\b/);
-  const year = yearMatch ? Number(yearMatch[1]) : new Date().getUTCFullYear();
+  const year = yearMatch ? Number(yearMatch[1]) : new Date().getFullYear();
   let month = 1;
   for (const [token, mNum] of Object.entries(MONTH_MAP)) {
     const re = new RegExp(`\\b${token}\\b`, 'i');
@@ -279,7 +291,7 @@ export function parseSalesExcelWorkbook(
 ): ParsedSalesWorkbook {
   const wb = XLSX.read(buffer, {
     type: 'array',
-    cellDates: true,
+    cellDates: false,
     cellNF: false,
     cellText: false,
   });
@@ -435,7 +447,7 @@ export function parseSalesExcelWorkbook(
 
       // Skip completely empty / zero-value invoice rows
       if (cashVal === 0 && exemptVal === 0 && vatableVal === 0 && outputVatVal === 0 && zeroRatedVal === 0) {
-        skippedCancelledCount++;
+        skippedBlankCount++;
         continue;
       }
 
@@ -511,7 +523,7 @@ export function parseSalesExcelWorkbook(
 
     const totalCash = round2(rows.reduce((s, x) => s + x.amount, 0));
     const totalExempt = round2(rows.reduce((s, x) => s + x.exemptAmount, 0));
-    const totalVatable = round2(rows.reduce((s, x) => s + (x.vatType === 'VATable' ? x.netOfVat : 0), 0));
+    const totalVatable = round2(rows.reduce((s, x) => s + (x.vatType === 'VATable' ? Math.max(0, round2(x.netOfVat - x.exemptAmount - x.zeroRatedAmount)) : 0), 0));
     const totalOutputVat = round2(rows.reduce((s, x) => s + x.outputTax, 0));
     const totalZeroRated = round2(rows.reduce((s, x) => s + x.zeroRatedAmount, 0));
 
@@ -576,14 +588,16 @@ export function buildSalePayloadsForSheet(
   const slug = slugifySheet(sheet.sheetName);
   const clientSlug = String(options.clientId || 'client').replace(/[^a-zA-Z0-9]/g, '').slice(-8) || 'c';
   const payloads: any[] = [];
+  const seenInSheet = new Set<string>();
   let skippedExisting = 0;
 
   for (const row of sheet.rows) {
     const refLower = row.ref.trim().toLowerCase();
-    if (options.skipExistingRefs && options.existingRefsLower?.has(refLower)) {
+    if (options.skipExistingRefs && (options.existingRefsLower?.has(refLower) || seenInSheet.has(refLower))) {
       skippedExisting++;
       continue;
     }
+    seenInSheet.add(refLower);
 
     const safeRef = row.ref.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'inv';
     const id = `xls_${clientSlug}_${slug}_r${row.rowNumber}_${safeRef}`;

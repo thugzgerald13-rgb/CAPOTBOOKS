@@ -7,7 +7,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded } from '../lib/subscription';
 import type { Permission } from '../lib/accessControl';
-import { ADMIN_ONLY_PAGE_IDS, featureAllows } from '../lib/pagePermissions';
+import { ADMIN_ONLY_PAGE_IDS, featureAllows, routeRequiresPermission } from '../lib/pagePermissions';
 import { useFeatureVisibility } from '../lib/featureVisibility';
 import {
   isFeatureVisibleForClient,
@@ -18,7 +18,7 @@ import {
   useShowAllPages,
 } from '../lib/workspaceVisibility';
 import { resolveTaxpayerComplianceBlueprint } from '../lib/taxpayerComplianceMatrix';
-import { dropdownPermissionKey, moduleIdForSidebarPage, modulePermissionKey } from '../lib/granularPermissions';
+import { actionPermissionKey, dropdownPermissionKey, moduleIdForSidebarPage, modulePermissionKey } from '../lib/granularPermissions';
 import { supabase } from '../lib/supabase';
 import { 
   Users, Building2, BookText, BookOpen, 
@@ -282,52 +282,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   // Owners / standalone accounts bypass via canUse() (!isSubuser).
   const pagePermission = (pageId: string | null): Permission | null => {
     if (!pageId) return null;
-    switch (pageId) {
-      case 'team': return 'manage_users';
-      case 'business':
-      case 'clients':
-      case 'tinlibrary':
-      case 'coa':
-      case 'payroll/settings': return 'manage_settings';
-      case 'files':
-      case 'inventory':
-      case 'sales':
-      case 'billing':
-      case 'purchases':
-      case 'journal-voucher':
-      case 'payroll':
-      case 'eis-center':
-      case 'cash-receipt':
-      case 'cash-disbursement':
-      case 'sales-journal':
-      case 'purchase-journal': return 'edit_transactions';
-      case 'history':
-      case 'trialbalance':
-      case 'balancesheet':
-      case 'pl':
-      case 'assetlapsing':
-      case 'financial-forecasting':
-      case 'cashflow':
-      case 'bir-forms':
-      case 'relief':
-      case 'reports':
-      case 'taxnotes':
-      case 'books':
-      case 'journal':
-      case 'ledger':
-      case 'subsidiary-ledger':
-      case 'aging-reports':
-      case 'bank-reconciliation':
-      case 'specialized-books':
-      case 'afs-financial-position':
-      case 'afs-income-statements':
-      case 'afs-equity-retained-earnings':
-      case 'afs-cash-flows':
-      case 'afs-notes':
-      case 'afs-ppe': return 'view_reports';
-      case 'account-settings': return null;
-      default: return null;
-    }
+    return routeRequiresPermission(`/${pageId.replace(/^\/+/, '')}`);
   };
 
   const canUsePage = (pageId: string | null): boolean => {
@@ -344,7 +299,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     const permission = pagePermission(pageId);
     if (permission && !canUse(permission)) return false;
     const moduleId = moduleIdForSidebarPage(pageId);
-    return !moduleId || hasPermission(modulePermissionKey(moduleId));
+    return !moduleId || (hasPermission(modulePermissionKey(moduleId)) && hasPermission(actionPermissionKey(moduleId, 'view')));
   };
 
   const sidebarFiltered = sidebarQuery.trim()
@@ -498,7 +453,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           )}
 
           {/* Transactions Collapsible Dropdown (Income + Expenses + Transaction History, merged) */}
-          {canAny('edit_transactions', 'view_reports', 'manage_settings') && ['coa','billing','sales','purchases','journal-voucher','history'].some(canUsePage) && (
+          {canAny('edit_transactions', 'view_reports', 'manage_settings') && ['coa','billing','sales','purchases','journal-voucher','history','pos'].some(canUsePage) && (
           <div className="flex flex-col">
             <button
               onClick={() => toggleDropdown('transactions')}
@@ -673,7 +628,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           )}
 
           {/* Compliance Collapsible Dropdown */}
-          {canAny('view_reports', 'edit_transactions') && ['compliance-tracker','bir-forms','eis-center','alphalist','relief','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-cash-flows','afs-notes','afs-ppe'].some(canUsePage) && (
+          {canAny('view_reports', 'edit_transactions') && ['compliance-tracker','bir-forms','eis-center','alphalist','relief','bir-inventory-compliance','afs-financial-position','afs-income-statements','afs-equity-retained-earnings','afs-cash-flows','afs-notes','afs-ppe'].some(canUsePage) && (
           <div className="flex flex-col">
             <button
               onClick={() => toggleDropdown('forms')}

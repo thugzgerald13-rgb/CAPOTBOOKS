@@ -237,26 +237,43 @@ export function StatutorySubledgersSection({
 
   // Post Monthly Depreciation JV
   const handlePostMonthlyDeprJv = async () => {
-    const activeAssets = fixedAssetsRows.filter((a) => a.status === 'Active' && a.monthlyDepr > 0);
-    const totalDepr = Math.round(activeAssets.reduce((s, a) => s + a.monthlyDepr, 0) * 100) / 100;
-    if (totalDepr <= 0) {
-      toast.warning('No active depreciable fixed assets found.');
+    const jvNo = `JV-DEPR-${lockPeriodKey.replace('-', '')}`;
+    const alreadyPostedInJv = (client.journalVouchers || []).some(
+      (jv) => !(jv as any).isVoided && !(jv as any).is_voided && String(jv.reference || '').trim() === jvNo,
+    );
+    const activeAssets = fixedAssetsRows.filter(
+      (a) => a.status === 'Active' && a.monthlyDepr > 0 && a.lastDepreciatedMonth !== lockPeriodKey,
+    );
+    if (alreadyPostedInJv && activeAssets.every((a) => a.source === 'Live')) {
+      toast.warning(`Depreciation JV ${jvNo} for ${lockPeriodKey} has already been posted.`);
       return;
     }
-    const jvNo = `JV-DEPR-${lockPeriodKey.replace('-', '')}`;
+    const totalDepr = Math.round(activeAssets.reduce((s, a) => s + a.monthlyDepr, 0) * 100) / 100;
+    if (totalDepr <= 0) {
+      toast.warning(`No undepreciated active fixed assets remaining for ${lockPeriodKey}.`);
+      return;
+    }
+    const jvId = crypto.randomUUID();
     try {
       await onPostJv(clientId, {
-        id: `jv-depr-${Date.now()}`,
-        jvNo,
+        id: jvId,
+        reference: jvNo,
         date: today,
-        particulars: `Monthly Depreciation Expense (${activeAssets.length} active PPE items) — ${lockPeriodKey}`,
-        entries: [
-          { accountTitle: 'Depreciation Expense', debit: totalDepr, credit: 0 },
-          { accountTitle: 'Accumulated Depreciation', debit: 0, credit: totalDepr },
+        memo: `Monthly Depreciation Expense (${activeAssets.length} active PPE items) — ${lockPeriodKey}`,
+        lines: [
+          { id: crypto.randomUUID(), accountId: '', accountName: 'Depreciation Expense', debit: totalDepr, credit: 0 },
+          { id: crypto.randomUUID(), accountId: '', accountName: 'Accumulated Depreciation', debit: 0, credit: totalDepr },
         ],
-        totalDebit: totalDepr,
-        totalCredit: totalDepr,
       });
+      const depreciatedManualIds = new Set(activeAssets.filter((a) => a.source === 'Manual').map((a) => a.id));
+      if (depreciatedManualIds.size > 0) {
+        onUpdateStore({
+          ...store,
+          fixedAssets: store.fixedAssets.map((fa) =>
+            depreciatedManualIds.has(fa.id) ? { ...fa, lastDepreciatedMonth: lockPeriodKey } : fa,
+          ),
+        });
+      }
       toast.success(`Posted balanced Depreciation JV ${jvNo} (${formatPeso(totalDepr)}).`);
     } catch (err: any) {
       toast.error(err?.message || 'Failed to post Depreciation JV.');
@@ -287,27 +304,32 @@ export function StatutorySubledgersSection({
     totalOther = r2(totalOther);
     totalNet = r2(totalNet);
     totalEr = r2(totalEr);
-    const totalDebits = r2(totalGross + totalEr);
     const statPayable = r2(totalStatEe + totalEr);
-    const entries: Array<{ accountTitle: string; debit: number; credit: number }> = [
-      { accountTitle: 'Salaries & Wages Expense', debit: totalGross, credit: 0 },
-    ];
-    if (totalEr > 0) entries.push({ accountTitle: 'Employer Statutory Contributions Expense', debit: totalEr, credit: 0 });
-    if (totalNet > 0) entries.push({ accountTitle: 'Cash / Salaries Payable', debit: 0, credit: totalNet });
-    if (totalWht > 0) entries.push({ accountTitle: 'Withholding Tax Payable - Compensation', debit: 0, credit: totalWht });
-    if (statPayable > 0) entries.push({ accountTitle: 'SSS / PhilHealth / Pag-IBIG Payable', debit: 0, credit: statPayable });
-    if (totalOther > 0) entries.push({ accountTitle: 'Other Employee Deductions Payable', debit: 0, credit: totalOther });
+    const lines: Array<{ id: string; accountId: string; accountName: string; debit: number; credit: number }> = [];
+    if (totalGross > 0) lines.push({ id: crypto.randomUUID(), accountId: '', accountName: 'Salaries & Wages Expense', debit: totalGross, credit: 0 });
+    if (totalEr > 0) lines.push({ id: crypto.randomUUID(), accountId: '', accountName: 'Employer Statutory Contributions Expense', debit: totalEr, credit: 0 });
+    if (totalNet < 0) lines.push({ id: crypto.randomUUID(), accountId: '', accountName: 'Advances to Employees / Payroll Receivable', debit: r2(Math.abs(totalNet)), credit: 0 });
+    if (totalNet > 0) lines.push({ id: crypto.randomUUID(), accountId: '', accountName: 'Cash / Salaries Payable', debit: 0, credit: totalNet });
+    if (totalWht > 0) lines.push({ id: crypto.randomUUID(), accountId: '', accountName: 'Withholding Tax Payable - Compensation', debit: 0, credit: totalWht });
+    if (statPayable > 0) lines.push({ id: crypto.randomUUID(), accountId: '', accountName: 'SSS / PhilHealth / Pag-IBIG Payable', debit: 0, credit: statPayable });
+    if (totalOther > 0) lines.push({ id: crypto.randomUUID(), accountId: '', accountName: 'Other Employee Deductions Payable', debit: 0, credit: totalOther });
 
-    const jvNo = `JV-PAY-${lockPeriodKey.replace('-', '')}`;
+    const totalDebits = r2(lines.reduce((s, l) => s + l.debit, 0));
+    const totalCredits = r2(lines.reduce((s, l) => s + l.credit, 0));
+    if (lines.length < 2 || Math.abs(totalDebits - totalCredits) > 0.01) {
+      toast.error(`Payroll JV is unbalanced (Dr ${formatPeso(totalDebits)} vs Cr ${formatPeso(totalCredits)}).`);
+      return;
+    }
+
+    const jvId = crypto.randomUUID();
+    const jvNo = `JV-PAY-${lockPeriodKey.replace('-', '')}-${jvId.slice(0, 4).toUpperCase()}`;
     try {
       await onPostJv(clientId, {
-        id: `jv-pay-${Date.now()}`,
-        jvNo,
+        id: jvId,
+        reference: jvNo,
         date: today,
-        particulars: `Payroll Journal Accrual (${unposted.length} employees) — ${lockPeriodKey}`,
-        entries,
-        totalDebit: totalDebits,
-        totalCredit: totalDebits,
+        memo: `Payroll Journal Accrual (${unposted.length} employees) — ${lockPeriodKey}`,
+        lines,
       });
       const ids = new Set(unposted.map((u) => u.id));
       onUpdateStore({
@@ -436,8 +458,8 @@ export function StatutorySubledgersSection({
     e.preventDefault();
     const due = Number(filingDraft.taxDue);
     const remitted = Number(filingDraft.amountRemitted || 0);
-    if (!filingDraft.formType.trim() || !Number.isFinite(due) || due < 0) {
-      toast.error('BIR form type and valid tax due are required.');
+    if (!filingDraft.formType.trim() || !Number.isFinite(due) || due < 0 || !Number.isFinite(remitted) || remitted < 0) {
+      toast.error('BIR form type, valid tax due, and valid remitted amount are required.');
       return;
     }
     const item: TaxFilingRemittanceEntry = {

@@ -105,6 +105,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
   // which made the staff workspace appear to flicker.
   const syncingUserId = useRef<string | null>(null);
   const syncedUserId = useRef<string | null>(null);
+  const syncGenerationRef = useRef(0);
+  const currentUserIdRef = useRef<string | null>(null);
   // Watchdog: if getSession() or the background profile/RPC sync hangs (e.g. a
   // slow/unreachable Supabase call that never resolves OR rejects), the app
   // would otherwise spin forever on the loading spinner. Force the gate open
@@ -122,9 +124,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (accountReadyWatchdog.current !== null) { clearTimeout(accountReadyWatchdog.current); accountReadyWatchdog.current = null; }
   };
 
-  const DEVELOPER_EMAIL =
-    (import.meta.env.VITE_ADMIN_EMAIL || 'thugz.gerald13@gmail.com').trim().toLowerCase();
-  const isAdmin = !!user?.email && user.email.trim().toLowerCase() === DEVELOPER_EMAIL;
+  const DEVELOPER_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || '').trim().toLowerCase();
+  const isAdmin = Boolean(DEVELOPER_EMAIL && user?.email && user.email.trim().toLowerCase() === DEVELOPER_EMAIL);
 
   const isGoogleUser = (usr: User) =>
     (usr.identities || []).some((identity) => identity.provider === 'google') ||
@@ -140,27 +141,24 @@ export function AuthProvider({ children }: AuthProviderProps) {
   useEffect(() => {
     let active = true;
     let initialSessionHandled = false;
-    // Fail-safe: even if the Supabase session check never settles, drop the
-    // full-screen spinner after 15s so the user is never stuck on a blank
-    // loading page. Cleared by the normal getSession() finally path below.
+    // Fail-safe: even if the initial Supabase getSession() never settles,
+    // drop the loading spinner after 15s so the user can reach the Landing /
+    // Login screen. Cleared by getSession()'s finally block below.
     loadingWatchdog.current = window.setTimeout(() => {
       if (!active) return;
       setLoading(false);
-      setAccountReady(true);
+      if (!currentUserIdRef.current) setAccountReady(true);
     }, 15000);
-    // HARD BACKSTOP — never cleared by auth events or sync deferrals. If the
-    // account-ready sync hangs (unreachable/paused Supabase, network block,
-    // or a storm of TOKEN_REFRESHED/SIGNED_IN events that keep clearing the
-    // per-sync watchdog), force the gate open after 12s and keep it open.
-    const gateBackstop = window.setTimeout(() => {
-      if (!active) return;
-      gateForcedOpen.current = true;
-      setLoading(false);
-      setAccountReady(true);
-    }, 8000);
 
     const clearAuthState = () => {
       if (!active) return;
+      syncGenerationRef.current += 1;
+      currentUserIdRef.current = null;
+      syncingUserId.current = null;
+      if (accountReadyWatchdog.current !== null) {
+        clearTimeout(accountReadyWatchdog.current);
+        accountReadyWatchdog.current = null;
+      }
       purgeTenantCachesFallback();
       resetEntitlements();
       setUser(null);
@@ -180,6 +178,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     const syncUser = async (usr: User) => {
       if (syncingUserId.current === usr.id) return;
+      const syncGen = syncGenerationRef.current;
+      const isStale = () => !active || syncGen !== syncGenerationRef.current || currentUserIdRef.current !== usr.id;
       syncingUserId.current = usr.id;
       let syncSucceeded = false;
       try {
@@ -205,8 +205,11 @@ export function AuthProvider({ children }: AuthProviderProps) {
         // An independent invitation is claimed only after the invitee has
         // authenticated. This prevents creating a second CAPOT workspace for
         // an invited email and binds the membership to the authenticated user.
+        if (isStale()) return;
+
         try {
           const claimedMembership = await claimTeamInvitation();
+          if (isStale()) return;
           if (claimedMembership?.isSubuser) {
             setMembership(claimedMembership);
             setSubusersEnabled(true);
@@ -225,7 +228,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           console.error('Role load error:', roleError);
         }
 
-        if (!active) return;
+        if (isStale()) return;
         setUserRoleState(data?.user_role ?? null);
         // Approval gate DISABLED — new users get into the app immediately.
         // Block/revoke remains fully enforced server-side via profiles.blocked
@@ -235,7 +238,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         const { data: permissionData, error: permissionError } =
           await supabase.rpc('get_my_account_permissions');
 
-        if (!active) return;
+        if (isStale()) return;
         if (permissionError) {
           console.error('Permission load error:', permissionError);
           setPermissions({});
@@ -251,16 +254,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
         try {
           const mem = await getMyAccountMembership();
-          if (!active) return;
+          if (isStale()) return;
           setMembership(mem);
           setSubusersEnabled(true);
 
           if (!mem.isSubuser) {
             try {
-              setTeamMembers(await listMySubusers());
+              const members = await listMySubusers();
+              if (isStale()) return;
+              setTeamMembers(members);
             } catch (teamError) {
               console.error('Subuser list error:', teamError);
-              setTeamMembers([]);
+              if (!isStale()) setTeamMembers([]);
             }
           } else {
             setTeamMembers([]);
@@ -269,7 +274,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
           if (!(memErr instanceof SubusersNotEnabledError)) {
             console.error('Membership load error:', memErr);
           }
-          if (!active) return;
+          if (isStale()) return;
           setSubusersEnabled(false);
           setMembership(DEFAULT_MEMBERSHIP);
           setTeamMembers([]);
@@ -277,7 +282,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         syncSucceeded = true;
       } catch (error) {
         console.error('Auth sync error:', error);
-        if (!active) return;
+        if (isStale()) return;
         setUserRoleState(null);
         setPermissions({});
         setRolePermissions({});
@@ -289,8 +294,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
           accountReadyWatchdog.current = null;
         }
         if (syncingUserId.current === usr.id) syncingUserId.current = null;
-        if (syncSucceeded) syncedUserId.current = usr.id;
-        if (active) setAccountReady(true);
+        if (!isStale()) {
+          if (syncSucceeded) syncedUserId.current = usr.id;
+          setAccountReady(true);
+        }
       }
     };
 
@@ -302,10 +309,13 @@ export function AuthProvider({ children }: AuthProviderProps) {
       // Arm the account-ready watchdog every time a user sync is deferred, so
       // a hanging background sync never leaves the app on the spinner — this
       // covers both initial session restore and later SIGNED_IN events.
+      const syncGen = syncGenerationRef.current;
       if (accountReadyWatchdog.current !== null) clearTimeout(accountReadyWatchdog.current);
       accountReadyWatchdog.current = window.setTimeout(() => {
-        if (active) setAccountReady(true);
-      }, 5000);
+        if (!active || syncGen !== syncGenerationRef.current || currentUserIdRef.current !== usr.id) return;
+        gateForcedOpen.current = true;
+        setAccountReady(true);
+      }, 12000);
       window.setTimeout(() => {
         if (active) void syncUser(usr);
       }, 0);
@@ -315,9 +325,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
       if (!active) return;
 
       const nextUser = session?.user ?? null;
+      const prevUserId = currentUserIdRef.current;
+      currentUserIdRef.current = nextUser?.id ?? null;
+      if (nextUser && prevUserId && prevUserId !== nextUser.id) {
+        syncGenerationRef.current += 1;
+        syncedUserId.current = null;
+        gateForcedOpen.current = false;
+      }
       setUser(nextUser);
       if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') {
-        if (!gateForcedOpen.current && (!nextUser || syncedUserId.current !== nextUser.id)) {
+        if (!nextUser || syncedUserId.current !== nextUser.id) {
+          gateForcedOpen.current = false;
           setAccountReady(false);
         }
       }
@@ -350,8 +368,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
         }
 
         const sessionUser = session?.user ?? null;
+        currentUserIdRef.current = sessionUser?.id ?? null;
         setUser(sessionUser);
-        if (!gateForcedOpen.current && (!sessionUser || syncedUserId.current !== sessionUser.id)) {
+        if (!sessionUser || syncedUserId.current !== sessionUser.id) {
+          gateForcedOpen.current = false;
           setAccountReady(false);
         }
 
@@ -376,7 +396,6 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     return () => {
       active = false;
-      clearTimeout(gateBackstop);
       clearWatchdogs();
       subscription.unsubscribe();
     };
@@ -403,13 +422,14 @@ export function AuthProvider({ children }: AuthProviderProps) {
           if (!cancelled) setPermissions({ ...rolePermissions, ...buildDefaultUiPermissions(rolePermissions) });
           return;
         }
+        setPermissions({});
         try {
           const { data, error } = await supabase.rpc('get_my_client_permissions', {
             p_client_id: activePermissionClientId,
           });
           if (error) throw error;
           if (!cancelled) {
-            const base = (data && Object.keys(data).length > 0 ? data : rolePermissions) as Record<string, boolean>;
+            const base = (data && typeof data === 'object' ? data : {}) as Record<string, boolean>;
             let ui: Record<string, boolean> = buildDefaultUiPermissions(base);
             try {
               const { data: uiData, error: uiError } = await supabase.rpc('get_my_client_ui_permissions', { p_client_id: activePermissionClientId });
@@ -423,10 +443,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
             setPermissions({ ...base, ...ui });
           }
         } catch {
-          // Fail closed to read-only report viewing on RPC error so an invited
-          // accountant viewing a restricted shared client never escalates to edit rights.
-          const readOnlyFallback: Record<string, boolean> = { view_reports: true };
-          if (!cancelled) setPermissions({ ...readOnlyFallback, ...buildDefaultUiPermissions(readOnlyFallback) });
+          // Fail closed on RPC error so a restricted shared client never escalates.
+          if (!cancelled) setPermissions({});
         }
         return;
       }
@@ -496,6 +514,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
     }
     setUserRoleState(role);
+    if (user && role) {
+      try {
+        const { data: permissionData, error: permissionError } =
+          await supabase.rpc('get_my_account_permissions');
+        if (!permissionError && permissionData) {
+          const loadedRolePermissions = permissionData as Record<string, boolean>;
+          setRolePermissions(loadedRolePermissions);
+          if (!activePermissionClientId) {
+            setPermissions({ ...loadedRolePermissions, ...buildDefaultUiPermissions(loadedRolePermissions) });
+          }
+        }
+      } catch (permErr) {
+        console.error('Role permission refresh error:', permErr);
+      }
+    }
   };
 
   const completeAccountSetup = async (password: string) => {
@@ -516,6 +549,10 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
   const signOut = async () => {
+    syncGenerationRef.current += 1;
+    currentUserIdRef.current = null;
+    syncedUserId.current = null;
+    gateForcedOpen.current = false;
     purgeTenantCachesFallback();
     resetEntitlements();
     setPermissions({});

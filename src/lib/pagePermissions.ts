@@ -83,7 +83,6 @@ export const ROUTE_PERMISSIONS: Record<string, Permission> = {
   '/relief': 'view_reports',
   '/compliance-tracker': 'view_reports',
   '/alphalist': 'view_reports',
-  '/reports': 'view_reports',
   '/taxnotes': 'view_reports',
   '/books': 'view_reports',
   '/afs-financial-position': 'view_reports',
@@ -136,8 +135,8 @@ function normalizeRoutePath(pathname: string): string {
 export function routeRequiresPermission(pathname: string): Permission | null {
   const norm = normalizeRoutePath(pathname);
   if (OPEN_ROUTES.has(norm)) return null;
-  if (norm in ROUTE_PERMISSIONS) return ROUTE_PERMISSIONS[norm];
   if (ADMIN_ONLY_ROUTES.has(norm)) return null; // handled by routeIsAdminOnly
+  if (norm in ROUTE_PERMISSIONS) return ROUTE_PERMISSIONS[norm];
   return 'manage_users';
 }
 

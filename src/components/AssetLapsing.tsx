@@ -34,9 +34,7 @@ import type { AssetLapsingEntry, CoaAccount, GeneralLedgerAccount, JournalVouche
 import {
   DEPRECIATION_METHODS,
   computeAssetLapsingRow,
-  disposalGainLoss,
   getLocalTodayISO,
-  netBookValue,
   type DepreciableAsset,
   type DepreciationMethod,
 } from '../lib/depreciation';
@@ -78,10 +76,62 @@ interface SubledgerTxRow {
   runningBalance: number;
 }
 
+function sanitizeCsvCell(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.replace(/^[\t\r]+/, '');
+  if (/^[=+\-@\t\r]/.test(value) || /^[=+\-@]/.test(trimmed)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
+function computeEffectiveAssetRow(row: GlSourcedAssetEntry, targetAsOfDate: string) {
+  const baseCalc = computeAssetLapsingRow(row as DepreciableAsset, targetAsOfDate);
+  if (row.nonDepreciable) {
+    const cost = Math.max(0, Number(row.cost) || 0);
+    return {
+      ...baseCalc,
+      priorAccumulated: 0,
+      currentYearDepreciation: 0,
+      endingAccumulated: 0,
+      netCarryingValue: baseCalc.isDisposedAsOf ? 0 : Math.round(cost * 100) / 100,
+      isFullyDepreciated: false,
+      disposalGain: baseCalc.isDisposedAsOf
+        ? Math.round(((Number(row.disposalProceeds) || 0) - cost) * 100) / 100
+        : 0,
+    };
+  }
+  if ((row.isOpeningBalance || row.isOpeningComposition) && (row.glBeginningAccumDepr || 0) > 0) {
+    const cost = Math.max(0, Number(row.cost) || 0);
+    const salvage = Math.max(0, Math.min(cost, Number(row.salvageValue) || 0));
+    const depreciable = Math.max(0, cost - salvage);
+    const begAccum = Math.round(Math.min(depreciable, Number(row.glBeginningAccumDepr) || 0) * 100) / 100;
+    const remainingDepreciable = Math.max(0, Math.round((depreciable - begAccum) * 100) / 100);
+    const cyDepr = Math.round(Math.min(remainingDepreciable, baseCalc.currentYearDepreciation) * 100) / 100;
+    const endAccum = Math.round((begAccum + cyDepr) * 100) / 100;
+    const nbv = baseCalc.isDisposedAsOf ? 0 : Math.round(Math.max(0, cost - endAccum) * 100) / 100;
+    const isFullyDepreciated = !baseCalc.isDisposedAsOf && endAccum >= depreciable - 0.005 && depreciable > 0;
+    const disposalGain = baseCalc.isDisposedAsOf
+      ? Math.round(((Number(row.disposalProceeds) || 0) - Math.max(0, cost - endAccum)) * 100) / 100
+      : 0;
+    return {
+      ...baseCalc,
+      priorAccumulated: begAccum,
+      currentYearDepreciation: cyDepr,
+      endingAccumulated: endAccum,
+      netCarryingValue: nbv,
+      isFullyDepreciated,
+      disposalGain,
+    };
+  }
+  return baseCalc;
+}
+
 function buildGlRunningTransactions(
   glAcc: GeneralLedgerAccount | undefined,
   openingBalance: number,
   normalSide: 'debit' | 'credit',
+  asOfDate?: string,
 ): SubledgerTxRow[] {
   const rows: SubledgerTxRow[] = [];
   let running = Math.round((Number(openingBalance) || 0) * 100) / 100;
@@ -97,7 +147,13 @@ function buildGlRunningTransactions(
       runningBalance: running,
     });
   }
-  const sorted = [...(glAcc?.entries || [])].sort((a, b) => entryDateKey(a).localeCompare(entryDateKey(b)));
+  const sorted = [...(glAcc?.entries || [])]
+    .filter((e) => {
+      if (!asOfDate) return true;
+      const d = entryDateKey(e);
+      return !d || d <= asOfDate;
+    })
+    .sort((a, b) => entryDateKey(a).localeCompare(entryDateKey(b)));
   for (const e of sorted) {
     const dr = parseGlNum(e.debit);
     const cr = parseGlNum(e.credit);
@@ -134,7 +190,7 @@ function buildAssetYearByYearRollforward(asset: GlSourcedAssetEntry, asOfDate: s
   }> = [];
   for (let y = startYear; y <= endYear; y++) {
     const yDate = y === asOfYear ? asOfDate : `${y}-12-31`;
-    const c = computeAssetLapsingRow(asset as DepreciableAsset, yDate);
+    const c = computeEffectiveAssetRow(asset, yDate);
     rows.push({
       year: y,
       asOf: yDate,
@@ -178,11 +234,10 @@ function isConstructionInProgress(name: string): boolean {
 function isLandAccount(name: string): boolean {
   const clean = (name || '').trim();
   if (!clean) return false;
-  if (/\b(improvements?|imp\.?)\b/i.test(clean)) return false;
-  if (/^(freehold\s+|raw\s+)?(land|lands|lot|lots)(\s*[-–:(]|$)/i.test(clean)) return true;
-  if (/\b(building|buildings|bldg|structure|structures|machinery|equipment)\b/i.test(clean)) {
+  if (/\b(improvements?|imp\.?|building|buildings|bldg|structure|structures|machinery|equipment|parking)\b/i.test(clean)) {
     return false;
   }
+  if (/^(freehold\s+|raw\s+)?(land|lands|lot|lots)(\s*[-–:(]|$)/i.test(clean)) return true;
   return /\b(land|lands|lot|lots|freehold\s+land|raw\s+land|real\s+estate\s+land)\b/i.test(clean);
 }
 
@@ -244,12 +299,13 @@ function loadPpeDeprAccountMap(clientId: string): Record<string, string> {
   }
 }
 
-function savePpeDeprAccountMap(clientId: string, map: Record<string, string>) {
-  if (!clientId) return;
+function savePpeDeprAccountMap(clientId: string, map: Record<string, string>): boolean {
+  if (!clientId) return true;
   try {
     window.localStorage.setItem(`${PPE_DEPR_MAP_STORAGE_PREFIX}${clientId}`, JSON.stringify(map));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 
@@ -265,12 +321,13 @@ function loadPpeAccumAccountMap(clientId: string): Record<string, string> {
   }
 }
 
-function savePpeAccumAccountMap(clientId: string, map: Record<string, string>) {
-  if (!clientId) return;
+function savePpeAccumAccountMap(clientId: string, map: Record<string, string>): boolean {
+  if (!clientId) return true;
   try {
     window.localStorage.setItem(`${PPE_ACCUM_MAP_STORAGE_PREFIX}${clientId}`, JSON.stringify(map));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 
@@ -400,12 +457,13 @@ function loadOpeningCompositions(clientId: string): OpeningCompositionEntry[] {
   }
 }
 
-function saveOpeningCompositions(clientId: string, items: OpeningCompositionEntry[]) {
-  if (!clientId) return;
+function saveOpeningCompositions(clientId: string, items: OpeningCompositionEntry[]): boolean {
+  if (!clientId) return true;
   try {
     window.localStorage.setItem(`${OPEN_COMP_STORAGE_PREFIX}${clientId}`, JSON.stringify(items));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 
@@ -489,11 +547,13 @@ function buildGlAccumDeprByDescription(
   // Exclusive upper bound = day after asOfDate (lexicographically safe with ISO YYYY-MM-DD)
   const isOnOrBeforeAsOf = (d: string) => Boolean(d) && d <= asOfDate;
 
-  // Build lookup of PPE accounts by normalized key
-  const ppeKeys = ppeAccounts.map((a) => ({
-    descKey: a.name.trim().toLowerCase(),
-    normKey: categoryTitleKey(a.name),
-  }));
+  // Build lookup of depreciable PPE accounts by normalized key (exclude Land & CIP)
+  const ppeKeys = ppeAccounts
+    .filter((a) => !getNonDepreciableReason(a.name))
+    .map((a) => ({
+      descKey: a.name.trim().toLowerCase(),
+      normKey: categoryTitleKey(a.name),
+    }));
 
   for (const acc of contraAccounts) {
     const glRec = glByAccountId.get(acc.id) || glByTitle.get(acc.name.trim().toLowerCase());
@@ -537,15 +597,15 @@ function buildGlAccumDeprByDescription(
     const suffixKey = normalizeAssetMatchKey(acc.name);
     let matchedDescKey: string | null = null;
     if (suffixKey) {
-      // Exact normalized match first, then substring match
+      // Exact normalized match first, then unambiguous substring match
       const exact = ppeKeys.find((p) => p.normKey === suffixKey);
       if (exact) {
         matchedDescKey = exact.descKey;
       } else {
-        const partial = ppeKeys.find(
+        const partials = ppeKeys.filter(
           (p) => p.normKey && (p.normKey.includes(suffixKey) || suffixKey.includes(p.normKey)),
         );
-        if (partial) matchedDescKey = partial.descKey;
+        if (partials.length === 1) matchedDescKey = partials[0].descKey;
       }
     }
 
@@ -574,7 +634,7 @@ function loadLocalMeta(clientId: string): Record<string, AssetLocalMeta> {
   }
 }
 
-function saveLocalMeta(clientId: string, entries: AssetLapsingEntry[]) {
+function saveLocalMeta(clientId: string, entries: AssetLapsingEntry[]): boolean {
   try {
     const map: Record<string, AssetLocalMeta> = {};
     for (const e of entries) {
@@ -597,8 +657,9 @@ function saveLocalMeta(clientId: string, entries: AssetLapsingEntry[]) {
       }
     }
     window.localStorage.setItem(`${META_STORAGE_PREFIX}${clientId}`, JSON.stringify(map));
+    return true;
   } catch {
-    // Ignore storage quota errors
+    return false;
   }
 }
 
@@ -663,6 +724,7 @@ export function AssetLapsing() {
   const debounceRef = useRef<number | null>(null);
   const dirtyRef = useRef(false);
   const pendingRef = useRef<AssetLapsingEntry[] | null>(null);
+  const pendingClientIdRef = useRef<string | null>(null);
   const saveFnRef = useRef(saveAssetLapsingSchedule);
   saveFnRef.current = saveAssetLapsingSchedule;
 
@@ -671,8 +733,20 @@ export function AssetLapsing() {
     [remoteSchedule]
   );
 
-  // Sync from remote when not editing locally, and flush any pending save when switching clients
+  // Sync from remote when not editing locally, and flush any pending save to its original client when switching clients
   useEffect(() => {
+    if (dirtyRef.current && pendingRef.current && pendingClientIdRef.current && pendingClientIdRef.current !== currentClientId) {
+      if (debounceRef.current) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      const toFlush = pendingRef.current;
+      const targetId = pendingClientIdRef.current;
+      dirtyRef.current = false;
+      pendingRef.current = null;
+      pendingClientIdRef.current = null;
+      void saveFnRef.current(toFlush, targetId);
+    }
     if (!currentClientId) return;
     setOpeningComps(loadOpeningCompositions(currentClientId));
     setPpeDeprAccountMap(loadPpeDeprAccountMap(currentClientId));
@@ -692,17 +766,21 @@ export function AssetLapsing() {
       if (dirtyRef.current && pendingRef.current) {
         dirtyRef.current = false;
         const toFlush = pendingRef.current;
+        const targetId = pendingClientIdRef.current || undefined;
         pendingRef.current = null;
-        void saveFnRef.current(toFlush);
+        pendingClientIdRef.current = null;
+        void saveFnRef.current(toFlush, targetId);
       }
     };
   }, []);
 
-  if (!currentClient || !currentClientId) return null;
-
   const commitSchedule = (updated: AssetLapsingEntry[], immediate = false) => {
+    if (!currentClientId) return;
+    const targetClientId = currentClientId;
     setSchedule(updated);
-    saveLocalMeta(currentClientId, updated);
+    if (!saveLocalMeta(targetClientId, updated)) {
+      showToast('Browser storage is full; local depreciation metadata could not be cached.');
+    }
     if (debounceRef.current) {
       window.clearTimeout(debounceRef.current);
       debounceRef.current = null;
@@ -710,28 +788,33 @@ export function AssetLapsing() {
     if (immediate) {
       dirtyRef.current = false;
       pendingRef.current = null;
-      void saveAssetLapsingSchedule(updated);
+      pendingClientIdRef.current = null;
+      void saveAssetLapsingSchedule(updated, targetClientId);
       return;
     }
     dirtyRef.current = true;
     pendingRef.current = updated;
+    pendingClientIdRef.current = targetClientId;
     debounceRef.current = window.setTimeout(() => {
       dirtyRef.current = false;
       const toSave = pendingRef.current;
+      const toSaveClientId = pendingClientIdRef.current || targetClientId;
       pendingRef.current = null;
-      if (toSave) void saveAssetLapsingSchedule(toSave);
+      pendingClientIdRef.current = null;
+      if (toSave) void saveFnRef.current(toSave, toSaveClientId);
     }, 600);
   };
 
   // 1. Resolve all postable accounts strictly inside the hierarchical PPE COA branch
   const allCoaAccounts = useMemo(() => {
+    if (!currentClient) return [];
     return currentClient.accounts && currentClient.accounts.length > 0
       ? currentClient.accounts
       : getDefaultAccountsForIndustry(
           currentClient.industry,
           currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
         );
-  }, [currentClient.accounts, currentClient.industry, currentClient.coaFormat]);
+  }, [currentClient?.accounts, currentClient?.industry, currentClient?.coaFormat]);
 
   const ppeCoaAccounts = useMemo(
     () => getHierarchicalPpeAccounts(allCoaAccounts),
@@ -740,13 +823,16 @@ export function AssetLapsing() {
 
   // 1b. Automatically pull & match GL Accumulated Depreciation accounts per PPE Description
   const glAccumDepr = useMemo(
-    () => buildGlAccumDeprByDescription(allCoaAccounts, ppeCoaAccounts, currentClient.glAccounts, asOfDate),
-    [allCoaAccounts, ppeCoaAccounts, currentClient.glAccounts, asOfDate],
+    () => buildGlAccumDeprByDescription(allCoaAccounts, ppeCoaAccounts, currentClient?.glAccounts, asOfDate),
+    [allCoaAccounts, ppeCoaAccounts, currentClient?.glAccounts, asOfDate],
   );
 
   const commitOpeningComps = (next: OpeningCompositionEntry[]) => {
+    if (!currentClientId) return;
     setOpeningComps(next);
-    saveOpeningCompositions(currentClientId, next);
+    if (!saveOpeningCompositions(currentClientId, next)) {
+      showToast('Browser storage is full; opening composition edits could not be saved locally.');
+    }
   };
 
   const handleAddOpeningComposition = (openingRow: GlSourcedAssetEntry) => {
@@ -805,11 +891,11 @@ export function AssetLapsing() {
     for (const s of schedule) {
       savedById.set(s.id, s);
     }
-    const localMeta = loadLocalMeta(currentClientId);
+    const localMeta = currentClientId ? loadLocalMeta(currentClientId) : {};
 
     const glByAccountId = new Map<string, GeneralLedgerAccount>();
     const glByTitle = new Map<string, GeneralLedgerAccount>();
-    for (const g of currentClient.glAccounts || []) {
+    for (const g of currentClient?.glAccounts || []) {
       if (g.accountId) glByAccountId.set(String(g.accountId), g);
       if (g.accountTitle) glByTitle.set(g.accountTitle.trim().toLowerCase(), g);
     }
@@ -924,7 +1010,7 @@ export function AssetLapsing() {
 
     // Asset Lapsing Schedule data is strictly sourced from the General Ledger (PPE hierarchy) only
     return glRows;
-  }, [ppeCoaAccounts, currentClient.glAccounts, glAccumDepr, openingComps, schedule, currentClientId, asOfDate]);
+  }, [ppeCoaAccounts, currentClient?.glAccounts, glAccumDepr, openingComps, schedule, currentClientId, asOfDate]);
 
   // Helper to upsert a row into persisted `schedule` (handles both existing manual rows and GL-sourced rows)
   const upsertScheduleRow = (
@@ -956,6 +1042,19 @@ export function AssetLapsing() {
     if (!canEdit) return;
     const target = effectiveSchedule.find((r) => r.id === id);
     if (!target) return;
+    if (target.isOpeningComposition) {
+      if (
+        field === 'datePurchased' ||
+        field === 'invoiceNo' ||
+        field === 'cost' ||
+        field === 'usefulLifeYears' ||
+        field === 'salvageValue' ||
+        field === 'method'
+      ) {
+        handleUpdateOpeningComp(target.id, field as keyof OpeningCompositionEntry, value as any);
+      }
+      return;
+    }
     let nextVal = value;
     if (field === 'cost' || field === 'usefulLifeYears' || field === 'salvageValue') {
       const num = Number(value);
@@ -966,9 +1065,10 @@ export function AssetLapsing() {
 
   const openDisposeModal = (row: AssetLapsingEntry) => {
     if (!canEdit) return;
-    const defaultDate = row.disposalDate || asOfDate;
-    const nbv = netBookValue(row as DepreciableAsset, defaultDate);
-    setDisposeTarget(row);
+    const target = effectiveSchedule.find((r) => r.id === row.id) || (row as GlSourcedAssetEntry);
+    const defaultDate = target.disposalDate || asOfDate;
+    const nbv = computeEffectiveAssetRow({ ...target, disposed: false }, defaultDate).netCarryingValue;
+    setDisposeTarget(target);
     setDisposalDateInput(defaultDate);
     setDisposalProceedsInput(nbv.toFixed(2));
   };
@@ -977,8 +1077,9 @@ export function AssetLapsing() {
     if (!disposeTarget || !canEdit) return;
     const dispDate = disposalDateInput || asOfDate;
     const proceeds = Math.max(0, parseFloat(disposalProceedsInput) || 0);
-    const gain = disposalGainLoss(disposeTarget as DepreciableAsset, dispDate, proceeds);
     const target = effectiveSchedule.find((r) => r.id === disposeTarget.id) || (disposeTarget as GlSourcedAssetEntry);
+    const nbvAtDisposal = computeEffectiveAssetRow({ ...target, disposed: false }, dispDate).netCarryingValue;
+    const gain = Math.round((proceeds - nbvAtDisposal) * 100) / 100;
     if (target.isOpeningComposition) {
       commitOpeningComps(
         openingComps.map((c) => (c.id === target.id ? { ...c, disposed: true, disposalDate: dispDate, disposalProceeds: proceeds } : c)),
@@ -1012,44 +1113,7 @@ export function AssetLapsing() {
   // Compute full PAS 16 / BIR lapsing figures for every row
   const computedRows = useMemo(() => {
     return effectiveSchedule.map((row) => {
-      const baseCalc = computeAssetLapsingRow(row as DepreciableAsset, asOfDate);
-      let calc = baseCalc;
-      if (row.nonDepreciable) {
-        const cost = Math.max(0, Number(row.cost) || 0);
-        calc = {
-          ...baseCalc,
-          priorAccumulated: 0,
-          currentYearDepreciation: 0,
-          endingAccumulated: 0,
-          netCarryingValue: baseCalc.isDisposedAsOf ? 0 : Math.round(cost * 100) / 100,
-          isFullyDepreciated: false,
-          disposalGain: baseCalc.isDisposedAsOf
-            ? Math.round(((Number(row.disposalProceeds) || 0) - cost) * 100) / 100
-            : 0,
-        };
-      } else if ((row.isOpeningBalance || row.isOpeningComposition) && (row.glBeginningAccumDepr || 0) > 0) {
-        const cost = Math.max(0, Number(row.cost) || 0);
-        const salvage = Math.max(0, Math.min(cost, Number(row.salvageValue) || 0));
-        const depreciable = Math.max(0, cost - salvage);
-        const begAccum = Math.round(Math.min(depreciable, Number(row.glBeginningAccumDepr) || 0) * 100) / 100;
-        const remainingDepreciable = Math.max(0, Math.round((depreciable - begAccum) * 100) / 100);
-        const cyDepr = Math.round(Math.min(remainingDepreciable, baseCalc.currentYearDepreciation) * 100) / 100;
-        const endAccum = Math.round((begAccum + cyDepr) * 100) / 100;
-        const nbv = baseCalc.isDisposedAsOf ? 0 : Math.round(Math.max(0, cost - endAccum) * 100) / 100;
-        const isFullyDepreciated = !baseCalc.isDisposedAsOf && endAccum >= depreciable - 0.005 && depreciable > 0;
-        const disposalGain = baseCalc.isDisposedAsOf
-          ? Math.round(((Number(row.disposalProceeds) || 0) - Math.max(0, cost - endAccum)) * 100) / 100
-          : 0;
-        calc = {
-          ...baseCalc,
-          priorAccumulated: begAccum,
-          currentYearDepreciation: cyDepr,
-          endingAccumulated: endAccum,
-          netCarryingValue: nbv,
-          isFullyDepreciated,
-          disposalGain,
-        };
-      }
+      const calc = computeEffectiveAssetRow(row, asOfDate);
       return {
         row,
         calc,
@@ -1217,7 +1281,9 @@ export function AssetLapsing() {
       delete next[ppeKey];
     }
     setPpeDeprAccountMap(next);
-    savePpeDeprAccountMap(currentClientId, next);
+    if (currentClientId && !savePpeDeprAccountMap(currentClientId, next)) {
+      showToast('Browser storage is full; depreciation expense mapping could not be saved locally.');
+    }
   };
 
   // Discover all postable Accumulated Depreciation (contra-asset) accounts from the user's COA
@@ -1234,7 +1300,9 @@ export function AssetLapsing() {
       delete next[ppeKey];
     }
     setPpeAccumAccountMap(next);
-    savePpeAccumAccountMap(currentClientId, next);
+    if (currentClientId && !savePpeAccumAccountMap(currentClientId, next)) {
+      showToast('Browser storage is full; accumulated depreciation mapping could not be saved locally.');
+    }
   };
 
   const resolvePpeAccumAccount = (ppeTitle: string): { accountId: string; accountName: string } => {
@@ -1362,9 +1430,7 @@ export function AssetLapsing() {
       if (depreciable <= 0) continue;
 
       const endCalc = computeAssetLapsingRow(row as DepreciableAsset, monthEndIso);
-      const prevCalc = isJan
-        ? { endingAccumulated: 0, currentYearDepreciation: 0 }
-        : computeAssetLapsingRow(row as DepreciableAsset, prevMonthEndIso);
+      const prevCalc = computeAssetLapsingRow(row as DepreciableAsset, prevMonthEndIso);
 
       let monthly = 0;
       if ((row.isOpeningBalance || row.isOpeningComposition) && (row.glBeginningAccumDepr || 0) > 0) {
@@ -1417,8 +1483,8 @@ export function AssetLapsing() {
   }, [computedRows, asOfDate, coaDeprAccounts, coaAccumDeprAccounts, ppeDeprAccountMap, ppeAccumAccountMap, glAccumDepr]);
 
   const alreadyPostedMonthlyJv = useMemo(
-    () => (currentClient.journalVouchers || []).some((v) => v.reference === monthlyDeprPerPpe.jvReference),
-    [currentClient.journalVouchers, monthlyDeprPerPpe.jvReference],
+    () => (currentClient?.journalVouchers || []).some((v) => v.reference === monthlyDeprPerPpe.jvReference),
+    [currentClient?.journalVouchers, monthlyDeprPerPpe.jvReference],
   );
 
   // Build balanced multi-line Monthly Depreciation JV preview (1 Dr + 1 Cr per postable PPE account title)
@@ -1539,14 +1605,14 @@ export function AssetLapsing() {
     }
   };
 
-  const legalName = getClientLegalDisplayName(currentClient);
+  const legalName = currentClient ? getClientLegalDisplayName(currentClient) : '';
   const clientAddress = [
-    currentClient.substreet,
-    currentClient.street,
-    currentClient.barangay,
-    currentClient.district,
-    currentClient.city,
-    currentClient.zipCode,
+    currentClient?.substreet,
+    currentClient?.street,
+    currentClient?.barangay,
+    currentClient?.district,
+    currentClient?.city,
+    currentClient?.zipCode,
   ]
     .filter(Boolean)
     .join(', ');
@@ -1570,28 +1636,30 @@ export function AssetLapsing() {
       'Disposal Gain / (Loss)',
     ];
     const rows: any[][] = [
-      [legalName],
+      [sanitizeCsvCell(legalName)],
       ['FIXED ASSET LAPSING SCHEDULE'],
       [`As of ${formatDisplayDate(asOfDate)}`],
       [],
       headers,
-      ...filteredRows.map(({ row, calc }) => [
-        row.datePurchased || '',
-        row.invoiceNo || '',
-        row.description || '',
-        DEPRECIATION_METHODS.find((m) => m.value === (row.method || 'straight-line'))?.label || 'Straight-Line',
-        calc.isDisposedAsOf ? 'Disposed' : calc.isFullyDepreciated ? 'Fully Depreciated' : 'Active',
-        Number((Number(row.cost) || 0).toFixed(2)),
-        Number(row.usefulLifeYears) || 0,
-        Number((Number(row.salvageValue) || 0).toFixed(2)),
-        Number(calc.priorAccumulated.toFixed(2)),
-        Number(calc.currentYearDepreciation.toFixed(2)),
-        Number(calc.endingAccumulated.toFixed(2)),
-        Number(calc.netCarryingValue.toFixed(2)),
-        calc.isDisposedAsOf ? row.disposalDate || '' : '',
-        calc.isDisposedAsOf ? Number((Number(row.disposalProceeds) || 0).toFixed(2)) : '',
-        calc.isDisposedAsOf ? Number(calc.disposalGain.toFixed(2)) : '',
-      ]),
+      ...filteredRows
+        .filter(({ row }) => !row.hasCompositions)
+        .map(({ row, calc }) => [
+          sanitizeCsvCell(row.datePurchased || ''),
+          sanitizeCsvCell(row.invoiceNo || ''),
+          sanitizeCsvCell(row.description || ''),
+          sanitizeCsvCell(DEPRECIATION_METHODS.find((m) => m.value === (row.method || 'straight-line'))?.label || 'Straight-Line'),
+          calc.isDisposedAsOf ? 'Disposed' : calc.isFullyDepreciated ? 'Fully Depreciated' : 'Active',
+          Number((Number(row.cost) || 0).toFixed(2)),
+          Number(row.usefulLifeYears) || 0,
+          Number((Number(row.salvageValue) || 0).toFixed(2)),
+          Number(calc.priorAccumulated.toFixed(2)),
+          Number(calc.currentYearDepreciation.toFixed(2)),
+          Number(calc.endingAccumulated.toFixed(2)),
+          Number(calc.netCarryingValue.toFixed(2)),
+          sanitizeCsvCell(calc.isDisposedAsOf ? row.disposalDate || '' : ''),
+          calc.isDisposedAsOf ? Number((Number(row.disposalProceeds) || 0).toFixed(2)) : '',
+          calc.isDisposedAsOf ? Number(calc.disposalGain.toFixed(2)) : '',
+        ]),
       [
         'TOTAL (ACTIVE COST / ALL CY DEPR.)',
         '',
@@ -1617,11 +1685,12 @@ export function AssetLapsing() {
   const disposePreview = useMemo(() => {
     if (!disposeTarget) return null;
     const d = disposalDateInput || asOfDate;
-    const nbv = netBookValue(disposeTarget as DepreciableAsset, d);
+    const target = effectiveSchedule.find((r) => r.id === disposeTarget.id) || (disposeTarget as GlSourcedAssetEntry);
+    const nbv = computeEffectiveAssetRow({ ...target, disposed: false }, d).netCarryingValue;
     const proceeds = Math.max(0, parseFloat(disposalProceedsInput) || 0);
     const gain = Math.round((proceeds - nbv) * 100) / 100;
     return { nbv, proceeds, gain };
-  }, [disposeTarget, disposalDateInput, disposalProceedsInput, asOfDate]);
+  }, [disposeTarget, effectiveSchedule, disposalDateInput, disposalProceedsInput, asOfDate]);
 
   // Subledger data for selected PPE Group modal
   const activeSubledgerGroup = useMemo(() => {
@@ -1629,19 +1698,19 @@ export function AssetLapsing() {
     const grp = groupedSections.find((g) => g.key === subledgerGroupKey);
     if (!grp) return null;
     const coaAcc = ppeCoaAccounts.find((a) => a.name.trim().toLowerCase() === grp.key);
-    const glAcc = (currentClient.glAccounts || []).find(
+    const glAcc = (currentClient?.glAccounts || []).find(
       (g) => (coaAcc && g.accountId === coaAcc.id) || (g.accountTitle || '').trim().toLowerCase() === grp.key,
     );
-    const costTx = buildGlRunningTransactions(glAcc, coaAcc ? glOpeningBalance(coaAcc) : 0, 'debit');
+    const costTx = buildGlRunningTransactions(glAcc, coaAcc ? glOpeningBalance(coaAcc) : 0, 'debit', asOfDate);
 
     const accumTxByAccount = grp.glAccumAccounts.map((a) => {
       const contraCoa = allCoaAccounts.find((c) => c.id === a.accountId);
-      const contraGl = (currentClient.glAccounts || []).find(
+      const contraGl = (currentClient?.glAccounts || []).find(
         (g) => g.accountId === a.accountId || (g.accountTitle || '').trim().toLowerCase() === a.accountName.trim().toLowerCase(),
       );
       return {
         ...a,
-        transactions: buildGlRunningTransactions(contraGl, contraCoa ? glOpeningBalance(contraCoa) : 0, 'credit'),
+        transactions: buildGlRunningTransactions(contraGl, contraCoa ? glOpeningBalance(contraCoa) : 0, 'credit', asOfDate),
       };
     });
 
@@ -1651,21 +1720,21 @@ export function AssetLapsing() {
       costTx,
       accumTxByAccount,
     };
-  }, [subledgerGroupKey, groupedSections, ppeCoaAccounts, allCoaAccounts, currentClient.glAccounts]);
+  }, [subledgerGroupKey, groupedSections, ppeCoaAccounts, allCoaAccounts, currentClient?.glAccounts, asOfDate]);
 
   // Subledger data for selected individual Asset modal
   const activeAssetSubledger = useMemo(() => {
     if (!subledgerAsset) return null;
-    const calc = computeAssetLapsingRow(subledgerAsset as DepreciableAsset, asOfDate);
+    const calc = computeEffectiveAssetRow(subledgerAsset, asOfDate);
     const rollforward = buildAssetYearByYearRollforward(subledgerAsset, asOfDate);
-    const glAcc = (currentClient.glAccounts || []).find(
+    const glAcc = (currentClient?.glAccounts || []).find(
       (g) => (subledgerAsset.glAccountId && g.accountId === subledgerAsset.glAccountId) ||
         (g.accountTitle || '').trim().toLowerCase() === (subledgerAsset.description || '').trim().toLowerCase(),
     );
     const coaAcc = ppeCoaAccounts.find(
       (a) => a.id === subledgerAsset.glAccountId || a.name.trim().toLowerCase() === (subledgerAsset.description || '').trim().toLowerCase(),
     );
-    const allTx = buildGlRunningTransactions(glAcc, coaAcc ? glOpeningBalance(coaAcc) : 0, 'debit');
+    const allTx = buildGlRunningTransactions(glAcc, coaAcc ? glOpeningBalance(coaAcc) : 0, 'debit', asOfDate);
     const refLower = (subledgerAsset.invoiceNo || '').trim().toLowerCase();
     const matchedTx = refLower
       ? allTx.filter((t) => t.refNo.toLowerCase() === refLower || t.date === subledgerAsset.datePurchased)
@@ -1677,20 +1746,20 @@ export function AssetLapsing() {
       matchedTx: matchedTx.length > 0 ? matchedTx : allTx,
       accountId: coaAcc?.id || glAcc?.accountId || '',
     };
-  }, [subledgerAsset, asOfDate, currentClient.glAccounts, ppeCoaAccounts]);
+  }, [subledgerAsset, asOfDate, currentClient?.glAccounts, ppeCoaAccounts]);
 
   const handleExportGroupSubledgerCsv = () => {
     if (!activeSubledgerGroup) return;
     const { group, costTx, accumTxByAccount } = activeSubledgerGroup;
     const rows: any[][] = [
-      [legalName],
-      [`FIXED ASSET SUBSIDIARY LEDGER — ${group.label.toUpperCase()}`],
+      [sanitizeCsvCell(legalName)],
+      [sanitizeCsvCell(`FIXED ASSET SUBSIDIARY LEDGER — ${group.label.toUpperCase()}`)],
       [`As of ${formatDisplayDate(asOfDate)}`],
       [],
       ['SECTION', 'DATE', 'REF #', 'PARTICULARS', 'SOURCE', 'DEBIT', 'CREDIT', 'RUNNING BALANCE'],
-      ...costTx.map((t) => ['ASSET COST', t.date, t.refNo, t.particulars, t.source, t.debit.toFixed(2), t.credit.toFixed(2), t.runningBalance.toFixed(2)]),
+      ...costTx.map((t) => ['ASSET COST', sanitizeCsvCell(t.date), sanitizeCsvCell(t.refNo), sanitizeCsvCell(t.particulars), sanitizeCsvCell(t.source), t.debit.toFixed(2), t.credit.toFixed(2), t.runningBalance.toFixed(2)]),
       ...accumTxByAccount.flatMap((acc) =>
-        acc.transactions.map((t) => [acc.accountName, t.date, t.refNo, t.particulars, t.source, t.debit.toFixed(2), t.credit.toFixed(2), t.runningBalance.toFixed(2)]),
+        acc.transactions.map((t) => [sanitizeCsvCell(acc.accountName), sanitizeCsvCell(t.date), sanitizeCsvCell(t.refNo), sanitizeCsvCell(t.particulars), sanitizeCsvCell(t.source), t.debit.toFixed(2), t.credit.toFixed(2), t.runningBalance.toFixed(2)]),
       ),
     ];
     generateCSV(`ppe-subledger-${group.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${asOfDate}.csv`, rows);
@@ -1700,15 +1769,17 @@ export function AssetLapsing() {
     if (!activeAssetSubledger) return;
     const { asset, rollforward } = activeAssetSubledger;
     const rows: any[][] = [
-      [legalName],
-      [`FIXED ASSET SUBLEDGER CARD — ${asset.description}`],
-      [`Particulars: ${asset.glParticulars || asset.description} · Ref: ${asset.invoiceNo || 'N/A'} · Cost: ${formatCurrency(asset.cost)}`],
+      [sanitizeCsvCell(legalName)],
+      [sanitizeCsvCell(`FIXED ASSET SUBLEDGER CARD — ${asset.description}`)],
+      [sanitizeCsvCell(`Particulars: ${asset.glParticulars || asset.description} · Ref: ${asset.invoiceNo || 'N/A'} · Cost: ${formatCurrency(asset.cost)}`)],
       [],
       ['YEAR', 'AS OF', 'PRIOR ACC. DEPR.', 'ANNUAL DEPRECIATION', 'ENDING ACC. DEPR.', 'NET CARRYING VALUE'],
       ...rollforward.map((r) => [r.year, r.asOf, r.priorAccum.toFixed(2), r.yearDepr.toFixed(2), r.endingAccum.toFixed(2), r.nbv.toFixed(2)]),
     ];
     generateCSV(`asset-subledger-${(asset.invoiceNo || asset.description).toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${asOfDate}.csv`, rows);
   };
+
+  if (!currentClient || !currentClientId) return null;
 
   return (
     <div className="w-full flex flex-col">
@@ -2042,7 +2113,7 @@ export function AssetLapsing() {
                   {alreadyPostedMonthlyJv && (
                     <button
                       type="button"
-                      onClick={() => navigate('/general-ledger')}
+                      onClick={() => navigate('/ledger')}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />

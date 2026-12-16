@@ -261,6 +261,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   const [whtAmount, setWhtAmount] = useState(0);
   const [attachment, setAttachment] = useState<SaleAttachment | null>(null);
   const [attachmentBusy, setAttachmentBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [autoCorrectingCoa, setAutoCorrectingCoa] = useState(false);
 
@@ -270,7 +271,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     try {
       const res = await autoCorrectSalesIncomeCategories({ clientId: currentClientId, silent: false });
       if (res.updated > 0) {
-        setSalesReloadKey((k) => k + 1);
+        setSalesRefresh((k) => k + 1);
       }
     } catch {
       // Error toast already shown inside autoCorrectSalesIncomeCategories
@@ -383,6 +384,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   }, [withholdingOption, atcCode, vatType, grossAmount, netOfVat, exemptAmount, zeroRatedAmount]);
 
   const handleAddSale = async () => {
+    if (saving) return;
     const isEditing = embedded && !!editSale;
     if (isEditing ? !canSalesAction('edit') : !canSalesAction('add')) {
       showToast(isEditing ? 'Your profile does not have permission to edit income entries.' : 'Your profile does not have permission to add income entries.');
@@ -407,12 +409,12 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       showToast('The selected account title is not permitted for your profile.'); return;
     }
     if (!currentClient || !currentClientId) return;
-    if (!date || !amount) {
-      alert('Enter date and amount');
+    if (!date || !Number.isFinite(grossAmount) || grossAmount <= 0) {
+      showToast('Enter a valid date and an amount greater than ₱0.00.');
       return;
     }
     if (!ref.trim() || !buyerName.trim()) {
-      alert('Invoice # and Customer Name are required.');
+      showToast('Invoice # and Customer Name are required.');
       return;
     }
 
@@ -421,6 +423,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     // - CAS / CBA mode enforces strict BIR Annex B no-in-place-edit immutability.
     // - Loose-Leaf mode allows editing posted sales in unlocked (open) periods with audit logging.
     const isEditingPostedSale = Boolean(embedded && editSale && editSale.id);
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
     if (isEditingPostedSale) {
       if (editSale.isVoided || editSale.is_voided) {
         showToast('Voided sales cannot be modified.');
@@ -430,7 +433,6 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         showToast('Posted sales cannot be modified in place (CAS / BIR Annex B). Void this entry or issue a Credit/Debit Memo instead.');
         return;
       }
-      const { isDateInLockedPeriod } = await import('../lib/specialJournals');
       if (editSale.date && isDateInLockedPeriod(currentClientId, String(editSale.date))) {
         showToast(`Edit blocked: original date (${editSale.date}) is in a locked accounting period.`);
         return;
@@ -439,12 +441,15 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         showToast(`Edit blocked: ${date} falls within a locked accounting period.`);
         return;
       }
+    } else if (isDateInLockedPeriod(currentClientId, date)) {
+      showToast(`Posting blocked: ${date} falls within a locked accounting period.`);
+      return;
     }
 
     // UTC-safe ISO date parsing (prevents timezone month shifts on the 1st of the month)
     const isoParts = String(date || '').slice(0, 10).split('-').map(Number);
-    const y = isoParts.length === 3 && isoParts[0] > 1900 ? isoParts[0] : new Date().getUTCFullYear();
-    const m = isoParts.length === 3 && isoParts[1] >= 1 && isoParts[1] <= 12 ? isoParts[1] : (new Date().getUTCMonth() + 1);
+    const y = isoParts.length === 3 && isoParts[0] > 1900 ? isoParts[0] : new Date().getFullYear();
+    const m = isoParts.length === 3 && isoParts[1] >= 1 && isoParts[1] <= 12 ? isoParts[1] : (new Date().getMonth() + 1);
 
     const newSale = {
       id: embedded && editSale ? editSale.id : Date.now(),
@@ -472,6 +477,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     };
 
     const persistSale = async () => {
+      setSaving(true);
       try {
         // Duplicate guard: same Invoice # + Customer TIN already saved.
         // When editing an existing entry, exclude the record being edited so
@@ -568,6 +574,8 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         } else {
           showToast('Unable to save income entry');
         }
+      } finally {
+        setSaving(false);
       }
     };
     void persistSale();
@@ -611,7 +619,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       )}
       <div className={embedded ? '' : "p-4 md:p-6 flex-1"}>
 
-      {canSalesAction('add') && <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6 bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-700">
+      {(embedded && editSale ? canSalesAction('edit') : canSalesAction('add')) && <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6 bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-700">
         <div>
           <label className="form-label">Date</label>
           <YearDropdownDateInput value={date} onChange={value => setDate(value)} className="form-input" />
@@ -660,7 +668,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         </div>
         <div>
           <label className="form-label">Amount (₱)</label>
-          <input type="number" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" className="form-input" />
+          <input type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" className="form-input" />
         </div>
         <div>
           <label className="form-label">Net of VAT</label>
@@ -744,14 +752,18 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
               <label className={`flex-1 cursor-pointer form-input flex items-center gap-2 ${attachmentBusy ? 'opacity-60 pointer-events-none' : ''}`}>
                 {attachmentBusy ? <Upload className="w-4 h-4 animate-pulse" /> : attachment?.type.startsWith('image/') ? <ImageIcon className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
                 <span className="truncate text-xs">{attachmentBusy ? 'Optimizing...' : attachment ? attachment.name : 'Upload image or PDF'}</span>
-                <input type="file" accept="image/*,application/pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
+                <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
                   const file = e.target.files?.[0];
                   e.currentTarget.value = '';
                   if (!file) return;
-                  if (!file.type.startsWith('image/') && file.type !== 'application/pdf') { alert('Please upload an image or PDF file.'); return; }
+                  const allowedMime = /^image\/(jpeg|png|webp)$/i.test(file.type) || file.type === 'application/pdf';
+                  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+                  const allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'pdf'].includes(ext);
+                  if (!allowedMime || !allowedExt) { showToast('Please upload a JPG, PNG, WebP, or PDF file (SVG/HTML files are not allowed).'); return; }
+                  if (file.size > 10 * 1024 * 1024) { showToast('Attachment exceeds the 10 MB maximum file size.'); return; }
                   setAttachmentBusy(true);
                   try { setAttachment(await prepareSaleAttachment(file)); showToast('Attachment optimized and ready to save with the income entry.'); }
-                  catch { alert('The attachment could not be processed. Please try another file.'); }
+                  catch { showToast('The attachment could not be processed. Please try another file.'); }
                   finally { setAttachmentBusy(false); }
                 }} />
               </label>
@@ -767,8 +779,8 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
           </label>
         </div>
         <div className="lg:col-span-4 mt-2 flex gap-3">
-          <button onClick={handleAddSale} disabled={attachmentBusy} className="flex-1 bg-emerald-500 hover:bg-emerald-600 text-white font-bold py-3 rounded-xl transition-colors shadow-sm shadow-emerald-500/20 flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
-            {embedded ? 'Update Entry' : (<><Plus className="w-5 h-5" /> Add Income Entry</>)}
+          <button onClick={handleAddSale} disabled={attachmentBusy || saving} className="flex-1 bg-emerald-500 hover:bg-emerald-600 text-white font-bold py-3 rounded-xl transition-colors shadow-sm shadow-emerald-500/20 flex justify-center items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
+            {saving ? 'Saving…' : embedded ? 'Update Entry' : (<><Plus className="w-5 h-5" /> Add Income Entry</>)}
           </button>
           {embedded && (
             <button type="button" onClick={() => onClose?.()} className="px-6 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-200 font-bold py-3 rounded-xl transition-colors">

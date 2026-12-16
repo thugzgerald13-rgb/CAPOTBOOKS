@@ -266,14 +266,17 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     if (accs.length === 0) accs = getDefaultAccountsForIndustry(currentClient?.industry, currentClient?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric');
     return getPostableCoaAccounts(accs).filter(a => {
       const at = a.type.toLowerCase();
-      return at === 'asset' || at === 'assets' || at === 'costs' || at === 'cost' || at === 'expense' || at === 'expenses';
+      if (at === 'asset' || at === 'assets' || at === 'costs' || at === 'cost' || at === 'expense' || at === 'expenses') return true;
+      if (isOtherPayments && (at === 'liability' || at === 'liabilities' || at === 'equity')) return true;
+      return false;
     });
-  }, [currentClient?.accounts, currentClient?.industry, currentClient?.coaFormat, currentDat]);
+  }, [currentClient?.accounts, currentClient?.industry, currentClient?.coaFormat, currentDat, isOtherPayments]);
 
   useEffect(() => {
+    if (editingPurchaseId) return;
     setAccountTitle(prev => (coaAccounts.find(a => a.name === prev) ? prev : ''));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentDat, coaAccounts]);
+  }, [currentDat, coaAccounts, editingPurchaseId]);
 
   const parseMoney = (v: string) => {
     const n = parseFloat(String(v || '').replace(/,/g, '').trim());
@@ -359,12 +362,6 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const isEditing = editingPurchaseId !== null;
 
   useEffect(() => {
-    if (!isEditing) {
-      setVatType(defaultPurchaseVatType);
-    }
-  }, [defaultPurchaseVatType, isEditing]);
-
-  useEffect(() => {
     if (currentClient && !isEditing) {
       const list = currentClient.purchases || [];
       const count = currentDat ? list.filter(p => p.datMonthYear === currentDat.formatted).length : 0;
@@ -408,11 +405,13 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
 
     const storedVatType = p.vatType || 'vat';
     setVatType(storedVatType);
+    const baseAmount = Number(p.amount ?? 0);
     const exempt = Number(p.exemptAmount ?? 0);
     const zeroRated = Number(p.zeroRatedAmount ?? 0);
-    setExemptAmount(exempt ? formatPeso(exempt) : '');
-    setZeroRatedAmount(zeroRated ? formatPeso(zeroRated) : '');
-    const baseAmount = Number(p.amount ?? 0);
+    const effectiveExempt = storedVatType === 'non-vat' ? (exempt || baseAmount) : exempt;
+    const effectiveZeroRated = storedVatType === 'zero-rated' ? (zeroRated || baseAmount) : zeroRated;
+    setExemptAmount(effectiveExempt ? formatPeso(effectiveExempt) : '');
+    setZeroRatedAmount(effectiveZeroRated ? formatPeso(effectiveZeroRated) : '');
     const storedInputTax = Number(p.inputTax ?? 0);
     const gross =
       storedVatType === 'vat'
@@ -489,7 +488,11 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const resetForm = () => {
     setEditingPurchaseId(null);
     setDate(getLocalTodayIso());
-    setPaymentMethod(paymentMethodOptions[0]?.value || 'Cash');
+    setPaymentMethod(
+      !embedded && !isOtherPayments && requestedPaymentParam === 'on-account' && paymentMethodOptions.some(o => o.value === 'On Account')
+        ? 'On Account'
+        : (paymentMethodOptions[0]?.value || 'Cash')
+    );
     setBankName('');
     setCheckNumber('');
     setInvoiceNo('');
@@ -518,13 +521,28 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     setSequenceNumber(periodPurchases.length + 1);
   };
 
+  // Reset active edit state when switching clients (non-embedded)
+  const prevClientIdRef = useRef<string | null>(currentClientId || null);
+  useEffect(() => {
+    if (embedded) return;
+    if (prevClientIdRef.current && prevClientIdRef.current !== currentClientId) {
+      resetForm();
+      setConfirmDeleteOpen(false);
+    }
+    prevClientIdRef.current = currentClientId || null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentClientId, embedded]);
+
   // Clear edit state & focus Transaction Date when switching between Invoiced / Other Payments
   useEffect(() => {
     if (embedded) return;
-    setEditingPurchaseId(null);
-    setMultipleEntries(false);
-    setWithholdingOption('w/o');
-    setAtcCode('');
+    const incomingEditId = (location.state as { editPurchaseId?: string | number } | null)?.editPurchaseId;
+    if (incomingEditId == null) {
+      setEditingPurchaseId(null);
+      setMultipleEntries(false);
+      setWithholdingOption('w/o');
+      setAtcCode('');
+    }
     if (!isOtherPayments && requestedPaymentParam === 'on-account' && paymentMethodOptions.some(o => o.value === 'On Account')) {
       setPaymentMethod('On Account');
     }
@@ -671,8 +689,9 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     if (!currentClient || !currentClientId) return;
 
     const existingToEdit = editingExisting
-      ? (currentClient.purchases || []).find(p => String(p.id) === editingPurchaseId)
+      ? ((currentClient.purchases || []).find(p => String(p.id) === editingPurchaseId) ?? editPurchase ?? undefined)
       : undefined;
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
     if (editingExisting) {
       if ((existingToEdit as any)?.isVoided || (existingToEdit as any)?.is_voided) {
         showToast('Voided expenses cannot be modified.');
@@ -682,7 +701,6 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
         showToast('Posted expenses cannot be modified in place (CAS / BIR Annex B). Void this entry or record an adjusting entry instead.');
         return;
       }
-      const { isDateInLockedPeriod } = await import('../lib/specialJournals');
       if (existingToEdit?.date && isDateInLockedPeriod(currentClientId, String(existingToEdit.date))) {
         showToast(`Edit blocked: original date (${existingToEdit.date}) is in a locked accounting period.`);
         return;
@@ -691,6 +709,9 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
         showToast(`Edit blocked: ${date} falls within a locked accounting period.`);
         return;
       }
+    } else if (!(isOtherPayments && multipleEntries) && date && isDateInLockedPeriod(currentClientId, date)) {
+      showToast(`Posting blocked: ${date} falls within a locked accounting period.`);
+      return;
     }
 
     const savingMulti = isOtherPayments && multipleEntries;
@@ -712,6 +733,11 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       const badCheckRow = validRows.find(r => r.paymentMethod === 'Check' && (!r.bankName.trim() || !r.checkNumber.trim()));
       if (badCheckRow) {
         toast.error(`Check payment for "${badCheckRow.supplierName}" requires both Bank Name and Check Number.`);
+        return;
+      }
+      const lockedBatchRow = validRows.find(r => r.date && isDateInLockedPeriod(currentClientId, r.date));
+      if (lockedBatchRow) {
+        toast.error(`Posting blocked: ${lockedBatchRow.date} for "${lockedBatchRow.supplierName}" falls within a locked accounting period.`);
         return;
       }
       setSaving(true);
@@ -750,7 +776,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
             accountTitle: r.accountTitle,
             transactionDetails: r.transactionDetails,
             inputTax: 0,
-            entrySource: 'other-payments',
+            entrySource: r.paymentMethod === 'On Account' ? 'ap' : 'other-payments',
             otherPaymentEntries: [{ accountId: resolveCoaId(r.accountTitle), accountTitle: r.accountTitle, amount: amt }],
             attachment: null,
           });
@@ -774,7 +800,8 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     }
 
     if (!isOtherPayments && String(accountTitle || '').trim() !== ''
-      && !coaAccounts.some(account => account.name === accountTitle)) {
+      && !coaAccounts.some(account => account.name === accountTitle)
+      && !(editingExisting && existingToEdit && existingToEdit.accountTitle === accountTitle)) {
       toast.error('Payment for must be selected from the available Chart of Accounts list, or left blank.');
       return;
     }
@@ -847,7 +874,12 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       }
     }
 
-    const [y, m, d] = date.split('-');
+    const dateParts = String(date || '').trim().match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (!dateParts) {
+      toast.error('Please enter a valid transaction date (YYYY-MM-DD).');
+      return;
+    }
+    const [, y, m, d] = dateParts;
     const formattedDate = `${y}-${m.padStart(2, '0')}-${d.padStart(2, '0')}`;
     const existingRec = editingPurchaseId
       ? (currentClient.purchases || []).find(p => String(p.id) === editingPurchaseId)
@@ -884,7 +916,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
             : `${validOtherPaymentEntries[0]?.accountTitle || 'Multiple'} +${validOtherPaymentEntries.length - 1} more`)
         : accountTitle,
       transactionDetails,
-      entrySource: isOtherPayments ? 'other-payments' : 'invoiced',
+      entrySource: isOtherPayments ? 'other-payments' : effectivePaymentMethod === 'On Account' ? 'ap' : 'invoiced',
       paymentEntries: splitActive
         ? [
             { accountId: resolveCoaId(accountTitle), accountTitle, amount: primaryAccountAmount },
@@ -962,8 +994,21 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       return;
     }
     if (!currentClient || !currentClientId || saving) return;
+    if (row.isVoided || row.is_voided) {
+      showToast('Voided expenses cannot generate recurring entries.');
+      return;
+    }
+    if (currentClient.booksMode === 'cas') {
+      showToast('Recurring schedule updates on posted entries are blocked in CAS mode.');
+      return;
+    }
     const freq: RecurrenceFrequency = (row.recurrenceFrequency as RecurrenceFrequency) || 'Monthly';
     const nextRunDate = row.nextDate || addIntervalISO(String(row.date || getLocalTodayIso()).slice(0, 10), freq);
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+    if (isDateInLockedPeriod(currentClientId, nextRunDate)) {
+      showToast(`Posting blocked: ${nextRunDate} falls within a locked accounting period.`);
+      return;
+    }
     const [ny, nm] = String(nextRunDate).split('-').map(Number);
     const nextDatMonthYear = ny && nm ? `${MONTHS[nm - 1] || MONTHS[0]} ${ny}` : (row.datMonthYear || '');
     const newId = String(Date.now());
@@ -1004,6 +1049,18 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     if (!editingPurchaseId || deleting) return;
     if (!canPurchaseAction('delete')) { showToast('Your profile does not have permission to delete purchases.'); return; }
     if (!currentClient || !currentClientId) return;
+    if (currentClient.booksMode === 'cas') {
+      showToast('Posted expenses cannot be deleted in CAS mode (BIR Annex B). Void this entry instead.');
+      setConfirmDeleteOpen(false);
+      return;
+    }
+    const targetPurchase = (currentClient.purchases || []).find(p => String(p.id) === editingPurchaseId) ?? editPurchase;
+    const { isDateInLockedPeriod } = await import('../lib/specialJournals');
+    if (targetPurchase?.date && isDateInLockedPeriod(currentClientId, String(targetPurchase.date))) {
+      showToast(`Delete blocked: ${targetPurchase.date} falls within a locked accounting period.`);
+      setConfirmDeleteOpen(false);
+      return;
+    }
     setDeleting(true);
     try {
       await deletePurchase(editingPurchaseId);
@@ -1516,11 +1573,15 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                       <label className={`flex-1 cursor-pointer form-input flex items-center gap-2 ${attachmentBusy ? 'opacity-60 pointer-events-none' : ''}`}>
                         {attachmentBusy ? <Upload className="w-4 h-4 animate-pulse" /> : attachment?.type.startsWith('image/') ? <ImageIcon className="w-4 h-4 text-emerald-600" /> : <FileText className="w-4 h-4 text-blue-600" />}
                         <span className="truncate text-xs">{attachmentBusy ? 'Optimizing…' : attachment ? attachment.name : 'Upload image or PDF'}</span>
-                        <input type="file" accept="image/*,application/pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
+                        <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf,.jpg,.jpeg,.png,.webp,.pdf" className="hidden" disabled={attachmentBusy} onChange={async e => {
                           const file = e.target.files?.[0];
                           e.currentTarget.value = '';
                           if (!file) return;
-                          if (!file.type.startsWith('image/') && file.type !== 'application/pdf') { toast.error('Please upload an image or PDF file.'); return; }
+                          const allowedMime = /^image\/(jpeg|png|webp)$/i.test(file.type) || file.type === 'application/pdf';
+                          const ext = file.name.split('.').pop()?.toLowerCase() || '';
+                          const allowedExt = ['jpg', 'jpeg', 'png', 'webp', 'pdf'].includes(ext);
+                          if (!allowedMime || !allowedExt) { toast.error('Please upload a JPG, PNG, WebP, or PDF file (SVG/HTML files are not allowed).'); return; }
+                          if (file.size > 10 * 1024 * 1024) { toast.error('Attachment exceeds the 10 MB maximum file size.'); return; }
                           setAttachmentBusy(true);
                           try { setAttachment(await prepareAttachment(file)); showToast('Attachment optimized and attached.'); }
                           catch { toast.error('The attachment could not be processed. Please try another file.'); }

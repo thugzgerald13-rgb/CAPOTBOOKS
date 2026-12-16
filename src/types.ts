@@ -31,8 +31,8 @@ export interface Purchase {
   accountTitle: string;
   transactionDetails?: string;
   /** Amount per account title when a purchase is split across several "Payment for" accounts (main account first). */
-  paymentEntries?: Array<{ accountTitle: string; amount: number }>;
-  otherPaymentEntries?: Array<{ accountTitle: string; amount: number }>;
+  paymentEntries?: Array<{ accountId?: string; accountTitle: string; amount: number }>;
+  otherPaymentEntries?: Array<{ accountId?: string; accountTitle: string; amount: number }>;
   inputTax: number;
   attachment?: {
     name: string;
@@ -48,6 +48,9 @@ export interface Purchase {
   atcCode?: string | null;
   whtRate?: number | null;
   whtAmount?: number;
+  isVoided?: boolean;
+  voidedAt?: string;
+  voidReason?: string;
 }
 
 export interface Sale {
@@ -64,6 +67,12 @@ export interface Sale {
   amount: number;
   netOfVat: number;
   outputTax: number;
+  exemptAmount?: number;
+  zeroRatedAmount?: number;
+  withholdingOption?: 'w/o' | 'with';
+  atcCode?: string | null;
+  whtRate?: number | null;
+  whtAmount?: number;
   incomeType: string;
   desc?: string;
   attachment?: {
@@ -82,6 +91,9 @@ export interface Sale {
   eisStatus?: 'queued' | 'submitted' | 'accepted' | 'rejected' | 'cancelled';
   eisAckCode?: string;
   eisSubmittedAt?: string;
+  isVoided?: boolean;
+  voidedAt?: string;
+  voidReason?: string;
 }
 
 export interface Expense {
@@ -155,7 +167,7 @@ export interface BillingInvoice {
   lineItems?: BillingInvoiceLineItem[];
   discountPercent?: number;
   /** BIR EOPT / RA 9994 & RA 10754 customer classification for SC/PWD discounts. */
-  customerClassification?: 'Regular' | 'Senior Citizen' | 'PWD';
+  customerClassification?: 'Regular' | 'Senior Citizen' | 'PWD' | 'regular' | 'senior_citizen' | 'pwd' | string;
   scPwdIdNo?: string;
   scPwdName?: string;
   scPwdDiscount?: number;
@@ -172,6 +184,9 @@ export interface BillingInvoice {
   parentInvoiceId?: string;
   // Invoice template used for PDF rendering (custom or built-in).
   templateId?: string;
+  isVoided?: boolean;
+  voidedAt?: string;
+  voidReason?: string;
   // BIR E-Invoicing (EIS) status — denormalized for fast UI badges.
   eisUniqueId?: string;
   eisDocType?: 'SI' | 'OR' | 'DR' | 'CR';
@@ -198,6 +213,9 @@ export interface JournalVoucher {
   recurrenceFrequency?: 'Monthly' | 'Quarterly' | 'Annually';
   nextDate?: string;
   parentVoucherId?: string;
+  isVoided?: boolean;
+  voidedAt?: string;
+  voidReason?: string;
 }
 
 export type ClientIndustry = 'retail' | 'general-services' | 'manufacturing' | 'construction';
@@ -808,7 +826,7 @@ export interface WithholdingTaxEntry {
 export interface DebitCreditMemo {
   id: string;
   memoNo?: string;
-  type: 'Debit' | 'Credit'; // Debit increases receivable / reduces payable; Credit reduces receivable / increases payable
+  type: 'Debit' | 'Credit' | 'debit' | 'credit'; // Debit increases receivable / reduces payable; Credit reduces receivable / increases payable
   partyType?: 'customer' | 'supplier';
   invoiceId: string; // target invoice being modified
   invoiceNumber: string;
@@ -822,6 +840,12 @@ export interface DebitCreditMemo {
   date: string;
   amount: number;
   reason: string;
+  createdAt?: string;
+  isVoided?: boolean;
+  is_voided?: boolean;
+  voidedAt?: string;
+  voidReason?: string;
+  status?: string;
 }
 
 export interface CheckVoucher {

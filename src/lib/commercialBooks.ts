@@ -82,6 +82,7 @@ export interface FxRevaluationEntry {
   bookingRate: number;
   closingRate: number;
   notes: string;
+  postedJvRef?: string;
 }
 
 export interface CardEwalletEntry {
@@ -156,6 +157,8 @@ export interface ImportationSliEntry {
   freightAndInsurance: number;
   brokerageAndOther: number;
   vatExemptPortion: number;
+  /** Under BOC IEIRD / NIRC Sec. 107, Dutiable Value is already CIF (includes Freight & Insurance). Defaults to true. */
+  dutiableIsCif?: boolean;
 }
 
 export interface Pfrs16LeaseRecord {
@@ -287,10 +290,11 @@ export function computeImportationTotals(entry: ImportationSliEntry): {
   importVat: number;
   totalCashOutlay: number;
 } {
+  const freightAddOn = entry.dutiableIsCif === false ? (Number(entry.freightAndInsurance) || 0) : 0;
   const totalLandedCost = Math.round((
     (Number(entry.dutiableValue) || 0)
     + (Number(entry.customsDuty) || 0)
-    + (Number(entry.freightAndInsurance) || 0)
+    + freightAddOn
     + (Number(entry.brokerageAndOther) || 0)
   ) * 100) / 100;
   const exempt = Math.max(0, Math.min(totalLandedCost, Number(entry.vatExemptPortion) || 0));
@@ -328,7 +332,8 @@ export function computePfrs16Schedule(lease: Pfrs16LeaseRecord): {
   const rows: Pfrs16ScheduleRow[] = [];
 
   for (let i = 1; i <= n; i++) {
-    const due = new Date(Date.UTC(y0, m0 - 1 + i, d0));
+    const lastDay = new Date(Date.UTC(y0, m0 + i, 0)).getUTCDate();
+    const due = new Date(Date.UTC(y0, m0 - 1 + i, Math.min(d0, lastDay)));
     const dueIso = `${due.getUTCFullYear()}-${String(due.getUTCMonth() + 1).padStart(2, '0')}-${String(due.getUTCDate()).padStart(2, '0')}`;
     const interest = Math.round(liability * r * 100) / 100;
     let principal = Math.round((pmt - interest) * 100) / 100;
@@ -366,34 +371,37 @@ export function computePfrs16Schedule(lease: Pfrs16LeaseRecord): {
 }
 
 export function buildMergedPoGrniRows(client: Client, manualRows: PoGrniEntry[]): PoGrniEntry[] {
-  const autoRows: PoGrniEntry[] = (client.purchaseOrders || []).map((po) => {
-    const matchingRr = (client.receivingReports || []).filter((rr) => rr.poId === po.id || rr.poNumber === po.id);
-    const rrNo = matchingRr.map((r) => r.id).join(', ') || '—';
-    const receivedAmt = matchingRr.reduce(
-      (s, rr) => s + (rr.items || []).reduce((ls, item) => ls + (Number(item.qtyReceived) || 0) * (Number(item.unitPrice) || 0), 0),
-      0,
-    );
-    const matchingInv = (client.payableInvoices || []).filter((inv) => inv.poId === po.id);
-    const invAmt = matchingInv.reduce((s, inv) => s + (Number(inv.totalAmount) || 0), 0);
-    const poAmt = Number(po.totalAmount) || 0;
-    const status: PoGrniEntry['status'] = invAmt >= poAmt && poAmt > 0
-      ? 'Fully Invoiced'
-      : receivedAmt > invAmt
-        ? 'GRNI Accrued'
-        : 'Open PO';
-    return {
-      id: `auto_po_${po.id}`,
-      poNumber: po.id,
-      rrNumber: rrNo,
-      date: parseDateToISO(po.date) || po.date || '',
-      supplierName: po.supplierName || '—',
-      description: po.notes || 'Purchase Order',
-      poAmount: poAmt,
-      receivedAmount: receivedAmt,
-      invoicedAmount: invAmt,
-      status,
-    };
-  });
+  const autoRows: PoGrniEntry[] = (client.purchaseOrders || [])
+    .filter((po) => po.status !== 'Cancelled')
+    .map((po) => {
+      const matchingRr = (client.receivingReports || []).filter((rr) => rr.poId === po.id);
+      const rrNo = matchingRr.map((r) => r.id).join(', ') || '—';
+      const receivedAmt = matchingRr.reduce(
+        (s, rr) => s + (rr.items || []).reduce((ls, item) => ls + (Number(item.qtyReceived) || 0) * (Number(item.unitPrice) || 0), 0),
+        0,
+      );
+      const matchingInv = (client.payableInvoices || []).filter((inv) => inv.poId === po.id && inv.status !== 'Cancelled');
+      const invAmt = matchingInv.reduce((s, inv) => s + (Number(inv.totalAmount) || 0), 0);
+      const poAmt = Number(po.totalAmount) || 0;
+      const status: PoGrniEntry['status'] = invAmt >= poAmt && poAmt > 0
+        ? 'Fully Invoiced'
+        : receivedAmt > invAmt
+          ? 'GRNI Accrued'
+          : 'Open PO';
+      const itemDesc = (po.items || []).map((i) => i.description).filter(Boolean).slice(0, 2).join(', ');
+      return {
+        id: `auto_po_${po.id}`,
+        poNumber: po.id,
+        rrNumber: rrNo,
+        date: parseDateToISO(po.date) || po.date || '',
+        supplierName: po.supplierName || '—',
+        description: itemDesc || 'Purchase Order',
+        poAmount: poAmt,
+        receivedAmount: receivedAmt,
+        invoicedAmount: invAmt,
+        status,
+      };
+    });
   return [...autoRows, ...manualRows].sort((a, b) => a.date.localeCompare(b.date) || a.poNumber.localeCompare(b.poNumber));
 }
 
@@ -405,8 +413,11 @@ export function computeActualForBudgetLine(client: Client, line: BudgetActualEnt
   const periodPrefix = line.period.trim();
   let total = 0;
 
+  const isVoided = (r: any) => Boolean(r?.isVoided || r?.is_voided || String(r?.status || '').toLowerCase() === 'voided' || String(r?.eisStatus || '').toLowerCase() === 'cancelled');
+
   if (line.accountType === 'Revenue') {
     (client.sales || []).forEach((s) => {
+      if (isVoided(s)) return;
       const iso = parseDateToISO(s.date) || s.date || '';
       if (periodPrefix && !iso.startsWith(periodPrefix)) return;
       if (String(s.incomeType || '').trim().toLowerCase() === acctNorm) {
@@ -415,15 +426,27 @@ export function computeActualForBudgetLine(client: Client, line: BudgetActualEnt
     });
   } else {
     (client.purchases || []).forEach((p) => {
+      if (isVoided(p)) return;
       const iso = parseDateToISO(p.date) || p.date || '';
       if (periodPrefix && !iso.startsWith(periodPrefix)) return;
-      if (String(p.accountTitle || '').trim().toLowerCase() === acctNorm) {
-        total += Number(p.amount) || 0;
+      const splits = [
+        ...(Array.isArray(p.paymentEntries) ? p.paymentEntries : []),
+        ...(Array.isArray(p.otherPaymentEntries) ? p.otherPaymentEntries : []),
+      ];
+      if (splits.length > 0) {
+        splits.forEach((sp) => {
+          if (String(sp.accountTitle || '').trim().toLowerCase() === acctNorm) {
+            total += Number(sp.amount) || 0;
+          }
+        });
+      } else if (String(p.accountTitle || '').trim().toLowerCase() === acctNorm) {
+        total += (Number(p.amount) || 0) + (Number(p.exemptAmount) || 0) + (Number(p.zeroRatedAmount) || 0);
       }
     });
   }
 
   (client.journalVouchers || []).forEach((jv) => {
+    if (isVoided(jv)) return;
     const iso = parseDateToISO(jv.date) || jv.date || '';
     if (periodPrefix && !iso.startsWith(periodPrefix)) return;
     (jv.lines || []).forEach((l) => {

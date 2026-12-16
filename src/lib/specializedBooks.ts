@@ -154,10 +154,20 @@ const STORAGE_PREFIX = 'capotbooks_dev_specialized_books_v1';
 
 export function sanitizeCsvCell(value: unknown): string {
   const s = String(value ?? '');
-  if (/^[=+\-@\t\r]/.test(s)) {
+  if (/^[\s\r\n]*[=+\-@]|^[\t\r\n]/.test(s)) {
     return `'${s}`;
   }
   return s;
+}
+
+function isRecordVoided(r: any): boolean {
+  if (!r) return false;
+  return Boolean(
+    r.isVoided
+    || r.is_voided
+    || String(r.status || '').toLowerCase() === 'voided'
+    || String(r.eisStatus || '').toLowerCase() === 'cancelled',
+  );
 }
 
 export function formatPeso(amount: number): string {
@@ -264,10 +274,11 @@ export function buildReturnsJournalRows(
 
   return list
     .filter((m) => {
+      if (isRecordVoided(m)) return false;
       const typeNorm = String(m.type || '').toLowerCase();
       const partyNorm = String(m.partyType || '').toLowerCase();
-      const isSalesReturn = partyNorm === 'customer' || (!partyNorm && typeNorm === 'credit');
-      const isPurchaseReturn = partyNorm === 'supplier' || (!partyNorm && typeNorm === 'debit');
+      const isSalesReturn = typeNorm === 'credit' && (!partyNorm || partyNorm === 'customer');
+      const isPurchaseReturn = typeNorm === 'debit' && (!partyNorm || partyNorm === 'supplier');
       if (kind === 'sales-returns' && !isSalesReturn) return false;
       if (kind === 'purchase-returns' && !isPurchaseReturn) return false;
       if (!isIsoDateInRange(m.date, periodFrom, periodTo)) return false;
@@ -325,6 +336,7 @@ export function buildCashBookRows(
 
   // Cash / Bank Sales inflows
   (client.sales || []).forEach((s) => {
+    if (isRecordVoided(s)) return;
     const pm = String(s.paymentType || '').trim();
     if (!pm || pm === 'On Account' || pm === 'Credit Card') return;
     const label = pm === 'Cash' ? 'Cash on Hand' : pm;
@@ -344,8 +356,9 @@ export function buildCashBookRows(
 
   // Cash / Check / Bank Purchases outflows
   (client.purchases || []).forEach((p) => {
+    if (isRecordVoided(p)) return;
     const pm = String(p.paymentMethod || '').trim();
-    if (!pm || pm === 'On Account') return;
+    if (!pm || pm === 'On Account' || pm === 'Credit Card') return;
     const label = p.bankName ? String(p.bankName) : (pm === 'Cash' ? 'Cash on Hand' : pm);
     accountSet.add(label);
     const grossOut = (Number(p.amount) || 0)
@@ -368,6 +381,7 @@ export function buildCashBookRows(
 
   // Journal Vouchers touching Cash or Bank accounts
   (client.journalVouchers || []).forEach((jv: JournalVoucher) => {
+    if (isRecordVoided(jv)) return;
     (jv.lines || []).forEach((line, idx) => {
       const acct = String(line.accountName || '');
       if (!/\b(cash|bank|petty cash|gcash|maya)\b/i.test(acct)) return;
@@ -376,10 +390,10 @@ export function buildCashBookRows(
         id: `jv_${jv.id}_${idx}`,
         date: parseDateToISO(jv.date) || jv.date || '',
         sourceBook: 'JV',
-        referenceNo: jv.refNo || jv.id,
+        referenceNo: jv.reference || jv.id,
         accountLabel: acct,
-        partyName: jv.payee || '—',
-        particulars: jv.description || acct,
+        partyName: '—',
+        particulars: jv.memo || acct,
         cashIn: Number(line.debit) || 0,
         cashOut: Number(line.credit) || 0,
       });
@@ -387,25 +401,29 @@ export function buildCashBookRows(
   });
 
   const q = search.trim().toLowerCase();
-  const filtered = rawRows
+  const accountRows = rawRows
     .filter((r) => (selectedAccount === 'ALL' ? true : r.accountLabel === selectedAccount))
-    .filter((r) => isIsoDateInRange(r.date, periodFrom, periodTo))
-    .filter((r) => {
-      if (!q) return true;
-      return [r.referenceNo, r.accountLabel, r.partyName, r.particulars, r.sourceBook].join(' ').toLowerCase().includes(q);
-    })
     .sort((a, b) => a.date.localeCompare(b.date) || a.referenceNo.localeCompare(b.referenceNo));
 
   let running = Number(openingBalance) || 0;
   let totalIn = 0;
   let totalOut = 0;
+  const rows: CashBookRow[] = [];
 
-  const rows: CashBookRow[] = filtered.map((r) => {
+  for (const r of accountRows) {
+    if (periodFrom && r.date && r.date < periodFrom) {
+      running = Math.round((running + r.cashIn - r.cashOut) * 100) / 100;
+      continue;
+    }
+    if (!isIsoDateInRange(r.date, periodFrom, periodTo)) continue;
+    running = Math.round((running + r.cashIn - r.cashOut) * 100) / 100;
+    if (q && ![r.referenceNo, r.accountLabel, r.partyName, r.particulars, r.sourceBook].join(' ').toLowerCase().includes(q)) {
+      continue;
+    }
     totalIn += r.cashIn;
     totalOut += r.cashOut;
-    running = Math.round((running + r.cashIn - r.cashOut) * 100) / 100;
-    return { ...r, runningBalance: running };
-  });
+    rows.push({ ...r, runningBalance: running });
+  }
 
   return {
     rows,
@@ -426,7 +444,13 @@ export function buildCheckVoucherRegister(
 ): { rows: CheckVoucherRegisterRow[]; gapAlerts: SequenceGapAlert[] } {
   const all: CheckVoucherRegisterRow[] = [];
 
+  const seenCvChecks = new Set<string>();
   (client.checkVouchers || []).forEach((cv) => {
+    const chkNorm = String(cv.checkNumber || '').trim().toLowerCase();
+    if (chkNorm) {
+      seenCvChecks.add(`${chkNorm}::${String(cv.bankName || '').trim().toLowerCase()}`);
+      seenCvChecks.add(chkNorm);
+    }
     all.push({
       id: `cv_${cv.id}`,
       date: parseDateToISO(cv.date) || cv.date || '',
@@ -443,7 +467,10 @@ export function buildCheckVoucherRegister(
   });
 
   (client.purchases || []).forEach((p) => {
-    if (!p.checkNumber) return;
+    if (isRecordVoided(p) || !p.checkNumber) return;
+    const chkNorm = String(p.checkNumber).trim().toLowerCase();
+    const bankNorm = String(p.bankName || '').trim().toLowerCase();
+    if (seenCvChecks.has(`${chkNorm}::${bankNorm}`) || (!bankNorm && seenCvChecks.has(chkNorm))) return;
     const grossOut = (Number(p.amount) || 0)
       + (Number(p.inputTax) || 0)
       + (Number(p.exemptAmount) || 0)
@@ -470,13 +497,13 @@ export function buildCheckVoucherRegister(
       id: `jv_${jv.id}`,
       date: parseDateToISO(jv.date) || jv.date || '',
       docType: 'JV',
-      voucherNo: jv.refNo || jv.id,
+      voucherNo: jv.reference || jv.id,
       checkNo: '—',
       bankName: '—',
-      payeeOrParty: jv.payee || '—',
-      particulars: jv.description || 'Journal Voucher',
+      payeeOrParty: '—',
+      particulars: jv.memo || 'Journal Voucher',
       amount: totalDr,
-      status: 'Posted',
+      status: isRecordVoided(jv) ? 'Voided' : 'Posted',
       source: 'Journal Vouchers',
     });
   });
@@ -493,7 +520,7 @@ export function buildCheckVoucherRegister(
       payeeOrParty: m.customerName || m.supplierName || '—',
       particulars: `${m.reason || 'Adjustment'} (Ref: ${m.invoiceNumber || '—'})`,
       amount: Number(m.amount) || 0,
-      status: 'Posted',
+      status: isRecordVoided(m) ? 'Voided' : 'Posted',
       source: 'Debit/Credit Memos',
     });
   });
@@ -568,7 +595,8 @@ export function generateAmortizationSchedule(loan: LoanRecord): LoanAmortization
   let balance = principal;
 
   for (let i = 1; i <= term; i++) {
-    const due = new Date(Date.UTC(y0, m0 - 1 + i, d0));
+    const lastDay = new Date(Date.UTC(y0, m0 + i, 0)).getUTCDate();
+    const due = new Date(Date.UTC(y0, m0 - 1 + i, Math.min(d0, lastDay)));
     const dueIso = `${due.getUTCFullYear()}-${String(due.getUTCMonth() + 1).padStart(2, '0')}-${String(due.getUTCDate()).padStart(2, '0')}`;
     const interest = Math.round(balance * monthlyRate * 100) / 100;
     let principalPart = Math.round((payment - interest) * 100) / 100;

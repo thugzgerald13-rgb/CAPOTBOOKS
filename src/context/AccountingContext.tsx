@@ -128,7 +128,7 @@ interface AccountingContextType {
   // report/compliance pages but were never implemented on the context, so
   // calling them threw "saveX is not a function" and crashed the page.
   saveFinancialReportSnapshot: (reportType: string, data: any) => Promise<void>;
-  saveAssetLapsingSchedule: (entries: any[]) => Promise<void>;
+  saveAssetLapsingSchedule: (entries: any[], targetClientId?: string) => Promise<void>;
   saveTaxDeadlines: (deadlines: any[]) => Promise<void>;
   showToast: (msg: string) => void;
 
@@ -726,7 +726,10 @@ export const clearAllLocalTenantCaches = () => {
         k.startsWith('capot.clientProfileFlags.') ||
         k.startsWith('capot.apiKeys.') ||
         k.startsWith('capot.webhooks.') ||
-        k.startsWith('capot.paymentGateways.')
+        k.startsWith('capot.paymentGateways.') ||
+        k.startsWith('capot.recurringMeta.') ||
+        k.startsWith('capot.jvTemplates.') ||
+        k.startsWith('capot_asset_lapsing_')
       ) {
         keysToRemove.push(k);
       }
@@ -1057,7 +1060,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
   const alsRows = (assetLapsingSchedule as any).data || [];
   const biRows = ((billingInvoices as any).data || []).filter((r: any) => !r.is_voided);
   const snapshotRows = (snapshots as any).data || [];
-  const dcmRows = (debitCreditMemos as any).data || [];
+  const dcmRows = ((debitCreditMemos as any).data || []).filter((r: any) => !r.is_voided);
 
   const linesByVoucher = new Map<string, any[]>();
   jvlRows.forEach((r:any) => { const a=linesByVoucher.get(r.journal_voucher_id)||[]; a.push({ id:strId(r.id), accountId:r.account_id||'', accountName:r.account_name||'', debit:Number(r.debit||0), credit:Number(r.credit||0) }); linesByVoucher.set(r.journal_voucher_id,a); });
@@ -1105,7 +1108,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     bankAccounts: baRows.map((r:any)=>({id:strId(r.id),bankName:r.bank_name,accountNumber:r.account_number,balance:Number(r.balance||0)})),
     assetLapsingSchedule: alsRows.map((r:any)=>({id:strId(r.id),datePurchased:rowDate(r.date_purchased),invoiceNo:r.invoice_no||'',description:r.description,cost:Number(r.cost||0),usefulLifeYears:Number(r.useful_life_years||0),salvageValue:Number(r.salvage_value||0)})),
     billingInvoices: biRows.map((r:any)=>({id:strId(r.id),date:rowDate(r.date),dueDate:rowDate(r.due_date),invoiceNo:r.invoice_no,customerTin:r.customer_tin||'',customerName:r.customer_name||'',customerAddress:r.customer_address||'',customerEmail:r.customer_email||undefined,vatType:r.vat_type||'',lineItems:Array.isArray(r.line_items)?r.line_items:[],discountPercent:Number(r.discount_percent||0),templateId:r.template_id||undefined,amount:Number(r.amount||0),netOfVat:Number(r.net_of_vat||0),outputTax:Number(r.output_tax||0),description:r.description||undefined,status:r.status,paymentType:r.payment_type||undefined,datePaid:rowDate(r.date_paid)||undefined,isRecurring:!!r.is_recurring,recurrenceFrequency:r.recurrence_frequency||undefined,nextBillingDate:rowDate(r.next_billing_date)||undefined,parentInvoiceId:r.parent_invoice_id||undefined,amountPaid:r.amount_paid!=null?Number(r.amount_paid):(readBillingPartialCache()[strId(r.id)]?.amountPaid),payments:Array.isArray(r.payments)?r.payments:(readBillingPartialCache()[strId(r.id)]?.payments),customerClassification:r.customer_classification||'regular',scPwdIdNo:r.sc_pwd_id_no||undefined,scPwdName:r.sc_pwd_name||undefined,scPwdDiscount:r.sc_pwd_discount!=null?Number(r.sc_pwd_discount):undefined})),
-    debitCreditMemos: dcmRows.map((r:any)=>({id:strId(r.id),type:r.type==='debit'?'debit':'credit',memoNo:r.memo_no||undefined,partyType:r.party_type==='supplier'?'supplier':'customer',invoiceId:r.invoice_id||'',invoiceNumber:r.invoice_number||'',supplierName:r.supplier_name||'',customerName:r.customer_name||r.supplier_name||'',customerTin:r.customer_tin||'',customerAddress:r.customer_address||'',vatType:r.vat_type||'VATable',netOfVat:r.net_of_vat!=null?Number(r.net_of_vat):undefined,vatAmount:r.vat_amount!=null?Number(r.vat_amount):undefined,date:rowDate(r.date),amount:Number(r.amount||0),reason:r.reason||'',createdAt:r.created_at||undefined,isVoided:!!r.is_voided,is_voided:!!r.is_voided,voidedAt:r.voided_at||undefined,voidReason:r.void_reason||undefined,status:r.is_voided?'Voided':(r.status||undefined)})),
+    debitCreditMemos: dcmRows.map((r:any)=>({id:strId(r.id),type:String(r.type||'').trim().toLowerCase()==='debit'?'debit':'credit',memoNo:r.memo_no||undefined,partyType:r.party_type==='supplier'?'supplier':'customer',invoiceId:r.invoice_id||'',invoiceNumber:r.invoice_number||'',supplierName:r.supplier_name||'',customerName:r.customer_name||r.supplier_name||'',customerTin:r.customer_tin||'',customerAddress:r.customer_address||'',vatType:r.vat_type||'VATable',netOfVat:r.net_of_vat!=null?Number(r.net_of_vat):undefined,vatAmount:r.vat_amount!=null?Number(r.vat_amount):undefined,date:rowDate(r.date),amount:Number(r.amount||0),reason:r.reason||'',createdAt:r.created_at||undefined,isVoided:!!r.is_voided,is_voided:!!r.is_voided,voidedAt:r.voided_at||undefined,voidReason:r.void_reason||undefined,status:r.is_voided?'Voided':(r.status||undefined)})),
   };
 
   snapshotRows.forEach((r:any)=>{
@@ -1202,10 +1205,14 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
   await syncMany('coa_columns',(client.coaColumns||[]).map((c:any)=>({id:strId(c.id),name:c.name,is_system:!!c.isSystem})));
   await syncMany('coa_accounts',(client.accounts||[]).map((a:any)=>{const {id,name,type,normalSide,parentId,hidden,openingBalance,...custom}=a;return {id:strId(id),name:name||'',type:type||'',normal_side:normalSide||null,parent_id:parentId||null,hidden:!!hidden,opening_balance:Number(openingBalance||0),custom_values:custom};}));
   const journalTypes:[string,string,string][]=[['CRJ','crjColumns','crjEntries'],['CDJ','cdjColumns','cdjEntries'],['PJ','pjColumns','pjEntries'],['SJ','sjColumns','sjEntries'],['GJ','gjColumns','gjEntries']];
-  for(const [type,colKey,entryKey] of journalTypes){
-    await syncMany('journal_columns',((client as any)[colKey]||[]).map((c:any)=>({id:strId(c.id),journal_type:type,name:c.name,type:c.type,category:c.category,is_system:!!c.isSystem})));
-    await syncMany('journal_entries',((client as any)[entryKey]||[]).map((e:any)=>({id:strId(e.id),journal_type:type,values:e.values||{},auto:!!e.auto,auto_source:e.autoSource||null})));
-  }
+  const allJournalColumns = journalTypes.flatMap(([type,colKey]) =>
+    ((client as any)[colKey]||[]).map((c:any)=>({id:strId(c.id),journal_type:type,name:c.name,type:c.type,category:c.category,is_system:!!c.isSystem}))
+  );
+  const allJournalEntries = journalTypes.flatMap(([type,_colKey,entryKey]) =>
+    ((client as any)[entryKey]||[]).map((e:any)=>({id:strId(e.id),journal_type:type,values:e.values||{},auto:!!e.auto,auto_source:e.autoSource||null}))
+  );
+  await syncMany('journal_columns', allJournalColumns);
+  await syncMany('journal_entries', allJournalEntries);
   await syncMany('journal_vouchers',(client.journalVouchers||[]).map((v:any)=>({id:strId(v.id),date:v.date,reference:v.reference||null,memo:v.memo||null})));
   const jvl:any[]=[];(client.journalVouchers||[]).forEach((v:any)=>(v.lines||[]).forEach((l:any)=>jvl.push({id:strId(l.id),journal_voucher_id:strId(v.id),account_id:l.accountId||null,account_name:l.accountName||null,debit:Number(l.debit||0),credit:Number(l.credit||0)}))); await syncMany('journal_voucher_lines',jvl);
   await syncMany('inventory_columns',(client.inventoryColumns||[]).map((c:any)=>({id:strId(c.id),label:c.label})));
@@ -1800,7 +1807,7 @@ export function AccountingProvider({
                 id: String(row.id), values: row.values || {}, auto: !!row.auto, autoSource: row.auto_source
               });
             } else if (table === 'journal_vouchers') {
-              if (eventType === 'DELETE') {
+              if (eventType === 'DELETE' || row.is_voided === true) {
                 replaceRow('journalVouchers', null);
               } else {
                 const existingJv = (current.journalVouchers || []).find((v: any) => String(v.id) === rowId) as any;
@@ -2073,11 +2080,19 @@ export function AccountingProvider({
     }
   }, [businessProfile, clients, currentClientId, user, accountReady, membership?.isSubuser, dataOwnerId, isReady]);
 
-  const updateClientState = (clientId: string, patch: Partial<Client>) => {
-    setClients(prev => ({
-      ...prev,
-      [clientId]: { ...prev[clientId], ...patch } as Client,
-    }));
+  const updateClientState = (
+    clientId: string,
+    patchOrUpdater: Partial<Client> | ((prevClient: Client) => Partial<Client>)
+  ) => {
+    setClients(prev => {
+      const curr = prev[clientId];
+      if (!curr) return prev;
+      const patch = typeof patchOrUpdater === 'function' ? patchOrUpdater(curr) : patchOrUpdater;
+      return {
+        ...prev,
+        [clientId]: { ...curr, ...patch } as Client,
+      };
+    });
   };
 
   const resolveJournalArgs = (args: any[]) => {
@@ -2233,8 +2248,9 @@ export function AccountingProvider({
       afterData: { date: sale.date, ref: sale.ref, amount: sale.amount, vatType: sale.vatType, buyerName: sale.buyerName },
       details: `${existingSale ? 'Updated' : 'Recorded'} sale ${sale.ref || id} (₱${Number(sale.amount || 0).toFixed(2)})`,
     });
-    const next = [...(clients[currentClientId]?.sales || []).filter((x: any) => String(x.id) !== String(id)), hydrated];
-    updateClientState(currentClientId, { sales: next });
+    updateClientState(currentClientId, (prevClient) => ({
+      sales: [...(prevClient.sales || []).filter((x: any) => String(x.id) !== String(id)), hydrated],
+    }));
   };
 
   const saveSalesBatch = async (
@@ -2359,7 +2375,7 @@ export function AccountingProvider({
           const results = await Promise.allSettled(
             sub.map(async (sale: any) => {
               const saleGlLines = buildDbGlLinesForSale(sale, saleCoaAccounts);
-              if (saleGlLines.length < 2) return { skipped: true };
+              if (saleGlLines.length < 2) return { batchId: null, skipped: true, emptyLines: true };
               return postBalancedGlBatchToDb(supabase, {
                 clientId: currentClientId,
                 sourceType: 'sale',
@@ -2375,7 +2391,7 @@ export function AccountingProvider({
             if (res.status === 'fulfilled') {
               if (res.value?.skipped) {
                 glSkipped++;
-                if (res.value.batchId === null) glRpcUnavailable = true;
+                if (res.value.batchId === null && !(res.value as any).emptyLines) glRpcUnavailable = true;
               } else {
                 glPosted++;
               }
@@ -2883,14 +2899,19 @@ export function AccountingProvider({
       const { error } = await supabase.from('journal_entries').upsert(gjRows, { onConflict: 'id' });
       if (error) throw error;
     }
-    const vouchers = [...((clients[clientId]?.journalVouchers || []) as any[]).filter(v => String(v.id) !== String(voucher.id)), voucher];
-    const gjExisting = (clients[clientId]?.gjEntries || []) as any[];
-    // Replace all GJ entries linked to this voucher in client state cleanly on every save/edit
-    const withoutThisVoucherGj = gjExisting.filter(e => e.autoSource !== `journal_voucher:${voucher.id}`);
-    const nextGj = isCashPayment
-      ? withoutThisVoucherGj
-      : [...withoutThisVoucherGj, ...effectiveGjEntries.map(e => ({ ...e, auto: true, autoSource: `journal_voucher:${voucher.id}` }))];
-    updateClientState(clientId, { journalVouchers: vouchers, gjEntries: nextGj });
+    await recordNormalizedMutation('journal_vouchers', clientId, 'put', fullVoucherRow);
+    void broadcastInvalidate(clientId, ['journal_vouchers', 'journal_voucher_lines', 'journal_entries']);
+    invalidateQueries('journal_vouchers', clientId).catch(() => {});
+    updateClientState(clientId, (prevClient) => {
+      const vouchers = [...((prevClient.journalVouchers || []) as any[]).filter(v => String(v.id) !== String(voucher.id)), voucher];
+      const gjExisting = (prevClient.gjEntries || []) as any[];
+      // Replace all GJ entries linked to this voucher in client state cleanly on every save/edit
+      const withoutThisVoucherGj = gjExisting.filter(e => e.autoSource !== `journal_voucher:${voucher.id}`);
+      const nextGj = isCashPayment
+        ? withoutThisVoucherGj
+        : [...withoutThisVoucherGj, ...effectiveGjEntries.map(e => ({ ...e, auto: true, autoSource: `journal_voucher:${voucher.id}` }))];
+      return { journalVouchers: vouchers, gjEntries: nextGj };
+    });
   };
 
   const deleteJournalVoucher = async (clientId: string, voucherId: string, reason?: string) => {
@@ -2910,11 +2931,12 @@ export function AccountingProvider({
     const { error: gjError } = await supabase.from('journal_entries').delete().eq('client_id', clientId).eq('journal_type', 'GJ').eq('auto_source', `journal_voucher:${voucherId}`);
     if (gjError) throw gjError;
     await recordNormalizedMutation('journal_vouchers', clientId, 'delete', { id: String(voucherId) });
+    void broadcastInvalidate(clientId, ['journal_vouchers', 'journal_voucher_lines', 'journal_entries']);
     invalidateQueries('journal_vouchers', clientId).catch(() => {});
-    updateClientState(clientId, {
-      journalVouchers: ((clients[clientId]?.journalVouchers || []) as any[]).filter(v => String(v.id) !== String(voucherId)),
-      gjEntries: ((clients[clientId]?.gjEntries || []) as any[]).filter(e => e.autoSource !== `journal_voucher:${voucherId}`),
-    });
+    updateClientState(clientId, (prevClient) => ({
+      journalVouchers: ((prevClient.journalVouchers || []) as any[]).filter(v => String(v.id) !== String(voucherId)),
+      gjEntries: ((prevClient.gjEntries || []) as any[]).filter(e => e.autoSource !== `journal_voucher:${voucherId}`),
+    }));
   };
 
   const saveInventoryColumn = async (column: any) => {
@@ -2922,15 +2944,20 @@ export function AccountingProvider({
     const row = { id: String(column.id), client_id: currentClientId, label: column.label || '' };
     const { error } = await supabase.from('inventory_columns').upsert(row, { onConflict: 'id' });
     if (error) throw error;
-    const next = [...((clients[currentClientId]?.inventoryColumns || []) as any[]).filter(c => String(c.id) !== String(column.id)), column];
-    updateClientState(currentClientId, { inventoryColumns: next });
+    void broadcastInvalidate(currentClientId, ['inventory_columns']);
+    updateClientState(currentClientId, (prevClient) => ({
+      inventoryColumns: [...((prevClient.inventoryColumns || []) as any[]).filter(c => String(c.id) !== String(column.id)), column],
+    }));
   };
 
   const deleteInventoryColumn = async (columnId: string) => {
     if (!user || !currentClientId) return;
     const { error } = await supabase.from('inventory_columns').delete().eq('client_id', currentClientId).eq('id', String(columnId));
     if (error) throw error;
-    updateClientState(currentClientId, { inventoryColumns: ((clients[currentClientId]?.inventoryColumns || []) as any[]).filter(c => String(c.id) !== String(columnId)) });
+    void broadcastInvalidate(currentClientId, ['inventory_columns']);
+    updateClientState(currentClientId, (prevClient) => ({
+      inventoryColumns: ((prevClient.inventoryColumns || []) as any[]).filter(c => String(c.id) !== String(columnId)),
+    }));
   };
 
   const saveInventoryItem = async (item: any) => {
@@ -2938,8 +2965,10 @@ export function AccountingProvider({
     const row = { id: String(item.id), client_id: currentClientId, code: item.code || '', name: item.name || '', sku: item.sku || null, description: item.description || null, category: item.category || '', unit_of_measure: item.unitOfMeasure || '', cost_price: Number(item.costPrice || 0), selling_price: Number(item.sellingPrice || 0), stock_level: Number(item.stockLevel || 0), reorder_point: Number(item.reorderPoint || 0), location: item.location || null, custom_fields: item.customFields || {} };
     const { error } = await supabase.from('inventory_items').upsert(row, { onConflict: 'id' });
     if (error) throw error;
-    const next = [...((clients[currentClientId]?.inventoryItems || []) as any[]).filter(i => String(i.id) !== String(item.id)), item];
-    updateClientState(currentClientId, { inventoryItems: next });
+    void broadcastInvalidate(currentClientId, ['inventory_items']);
+    updateClientState(currentClientId, (prevClient) => ({
+      inventoryItems: [...((prevClient.inventoryItems || []) as any[]).filter(i => String(i.id) !== String(item.id)), item],
+    }));
   };
 
   const deleteInventoryItem = async (itemId: string) => {
@@ -3042,10 +3071,12 @@ export function AccountingProvider({
 
   const saveDebitCreditMemo = async (id: string, memo: any) => {
     if (!user || !currentClientId) return;
+    const isDebit = String(memo.type || '').trim().toLowerCase() === 'debit';
+    const normalizedType = isDebit ? 'debit' : 'credit';
     const baseRow = {
       id: String(id),
       client_id: currentClientId,
-      type: memo.type === 'debit' ? 'debit' : 'credit',
+      type: normalizedType,
       invoice_id: memo.invoiceId || '',
       invoice_number: memo.invoiceNumber || '',
       supplier_name: memo.supplierName || memo.customerName || '',
@@ -3071,16 +3102,17 @@ export function AccountingProvider({
     if (error) throw error;
 
     // Phase 2 BIR Annex B: post balanced double-entry GL batch for Credit/Debit Memo
+    const normalizedMemo = { ...memo, id: String(id), type: normalizedType };
     const memoCoaAccounts = getCoaAccounts(clients[currentClientId]);
-    const memoGlLines = buildDbGlLinesForDebitCreditMemo(memo, memoCoaAccounts);
+    const memoGlLines = buildDbGlLinesForDebitCreditMemo(normalizedMemo, memoCoaAccounts);
     if (memoGlLines.length >= 2) {
       await postBalancedGlBatchToDb(supabase, {
         clientId: currentClientId,
-        sourceType: memo.type === 'debit' ? 'debit_memo' : 'credit_memo',
+        sourceType: isDebit ? 'debit_memo' : 'credit_memo',
         sourceId: String(id),
         postingDate: String(baseRow.date),
         reference: String(memo.memoNo || memo.invoiceNumber || id),
-        memo: String(memo.reason || `${memo.type === 'debit' ? 'Debit' : 'Credit'} Memo`),
+        memo: String(memo.reason || `${isDebit ? 'Debit' : 'Credit'} Memo`),
         lines: memoGlLines,
       });
     }
@@ -3088,14 +3120,17 @@ export function AccountingProvider({
     logAudit({
       clientId: currentClientId,
       userEmail: user.email || 'user',
-      action: memo.type === 'debit' ? 'SAVE_DEBIT_MEMO' : 'SAVE_CREDIT_MEMO',
+      action: isDebit ? 'SAVE_DEBIT_MEMO' : 'SAVE_CREDIT_MEMO',
       entity: 'debit_credit_memos',
       entityId: String(id),
-      afterData: { memoNo: memo.memoNo, invoiceNumber: memo.invoiceNumber, amount: memo.amount, type: memo.type },
-      details: `Issued ${memo.type === 'debit' ? 'Debit' : 'Credit'} Memo ${memo.memoNo || id} for ${memo.invoiceNumber || 'N/A'} (₱${Number(memo.amount || 0).toFixed(2)})`,
+      afterData: { memoNo: memo.memoNo, invoiceNumber: memo.invoiceNumber, amount: memo.amount, type: normalizedType },
+      details: `Issued ${isDebit ? 'Debit' : 'Credit'} Memo ${memo.memoNo || id} for ${memo.invoiceNumber || 'N/A'} (₱${Number(memo.amount || 0).toFixed(2)})`,
     });
-    const next = [...((clients[currentClientId]?.debitCreditMemos || []) as any[]).filter(m => String(m.id) !== String(id)), { ...memo, id: String(id) }];
-    updateClientState(currentClientId, { debitCreditMemos: next });
+    void broadcastInvalidate(currentClientId, ['debit_credit_memos']);
+    invalidateQueries('debit_credit_memos', currentClientId).catch(() => {});
+    updateClientState(currentClientId, (prevClient) => ({
+      debitCreditMemos: [...((prevClient.debitCreditMemos || []) as any[]).filter(m => String(m.id) !== String(id)), normalizedMemo],
+    }));
   };
 
   const deleteDebitCreditMemo = async (id: string, reason?: string) => {
@@ -3142,13 +3177,13 @@ export function AccountingProvider({
 
     void broadcastInvalidate(currentClientId, ['debit_credit_memos']);
     invalidateQueries('debit_credit_memos', currentClientId).catch(() => {});
-    updateClientState(currentClientId, {
-      debitCreditMemos: ((clients[currentClientId]?.debitCreditMemos || []) as any[]).map(m =>
+    updateClientState(currentClientId, (prevClient) => ({
+      debitCreditMemos: ((prevClient.debitCreditMemos || []) as any[]).map(m =>
         String(m.id) === String(id)
           ? { ...m, isVoided: true, is_voided: true, voidedAt, voidReason, status: 'Voided' }
           : m
       ),
-    });
+    }));
   };
 
   const persistClientProfileOnly = async (id: string, clientData: Client) => {
@@ -3425,8 +3460,25 @@ export function AccountingProvider({
       afterData: { date: purchase.date, invoiceNo: purchase.invoiceNo, amount: purchase.amount, supplierName: purchase.supplierName, vatType: purchase.vatType },
       details: `${existingPurchase ? 'Updated' : 'Recorded'} purchase ${purchase.invoiceNo || id} (₱${Number(purchase.amount || 0).toFixed(2)})`,
     });
-    const hydrated = { ...cleanedPurchase, createdAt: existingPurchase?.createdAt || purchase?.createdAt || new Date().toISOString(), attachment: purchase.attachment ? { ...purchase.attachment, storagePath, data: undefined } : undefined };
-    setClients(prev => ({ ...prev, [currentClientId]: { ...prev[currentClientId], purchases: [...(prev[currentClientId]?.purchases || []).filter((p:any)=>String(p.id)!==String(id)), hydrated] } as Client }));
+    const hydrated = {
+      ...cleanedPurchase,
+      date: row.date || cleanedPurchase.date,
+      createdAt: existingPurchase?.createdAt || purchase?.createdAt || new Date().toISOString(),
+      attachment: purchase.attachment ? { ...purchase.attachment, storagePath, data: undefined } : undefined,
+    };
+    setClients(prev => {
+      const curr = prev[currentClientId];
+      if (!curr) return prev;
+      const nextPurchases = [...(curr.purchases || []).filter((p: any) => String(p.id) !== String(id)), hydrated];
+      return {
+        ...prev,
+        [currentClientId]: {
+          ...curr,
+          purchases: nextPurchases,
+          expenses: purchasesToExpenses(nextPurchases),
+        } as Client,
+      };
+    });
   };
 
   const deletePurchase = async (id: string, reason?: string) => {
@@ -3464,7 +3516,19 @@ export function AccountingProvider({
     }
     invalidateQueries('purchases', currentClientId).catch(() => {});
     await recordNormalizedMutation('purchases', currentClientId, 'delete', { id: String(id) });
-    setClients(prev => ({ ...prev, [currentClientId]: { ...prev[currentClientId], purchases: (prev[currentClientId]?.purchases || []).filter((p:any)=>String(p.id)!==String(id)) } as Client }));
+    setClients(prev => {
+      const curr = prev[currentClientId];
+      if (!curr) return prev;
+      const nextPurchases = (curr.purchases || []).filter((p: any) => String(p.id) !== String(id));
+      return {
+        ...prev,
+        [currentClientId]: {
+          ...curr,
+          purchases: nextPurchases,
+          expenses: purchasesToExpenses(nextPurchases),
+        } as Client,
+      };
+    });
   };
 
   const saveFolder = async (folder: any, targetClientId?: string) => {
@@ -3613,6 +3677,7 @@ export function AccountingProvider({
   };
 
   const saveBusinessProfile = async (profileData: BusinessProfile) => {
+    const previousProfile = businessProfile;
     setBusinessProfile(profileData);
     if (user) {
       try {
@@ -3703,6 +3768,7 @@ export function AccountingProvider({
 
         showToast('Business Profile updated');
       } catch (error) {
+        setBusinessProfile(previousProfile);
         await handleSupabaseError(error, OperationType.UPDATE, `business_profiles/${user.id}`);
       }
     }
@@ -3727,6 +3793,7 @@ export function AccountingProvider({
     };
     const { error } = await supabase.from('financial_report_snapshots').upsert(row, { onConflict: 'id' });
     if (error) throw error;
+    void broadcastInvalidate(currentClientId, ['financial_report_snapshots']);
     updateClientState(currentClientId, { [dataKey]: data } as any);
     showToast('Report saved');
   };
@@ -3736,11 +3803,12 @@ export function AccountingProvider({
   // `asset_lapsing_schedule` (same delete-stale-then-upsert pattern as
   // saveCoaAccounts so removed rows actually disappear).
   // -------------------------------------------------------------------------
-  const saveAssetLapsingSchedule = async (entries: any[] = []) => {
-    if (!user || !currentClientId) return;
+  const saveAssetLapsingSchedule = async (entries: any[] = [], targetClientId?: string) => {
+    const clientId = targetClientId || currentClientId;
+    if (!user || !clientId) return;
     const rows = entries.map((e: any) => ({
       id: strId(e.id),
-      client_id: currentClientId,
+      client_id: clientId,
       date_purchased: e.datePurchased || null,
       invoice_no: e.invoiceNo || null,
       description: e.description || '',
@@ -3749,7 +3817,7 @@ export function AccountingProvider({
       salvage_value: Number(e.salvageValue || 0),
     }));
     const { data: existing, error: readError } = await supabase
-      .from('asset_lapsing_schedule').select('id').eq('client_id', currentClientId);
+      .from('asset_lapsing_schedule').select('id').eq('client_id', clientId);
     if (readError) throw readError;
     const keep = new Set(rows.map(r => r.id));
     const stale = (existing || []).map((r: any) => String(r.id)).filter(id => !keep.has(id));
@@ -3759,10 +3827,12 @@ export function AccountingProvider({
     }
     if (stale.length) {
       const { error } = await supabase
-        .from('asset_lapsing_schedule').delete().eq('client_id', currentClientId).in('id', stale);
+        .from('asset_lapsing_schedule').delete().eq('client_id', clientId).in('id', stale);
       if (error) throw error;
     }
-    updateClientState(currentClientId, { assetLapsingSchedule: entries });
+    void broadcastInvalidate(clientId, ['asset_lapsing_schedule']);
+    invalidateQueries('asset_lapsing_schedule', clientId).catch(() => {});
+    updateClientState(clientId, { assetLapsingSchedule: entries });
     showToast('Asset lapsing schedule saved');
   };
 
@@ -4048,103 +4118,9 @@ export function AccountingProvider({
     };
   }, [user, rawCurrentClient, currentClient]);
 
-  // -----------------------------------------------------------------------
-  // Cleanup: remove legacy auto CDJ entries from excluded sources
-  // (Purchases, General Journal, Check Vouchers, Miscellaneous Payments)
-  // from the normalized journal_entries table. These entries were created
-  // by an older version of syncCashDisbursementsJournal and should no
-  // longer appear in the CDJ now that those sources are excluded.
-  // -----------------------------------------------------------------------
-  useEffect(() => {
-    if (!user || !rawCurrentClient) return;
-
-    const clientId = rawCurrentClient.id;
-    const EXCLUDED_AUTO_SOURCES = new Set([
-      'Purchases',
-      'General Journal',
-      'Check Voucher',
-      'Check Vouchers',
-      'Miscellaneous Payment',
-      'Miscellaneous Payments',
-    ]);
-    const EXCLUDED_ID_PREFIXES = [
-      'cdj-auto:purchase:',
-      'cdj-auto:gj:',
-      'cdj-auto:check-voucher:',
-      'cdj-auto:cv:',
-      'cdj-auto:misc-payment:',
-    ];
-
-    const matchedEntries = (rawCurrentClient.cdjEntries || []).filter((entry: any) => {
-      if (!entry.auto) return false;
-      const id = String(entry.id);
-      const source = String(entry.autoSource || '');
-      return (
-        EXCLUDED_AUTO_SOURCES.has(source) ||
-        EXCLUDED_ID_PREFIXES.some(prefix => id.startsWith(prefix))
-      );
-    });
-
-    if (!matchedEntries.length) return;
-
-    const matchedSources = Array.from(
-      new Set(
-        matchedEntries
-          .map((entry: any) => String(entry.autoSource || ''))
-          .filter((source) => EXCLUDED_AUTO_SOURCES.has(source))
-      )
-    );
-    const matchedPrefixes = EXCLUDED_ID_PREFIXES.filter((prefix) =>
-      matchedEntries.some((entry: any) => String(entry.id).startsWith(prefix))
-    );
-    const toDeleteSet = new Set(matchedEntries.map((entry: any) => String(entry.id)));
-
-    let cancelled = false;
-    void (async () => {
-      try {
-        if (matchedSources.length) {
-          const { error } = await supabase
-            .from('journal_entries')
-            .delete()
-            .eq('client_id', clientId)
-            .eq('journal_type', 'CDJ')
-            .eq('auto', true)
-            .in('auto_source', matchedSources);
-          if (error) {
-            console.error('[CDJ Cleanup] Failed to remove legacy excluded entries by source:', error);
-            return;
-          }
-        }
-
-        for (const prefix of matchedPrefixes) {
-          const { error } = await supabase
-            .from('journal_entries')
-            .delete()
-            .eq('client_id', clientId)
-            .eq('journal_type', 'CDJ')
-            .eq('auto', true)
-            .like('id', `${prefix}%`);
-          if (error) {
-            console.error(`[CDJ Cleanup] Failed to remove legacy excluded entries (${prefix}):`, error);
-            return;
-          }
-        }
-
-        if (!cancelled) {
-          updateClientState(clientId, {
-            cdjEntries: (rawCurrentClient.cdjEntries || []).filter(
-              (entry: any) => !toDeleteSet.has(String(entry.id))
-            ),
-          } as any);
-          console.info(`[CDJ Cleanup] Removed ${toDeleteSet.size} legacy excluded auto entries from journal_entries`);
-        }
-      } catch (e) {
-        console.error('[CDJ Cleanup] Error:', e);
-      }
-    })();
-
-    return () => { cancelled = true; };
-  }, [user, rawCurrentClient?.id]);
+  // Stale auto CDJ rows (including any legacy cdj-auto:gj: entries) are
+  // reconciled solely by the CDJ Persistence Sync effect above so active
+  // Purchases / Check Voucher / Miscellaneous Payment auto rows do not churn.
 
   if (syncError) {
     return (
