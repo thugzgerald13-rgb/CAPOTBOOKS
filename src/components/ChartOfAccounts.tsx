@@ -258,7 +258,9 @@ function detectHeaderRow(rawRows: any[][]): {
 function recodeImportedReviewAccounts(
   reviewAccounts: CoaAccount[],
   format: 'numeric' | 'alphanumeric',
-  occupiedAccounts: CoaAccount[] = []
+  occupiedAccounts: CoaAccount[] = [],
+  preserveAllCodes = false,
+  preservedIds?: Set<string>
 ): CoaAccount[] {
   const typeOrder = ['Asset', 'Liabilities', 'Equity', 'Capital', 'Revenue', 'Costs', 'Expense', 'Other Income', 'Other Expense'];
   const rank = (type: string) => {
@@ -342,15 +344,35 @@ function recodeImportedReviewAccounts(
     return code;
   };
 
+  // Pre-reserve any codes that must be retained verbatim (e.g. user-edited or
+  // reviewed codes) so auto-generated codes for other rows never steal them.
+  const reservedPreserved = new Set<string>();
+  for (const account of ordered) {
+    const existingId = String(account.id || '').trim();
+    const key = existingId.toUpperCase();
+    if (existingId && (preserveAllCodes || preservedIds?.has(existingId)) && !usedIds.has(key) && !reservedPreserved.has(key)) {
+      reservedPreserved.add(key);
+      usedIds.add(key);
+    }
+  }
+
   // Generate a source-id -> new-id map first so parentId references can be
-  // updated in the same pass. Imported accounts do not have journal references
-  // yet, so changing these temporary review codes is safe.
+  // updated in the same pass.
   const idMap = new Map<string, string>();
+  const claimedPreserved = new Set<string>();
   const resultWithIds = ordered.map(account => {
+    const existingId = String(account.id || '').trim();
+    const key = existingId.toUpperCase();
     const resolvedParentForCode = account.parentId ? (idMap.get(String(account.parentId)) || account.parentId) : undefined;
-    const newId = format === 'numeric'
-      ? (takeCodeUnderParent(resolvedParentForCode) ?? takeNumericCode(account.type))
-      : takeAlphaCode(account.type);
+    let newId: string;
+    if (existingId && reservedPreserved.has(key) && !claimedPreserved.has(key)) {
+      claimedPreserved.add(key);
+      newId = existingId;
+    } else {
+      newId = format === 'numeric'
+        ? (takeCodeUnderParent(resolvedParentForCode) ?? takeNumericCode(account.type))
+        : takeAlphaCode(account.type);
+    }
     idMap.set(String(account.id), newId);
     return { ...account, id: newId };
   });
@@ -387,7 +409,9 @@ function recodeReviewWithHierarchy(
   reviewAccounts: CoaAccount[],
   fixedAccounts: CoaAccount[],
   format: 'numeric' | 'alphanumeric',
-  categoryOptions: CoaCategoryOption[]
+  categoryOptions: CoaCategoryOption[],
+  preserveAllCodes = false,
+  preservedIds?: Set<string>
 ): HierarchyRecodeResult {
   const normalized = reviewAccounts.map(account => {
     const typeInfo = normalizeUploadedType(account.type);
@@ -465,8 +489,14 @@ function recodeReviewWithHierarchy(
   });
 
   if (format !== 'numeric') {
-    // Alphanumeric: mnemonic group codes are kept; codes are assigned by type prefix as before.
-    const recoded = recodeImportedReviewAccounts(sorted.map(s => s.account), format, fixedAccounts);
+    // Alphanumeric: mnemonic group codes are kept; preserve reviewed/edited codes when requested.
+    const recoded = recodeImportedReviewAccounts(
+      sorted.map(s => s.account),
+      format,
+      fixedAccounts,
+      preserveAllCodes,
+      preservedIds
+    );
     return { postable: recoded, hierarchy: [], hierarchyIdMap: new Map() };
   }
 
@@ -542,15 +572,32 @@ function recodeReviewWithHierarchy(
     return code;
   };
 
+  // Pre-reserve codes that must be retained verbatim so auto-assigned codes never collide with them.
+  const reservedPreserved = new Set<string>();
+  for (const { account } of sorted) {
+    const oldId = String(account.id || '').trim();
+    if (oldId && (preserveAllCodes || preservedIds?.has(oldId)) && !usedIds.has(oldId) && !reservedPreserved.has(oldId)) {
+      reservedPreserved.add(oldId);
+      usedIds.add(oldId);
+    }
+  }
+
   const reviewIdMap = new Map<string, string>();
+  const claimedPreserved = new Set<string>();
   const postable = sorted.map(({ account }) => {
-    const oldId = String(account.id);
+    const oldId = String(account.id || '').trim();
     const isSubOfReview = Boolean(account.parentId && reviewIdMap.has(String(account.parentId)));
     const renumberedParent = account.parentId
       ? (reviewIdMap.get(String(account.parentId)) || hierarchyIdMap.get(String(account.parentId)))
       : undefined;
     const parentForCode = renumberedParent || (account.parentId ? String(account.parentId) : String(TYPE_BASE_CODE[account.type] ?? 900000).padStart(6, '0'));
-    const newId = takeCodeUnder(parentForCode, account.type);
+    let newId: string;
+    if (oldId && reservedPreserved.has(oldId) && !claimedPreserved.has(oldId)) {
+      claimedPreserved.add(oldId);
+      newId = oldId;
+    } else {
+      newId = takeCodeUnder(parentForCode, account.type);
+    }
     reviewIdMap.set(oldId, newId);
     // Keep original fixed hierarchy parentId for review-state consistency (remap on save via hierarchyIdMap),
     // but remap sub-account parentId to its parent postable account's newly assigned code.
@@ -1468,6 +1515,8 @@ export function ChartOfAccounts() {
   const [pendingUploadFileName, setPendingUploadFileName] = useState('');
   const [pendingUploadAnalysis, setPendingUploadAnalysis] = useState<SmartCoaImportResult | null>(null);
   const [pendingReviewAccounts, setPendingReviewAccounts] = useState<CoaAccount[]>([]);
+  const [reviewCodeDrafts, setReviewCodeDrafts] = useState<Record<number, string>>({});
+  const editedReviewCodesRef = useRef<Set<string>>(new Set());
   const [savingUpload, setSavingUpload] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
   const [reviewSearch, setReviewSearch] = useState('');
@@ -2180,6 +2229,8 @@ export function ChartOfAccounts() {
     setPendingUploadFileName('');
     setPendingUploadAnalysis(null);
     setPendingReviewAccounts([]);
+    setReviewCodeDrafts({});
+    editedReviewCodesRef.current = new Set();
   };
 
   const updatePendingReviewType = (accountId: string, type: string) => {
@@ -2208,8 +2259,18 @@ export function ChartOfAccounts() {
         ? [...cleaned.filter(account => account.id !== accountId), changed]
         : cleaned;
       const withContra = withPpeContraAccounts(regrouped, reviewFixedAccounts);
-      // Sequence auto-rearranges by default hierarchy; 2nd/3rd group codes auto-adjust when a group is not applicable.
-      return recodeReviewWithHierarchy(withContra.accounts, reviewFixedAccounts, reviewFormat, reviewCategoryOptions).postable;
+      // Drop manual lock on the row whose type just changed so its prefix updates to the new type,
+      // while preserving manually edited codes on all other rows.
+      editedReviewCodesRef.current.delete(String(accountId));
+      setReviewCodeDrafts({});
+      return recodeReviewWithHierarchy(
+        withContra.accounts,
+        reviewFixedAccounts,
+        reviewFormat,
+        reviewCategoryOptions,
+        false,
+        editedReviewCodesRef.current
+      ).postable;
     });
   };
 
@@ -2253,11 +2314,15 @@ export function ChartOfAccounts() {
         ? updated.filter(a => !(String(a.parentId) === String(accountId) && ACCUM_DEP_RE.test(a.name) && Math.abs(Number(a.openingBalance) || 0) < 0.005))
         : updated;
       const withContra = withPpeContraAccounts(cleaned, reviewFixedAccounts);
+      editedReviewCodesRef.current.delete(String(accountId));
+      setReviewCodeDrafts({});
       return recodeReviewWithHierarchy(
         withContra.accounts,
         reviewFixedAccounts,
         reviewFormat,
-        reviewCategoryOptions
+        reviewCategoryOptions,
+        false,
+        editedReviewCodesRef.current
       ).postable;
     });
     if (willBecomeDepreciablePpe && currentRow) {
@@ -2276,11 +2341,14 @@ export function ChartOfAccounts() {
       const next = [...prev];
       [next[index], next[target]] = [next[target], next[index]];
       const moveFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
+      setReviewCodeDrafts({});
       return recodeReviewWithHierarchy(
         next,
         defaultAccountsFor(currentClient?.taxpayerClassification, moveFormat, currentClient?.industry, currentClient?.vatRegistrationType),
         moveFormat,
-        reviewCategoryOptions
+        reviewCategoryOptions,
+        false,
+        editedReviewCodesRef.current
       ).postable;
     });
   };
@@ -2353,6 +2421,8 @@ export function ChartOfAccounts() {
         resolveCoaTemplateBusinessType(currentClient?.industry),
         fixedAccounts
       );
+      editedReviewCodesRef.current = new Set();
+      setReviewCodeDrafts({});
       setPendingReviewAccounts(recodeReviewWithHierarchy(analysis.accounts, fixedAccounts, format, uploadOptions).postable);
       setShowUploadChoice(true);
     } catch (err: any) {
@@ -2362,6 +2432,50 @@ export function ChartOfAccounts() {
       setIsUploading(false);
       if (uploadInputRef.current) uploadInputRef.current.value = '';
     }
+  };
+
+  const updatePendingReviewCodeSuffix = (rowIndex: number, rawSuffix: string, padOnBlur = false) => {
+    const isAlpha = currentClient.coaFormat === 'alphanumeric';
+    const cleaned = isAlpha
+      ? rawSuffix.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 2)
+      : rawSuffix.replace(/[^0-9]/g, '').slice(0, 2);
+
+    if (!padOnBlur && cleaned.length < 2) {
+      setReviewCodeDrafts(prev => ({ ...prev, [rowIndex]: cleaned }));
+      return;
+    }
+
+    setPendingReviewAccounts(prev => {
+      const target = prev[rowIndex];
+      if (!target) return prev;
+      const oldId = String(target.id || '');
+      const prefix = oldId.length > 2 ? oldId.slice(0, -2) : '';
+      const fallbackSuffix = oldId.slice(-2);
+      const finalSuffix = cleaned.length === 0
+        ? fallbackSuffix
+        : cleaned.length === 1
+          ? `0${cleaned}`
+          : cleaned;
+      const newId = `${prefix}${finalSuffix}`;
+      if (newId === oldId) return prev;
+
+      editedReviewCodesRef.current.delete(oldId);
+      editedReviewCodesRef.current.add(newId);
+
+      return prev.map((item, idx) => {
+        if (idx === rowIndex) return { ...item, id: newId };
+        // Keep any linked sub-account (e.g. Accumulated Depreciation) pointing to the renamed parent code.
+        if (String(item.parentId) === oldId) return { ...item, parentId: newId };
+        return item;
+      });
+    });
+
+    setReviewCodeDrafts(prev => {
+      if (!(rowIndex in prev)) return prev;
+      const next = { ...prev };
+      delete next[rowIndex];
+      return next;
+    });
   };
 
   const updatePendingReviewField = (accountId: string, patch: Partial<CoaAccount>) => {
@@ -2387,6 +2501,8 @@ export function ChartOfAccounts() {
   };
 
   const removePendingReviewAccount = (accountId: string) => {
+    editedReviewCodesRef.current.delete(String(accountId));
+    setReviewCodeDrafts({});
     setPendingReviewAccounts(prev => {
       const removed = prev.find(item => item.id === accountId);
       return prev
@@ -2415,6 +2531,21 @@ export function ChartOfAccounts() {
     if (!reviewAccounts.length) {
       showToast('No accounts to apply.');
       return;
+    }
+
+    // Validate that all account codes in the Review table are non-empty and unique before saving.
+    const seenReviewCodes = new Set<string>();
+    for (const acc of reviewAccounts) {
+      const code = String(acc.id || '').trim().toUpperCase();
+      if (!code) {
+        showToast(`Account "${acc.name || 'Untitled'}" is missing an account code.`);
+        return;
+      }
+      if (seenReviewCodes.has(code)) {
+        showToast(`Duplicate account code "${acc.id}" in Review list — please make each code unique before saving.`);
+        return;
+      }
+      seenReviewCodes.add(code);
     }
 
     if (overwrite && postedAccountIds.size > 0) {
@@ -2492,14 +2623,16 @@ export function ChartOfAccounts() {
           businessType,
           fixedAccounts
         );
-        const recoded = recodeReviewWithHierarchy(categorised, fixedAccounts, format, applyOptions);
+        // Retain all codes shown/edited in Review Uploaded Chart of Accounts.
+        const recoded = recodeReviewWithHierarchy(categorised, fixedAccounts, format, applyOptions, true);
         keptBase = recoded.hierarchy;
         finalAccounts = recoded.postable.map(account => ({
           ...account,
           parentId: account.parentId ? (recoded.hierarchyIdMap.get(String(account.parentId)) || account.parentId) : undefined,
         }));
       } else {
-        finalAccounts = recodeImportedReviewAccounts(categorised, format, keptBase);
+        // Retain all reviewed/edited codes unless a code collides with an existing client account.
+        finalAccounts = recodeImportedReviewAccounts(categorised, format, keptBase, true);
       }
 
       if (!finalAccounts.length) {
@@ -3400,7 +3533,7 @@ export function ChartOfAccounts() {
                     </div>
                     <div className="overflow-x-auto">
                       <div className="min-w-[1060px]">
-                        <div className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                        <div className="grid grid-cols-[28px_96px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500 border-b border-slate-200 dark:border-slate-800">
                           <div>#</div><div>Code</div><div>Account Title</div><div>Type</div><div className="text-center">Side</div><div>1st Hierarchy</div><div>2nd Hierarchy</div><div>3rd Hierarchy</div><div className="text-right">Opening / Prev. Bal.</div><div className="text-center">Actions</div>
                         </div>
                         <div className="max-h-[42vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -3417,10 +3550,44 @@ export function ChartOfAccounts() {
                             const effectiveSide = account.normalSide || inferNormalSide(account.type, account.name);
                             const nominal = isNominalAccountType(account.type);
                             const balVal = nominal ? account.previousYearBalance : account.openingBalance;
+                            const codeStr = String(account.id || '');
+                            const codePrefix = codeStr.length > 2 ? codeStr.slice(0, -2) : '';
+                            const codeSuffixValue = index in reviewCodeDrafts ? reviewCodeDrafts[index] : codeStr.slice(-2);
+                            const isDuplicateCode = pendingReviewAccounts.some(
+                              (other, otherIdx) => otherIdx !== index && String(other.id || '').trim().toUpperCase() === codeStr.trim().toUpperCase()
+                            );
+                            const isAlphaFormat = currentClient.coaFormat === 'alphanumeric';
                             return (
-                              <div key={`${account.id}-${index}`} className="grid grid-cols-[28px_72px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
+                              <div key={index} className="grid grid-cols-[28px_96px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
                                 <div className="text-[10px] text-slate-400 font-mono">{index + 1}</div>
-                                <div className="font-mono font-bold text-indigo-700 dark:text-indigo-300" title="Automatically assigned under its hierarchy parent">{account.id}</div>
+                                <div
+                                  className={`flex items-center rounded-md border overflow-hidden font-mono text-xs ${
+                                    isDuplicateCode
+                                      ? 'border-red-500 ring-1 ring-red-400 bg-red-50 dark:bg-red-950/30'
+                                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 focus-within:ring-1 focus-within:ring-indigo-500 focus-within:border-indigo-500'
+                                  }`}
+                                  title={
+                                    isDuplicateCode
+                                      ? `Duplicate code "${codeStr}" — edit the last 2 ${isAlphaFormat ? 'characters' : 'digits'} to make it unique`
+                                      : `Prefix "${codePrefix}" is locked to its hierarchy; edit the last 2 ${isAlphaFormat ? 'alphanumeric characters' : 'digits'}`
+                                  }
+                                >
+                                  {codePrefix && (
+                                    <span className="px-1.5 py-1 text-[11px] font-bold text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 select-none border-r border-slate-200 dark:border-slate-700">
+                                      {codePrefix}
+                                    </span>
+                                  )}
+                                  <input
+                                    type="text"
+                                    inputMode={isAlphaFormat ? 'text' : 'numeric'}
+                                    maxLength={2}
+                                    value={codeSuffixValue}
+                                    onChange={e => updatePendingReviewCodeSuffix(index, e.target.value, false)}
+                                    onBlur={e => updatePendingReviewCodeSuffix(index, e.target.value, true)}
+                                    className="w-8 px-1 py-1 text-[11px] font-mono font-bold text-center text-indigo-700 dark:text-indigo-300 bg-transparent outline-none"
+                                    aria-label={`Account code last 2 characters row ${index + 1}`}
+                                  />
+                                </div>
                                 <div>
                                   <input
                                     type="text"
