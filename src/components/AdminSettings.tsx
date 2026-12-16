@@ -1,15 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle, Printer, FileText } from 'lucide-react';
+import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle, Unlock, Clock, X } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
-import { Modal } from './ui/Modal';
-import { toast } from './ui/Toast';
 import { useAccounting } from '../context/AccountingContext';
 import { getEgressMetrics } from '../db/localDb';
 import { Client } from '../types';
 import { useAuth } from '../context/AuthContext';
-import { loadAuditLog, fetchAuditLog, exportAuditLogCsv, type AuditLogEntry, ALL_PERMISSIONS, ROLES, can } from '../lib/accessControl';
-import { printBirRegistrationPackHtml, downloadBirRegistrationPackHtml, printAuditTrailReportHtml } from '../lib/birRegistrationPack';
+import { loadAuditLog, fetchAuditLog, type AuditLogEntry, ALL_PERMISSIONS, ROLES, can } from '../lib/accessControl';
 import { FEATURE_FLAGS, getFlags, setFeatureFlag, buildBackup, parseBackup } from '../lib/featureFlags';
 import { VariantAssignmentsPanel } from './VariantAssignmentsPanel';
 import { FEATURE_VISIBILITY_ITEMS, loadGlobalFeatureVisibility, saveFeatureVisibility, useFeatureVisibility, loadDeveloperFeatureRules, saveDeveloperFeatureRule, type FeatureAccessRule, type FeatureRuleScope } from '../lib/featureVisibility';
@@ -18,8 +15,6 @@ import packageJson from '../../package.json';
 import { AccountHealthMonitor } from './AccountHealthMonitor';
 import { computeBusinessTax, computeIncomeTaxByRegime, resolveBusinessWorkflow } from '../lib/taxEngine';
 import { getDefaultAccountsForIndustry } from '../lib/journalDefaults';
-
-const DEV_ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || 'thugz.gerald13@gmail.com').trim().toLowerCase();
 
 interface UserProfile {
   uid: string;
@@ -738,7 +733,7 @@ export function AdminSettings() {
     const next = { ...featureVisibility, [id]: featureVisibility[id] === false };
     setFeatureVisibilitySaving(true);
     try { await saveFeatureVisibility(next); setFeatureVisibility(next); }
-    catch (error) { toast.error(`Could not save feature visibility: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) { alert(`Could not save feature visibility: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setFeatureVisibilitySaving(false); }
   };
   useEffect(() => {
@@ -786,7 +781,7 @@ export function AdminSettings() {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setFeatureAccessRulesError(message);
-      toast.error(`Could not save targeted feature access: ${message}`);
+      alert(`Could not save targeted feature access: ${message}`);
     } finally {
       setFeatureAccessRulesSaving(false);
     }
@@ -816,6 +811,13 @@ export function AdminSettings() {
   };
   const [loading, setLoading] = useState(false);
   const [actionUserId, setActionUserId] = useState<string | null>(null);
+  const [tempUnlocks, setTempUnlocks] = useState<Array<{ user_id: string; email: string | null; display_name: string | null; module: string; expires_at: string; annual_expires_at: string | null; billing_cycle: string | null }>>([]);
+  const [tempUnlockModalUser, setTempUnlockModalUser] = useState<UserProfile | null>(null);
+  const [tempUnlockHours, setTempUnlockHours] = useState<number>(24);
+  const [tempUnlockModules, setTempUnlockModules] = useState<string[]>(['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance']);
+  const [tempUnlockIncludeAnnual, setTempUnlockIncludeAnnual] = useState<boolean>(true);
+  const [tempUnlockNotes, setTempUnlockNotes] = useState<string>('Temporary unlock for customization');
+  const [tempUnlockSaving, setTempUnlockSaving] = useState<boolean>(false);
   const [dbConnectionOk, setDbConnectionOk] = useState<boolean | null>(null);
 
   // The Developer Tools dropdown in the sidebar is the only navigation
@@ -884,11 +886,18 @@ export function AdminSettings() {
       });
     } catch (err) {
       console.error('Unable to load taxpayer profiles:', err);
-      toast.error(`Unable to load taxpayer profiles. Apply scripts/developer_taxpayer_controls.sql first. ${err instanceof Error ? err.message : String(err)}`);
+      alert(`Unable to load taxpayer profiles. Apply scripts/developer_taxpayer_controls.sql first. ${err instanceof Error ? err.message : String(err)}`);
     } finally { setTaxpayerLoading(false); }
   };
 
-  useEffect(() => { if (isAdmin) fetchTaxpayerProfiles(); }, [isAdmin]);
+  const fetchTempUnlocks = async () => {
+    try {
+      const { data, error } = await supabase.rpc('developer_list_temp_unlocks');
+      if (!error && Array.isArray(data)) setTempUnlocks(data);
+    } catch { /* ignore if migration not applied yet */ }
+  };
+
+  useEffect(() => { if (isAdmin) { fetchTaxpayerProfiles(); fetchTempUnlocks(); } }, [isAdmin]);
   useEffect(() => {
     const selected = taxpayerProfiles.find(row => row.id === selectedTaxpayerId);
     setTaxpayerDraft(selected ? { ...selected } : null);
@@ -910,11 +919,11 @@ export function AdminSettings() {
         p_industry: taxpayerDraft.industry,
       });
       if (error) throw error;
-      toast.success('Taxpayer profile updated successfully.');
+      alert('Taxpayer profile updated successfully.');
       await fetchTaxpayerProfiles();
     } catch (err) {
       console.error('Taxpayer profile update failed:', err);
-      toast.error(`Failed to update taxpayer profile: ${err instanceof Error ? err.message : String(err)}`);
+      alert(`Failed to update taxpayer profile: ${err instanceof Error ? err.message : String(err)}`);
     } finally { setTaxpayerSaving(false); }
   };
 
@@ -958,7 +967,7 @@ export function AdminSettings() {
     } catch (err) {
       console.error('Approval toggle failed:', err);
       const message = getErrorMessage(err);
-      toast.error(`Failed to ${approve ? 'approve' : 'revoke'} user: ${message}`);
+      alert(`Failed to ${approve ? 'approve' : 'revoke'} user: ${message}`);
     } finally {
       setActionUserId(null);
     }
@@ -976,22 +985,62 @@ export function AdminSettings() {
     } catch (err) {
       console.error('Block toggle failed:', err);
       const message = getErrorMessage(err);
-      toast.error(`Failed to ${blocked ? 'block' : 'unblock'} user: ${message}`);
+      alert(`Failed to ${blocked ? 'block' : 'unblock'} user: ${message}`);
     } finally {
       setActionUserId(null);
     }
   };
 
-  const [pendingDeleteUser, setPendingDeleteUser] = useState<UserProfile | null>(null);
-
-  const handleDeleteUser = (user: UserProfile) => {
-    setPendingDeleteUser(user);
+  const handleGrantTempUnlock = async () => {
+    if (!tempUnlockModalUser) return;
+    if (tempUnlockModules.length === 0) {
+      alert('Select at least one module to temporarily unlock.');
+      return;
+    }
+    setTempUnlockSaving(true);
+    try {
+      const { error } = await supabase.rpc('developer_grant_temp_unlock', {
+        p_target_user_id: tempUnlockModalUser.uid,
+        p_modules: tempUnlockModules,
+        p_duration_hours: Math.max(1, Math.min(2160, Math.round(tempUnlockHours || 24))),
+        p_include_annual: tempUnlockIncludeAnnual,
+        p_bundle: null,
+        p_notes: tempUnlockNotes.trim() || null,
+      });
+      if (error) throw error;
+      await fetchTempUnlocks();
+      setTempUnlockModalUser(null);
+      alert(`Temporarily unlocked ${tempUnlockModules.length} module(s) for ${tempUnlockModalUser.email} (${tempUnlockHours}h).`);
+    } catch (err) {
+      console.error('Temp unlock failed:', err);
+      alert(`Temp unlock failed. Apply scripts/developer_unlock_and_offline_payment.sql first. ${formatActionError(err)}`);
+    } finally {
+      setTempUnlockSaving(false);
+    }
   };
 
-  const confirmDeleteUser = async () => {
-    if (!pendingDeleteUser) return;
-    const user = pendingDeleteUser;
-    setPendingDeleteUser(null);
+  const handleRevokeTempUnlock = async (target: UserProfile) => {
+    if (!confirm(`Revoke temporary customization unlock for ${target.email}? Paid subscriptions will not be affected.`)) return;
+    setActionUserId(target.uid);
+    try {
+      const { error } = await supabase.rpc('developer_revoke_temp_unlock', {
+        p_target_user_id: target.uid,
+        p_modules: null,
+      });
+      if (error) throw error;
+      await fetchTempUnlocks();
+    } catch (err) {
+      alert(`Revoke failed: ${formatActionError(err)}`);
+    } finally {
+      setActionUserId(null);
+    }
+  };
+
+  const handleDeleteUser = async (user: UserProfile) => {
+    const confirmed = window.confirm(
+      `Delete ${user.email}?\n\nThis permanently deletes the webapp account and its associated CAPOT data. This cannot be undone.`
+    );
+    if (!confirmed) return;
 
     setActionUserId(user.uid);
     try {
@@ -1009,7 +1058,7 @@ export function AdminSettings() {
     } catch (err) {
       console.error('User deletion failed:', err);
       const message = getErrorMessage(err);
-      toast.error(`Failed to delete user: ${message}`);
+      alert(`Failed to delete user: ${message}`);
     } finally {
       setActionUserId(null);
     }
@@ -1080,7 +1129,7 @@ export function AdminSettings() {
         
         <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 mb-8">
           <p className="text-sm text-emerald-800 dark:text-emerald-300 font-medium mb-4">
-            Authorized Developer: {DEV_ADMIN_EMAIL}
+            Authorized Developer: thugz.gerald13@gmail.com
           </p>
           
           <div className="flex items-center gap-4">
@@ -1173,35 +1222,17 @@ export function AdminSettings() {
                 </div>
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <div className="flex items-center justify-between mb-3">
                   <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Audit Trail (Supabase Immutable Log)</div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => printAuditTrailReportHtml(auditEntries, currentClient)}
-                      className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:underline"
-                      title="Print BIR-formatted Audit Trail with Run Date/Time"
-                    >
-                      <Printer className="w-3 h-3" /> Print
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => exportAuditLogCsv(auditEntries, currentClient)}
-                      className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
-                      title="Export immutable Audit Trail CSV"
-                    >
-                      <Download className="w-3 h-3" /> CSV
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void refreshAuditLogs()}
-                      disabled={auditLoading}
-                      className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
-                    >
-                      <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
-                      {auditLoading ? 'Syncing…' : 'Refresh'}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshAuditLogs()}
+                    disabled={auditLoading}
+                    className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
+                    {auditLoading ? 'Syncing…' : 'Refresh'}
+                  </button>
                 </div>
                 <div className="max-h-48 overflow-y-auto space-y-1.5">
                   {auditEntries.slice(0, 25).length === 0 && <div className="text-[11px] text-slate-400">No audit entries yet. Actions will be logged here.</div>}
@@ -1209,7 +1240,6 @@ export function AdminSettings() {
                     <div key={e.id} className="text-[11px] border-l-2 border-cyan-400 pl-2 py-0.5">
                       <span className="font-bold text-slate-700 dark:text-slate-200">{e.userEmail}</span>
                       <span className="text-slate-500"> · {e.action} · {e.entity}</span>
-                      {e.ip && <span className="ml-1.5 text-[9px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">IP: {e.ip}</span>}
                       {e.details && <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{e.details}</div>}
                       <div className="text-[9px] text-slate-400">{new Date(e.timestamp).toLocaleString()}</div>
                     </div>
@@ -1217,47 +1247,16 @@ export function AdminSettings() {
                 </div>
               </div>
             </div>
-
-            {/* BIR CAS / CBA ORUS Registration Documentation Pack (RMC No. 5-2021) */}
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white dark:bg-slate-900 p-4 mb-6">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
-                    <FileText className="w-3.5 h-3.5" />
-                    BIR CAS / CBA Registration Docs Pack (RMC No. 5-2021)
-                  </div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                    Pre-filled ORUS / RDO Acknowledgement Certificate kit for <strong>{currentClient?.registeredName || currentClient?.name || 'Active Workspace'}</strong>: Joint Sworn Statement, Annex C-1 System Description, Annex B Compliance Checklist, and 10-Year Retention Policy.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => printBirRegistrationPackHtml(currentClient, auditEntries, packageJson.version)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
-                  >
-                    <Printer className="w-3.5 h-3.5" /> Print Full Pack
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => downloadBirRegistrationPackHtml(currentClient, auditEntries, packageJson.version)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-xs font-bold transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Download HTML
-                  </button>
-                </div>
-              </div>
-            </div>
             {/* Account-specific system health audit */}
             <div className="mb-6">
-              {users.find(u => u.email?.toLowerCase() === DEV_ADMIN_EMAIL) ? (
+              {users.find(u => u.email?.toLowerCase() === 'thugz.gerald13@gmail.com') ? (
                 <AccountHealthMonitor
-                  userId={users.find(u => u.email?.toLowerCase() === DEV_ADMIN_EMAIL)!.uid}
-                  email={DEV_ADMIN_EMAIL}
+                  userId={users.find(u => u.email?.toLowerCase() === 'thugz.gerald13@gmail.com')!.uid}
+                  email="thugz.gerald13@gmail.com"
                 />
               ) : (
                 <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-4 text-xs text-amber-800 dark:text-amber-300">
-                  Account Health Monitor is configured for {DEV_ADMIN_EMAIL}. Refresh the user directory and confirm that the profile is available to enable account-scoped checks.
+                  Account Health Monitor is configured for thugz.gerald13@gmail.com. Refresh the user directory and confirm that the profile is available to enable account-scoped checks.
                 </div>
               )}
             </div>
@@ -1387,17 +1386,10 @@ export function AdminSettings() {
                 <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Data Backup & Restore</div>
                 <button onClick={handleFullBackup} className="w-full mb-2 px-3 py-2 text-xs font-bold rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:opacity-90">Download Full Backup (.json)</button>
                 <label className="block w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 text-center cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
-                  Validate Backup File (.json)…
+                  Restore from Backup…
                   <input type="file" accept=".json" className="hidden" onChange={e => {
                     const f = e.target.files?.[0]; if (!f) return;
-                    const r = new FileReader();
-                    r.onload = () => {
-                      const d = parseBackup(String(r.result || ''));
-                      if (d) toast.info('Backup file is valid JSON. Automated full-database restore is coming soon.');
-                      else toast.error('Invalid backup file.');
-                    };
-                    r.readAsText(f);
-                    e.target.value = '';
+                    const r = new FileReader(); r.onload = () => { const d = parseBackup(String(r.result || '')); if (d) alert('Backup parsed — restore logic pending review.'); else alert('Invalid backup file.'); }; r.readAsText(f);
                   }} />
                 </label>
                 <div className="text-[10px] text-slate-400 mt-2">Backup includes users + all capot.* localStorage settings.</div>
@@ -1419,7 +1411,7 @@ export function AdminSettings() {
                       <div className="flex flex-col">
                         <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                           {u.displayName || 'Anonymous'}
-                          {u.email?.toLowerCase() === DEV_ADMIN_EMAIL && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
+                          {u.email === 'thugz.gerald13@gmail.com' && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
                         </span>
                         <span className="text-xs text-slate-400 flex items-center gap-1">
                           <Mail className="w-3 h-3" /> {u.email}
@@ -1438,7 +1430,7 @@ export function AdminSettings() {
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {u.email?.toLowerCase() === DEV_ADMIN_EMAIL ? (
+                      {u.email?.toLowerCase() === 'thugz.gerald13@gmail.com' ? (
                         <span className="text-[10px] px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wide">Developer</span>
                       ) : (
                         <div className="flex items-center justify-end gap-2 flex-wrap">
@@ -1479,6 +1471,45 @@ export function AdminSettings() {
                             <Ban className="w-3 h-3" />
                             {u.blocked ? 'Unblock' : 'Block'}
                           </button>
+
+                          {(() => {
+                            const userTemp = tempUnlocks.filter(t => t.user_id === u.uid);
+                            const maxExp = userTemp.length
+                              ? new Date(Math.max(...userTemp.map(t => new Date(t.expires_at).getTime())))
+                              : null;
+                            return (
+                              <>
+                                {maxExp && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRevokeTempUnlock(u)}
+                                    disabled={actionUserId === u.uid}
+                                    title={`Active temp unlock (${userTemp.length} modules) until ${maxExp.toLocaleString()} — click to revoke`}
+                                    className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300 border border-violet-300 dark:border-violet-700 font-bold uppercase tracking-wide hover:bg-rose-50 hover:text-rose-600 hover:border-rose-300 transition-colors"
+                                  >
+                                    <Clock className="w-3 h-3" />
+                                    Temp ({maxExp.toLocaleDateString()}) · Revoke
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTempUnlockModalUser(u);
+                                    setTempUnlockHours(24);
+                                    setTempUnlockModules(['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance']);
+                                    setTempUnlockIncludeAnnual(true);
+                                    setTempUnlockNotes('Temporary unlock for customization');
+                                  }}
+                                  disabled={actionUserId === u.uid}
+                                  title="Temporarily unlock modules for customization"
+                                  className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded border border-cyan-300 dark:border-cyan-700 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 font-bold uppercase tracking-wide transition-colors"
+                                >
+                                  <Unlock className="w-3 h-3" />
+                                  Temp Unlock
+                                </button>
+                              </>
+                            );
+                          })()}
 
                           <button
                             onClick={() => handleDeleteUser(u)}
@@ -1549,35 +1580,136 @@ export function AdminSettings() {
         )}
       </div>
           </div>
-      <Modal
-        open={Boolean(pendingDeleteUser)}
-        onClose={() => setPendingDeleteUser(null)}
-        title="Delete User Account"
-        size="sm"
-        footer={
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setPendingDeleteUser(null)}
-              className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={confirmDeleteUser}
-              className="px-4 py-2 text-xs font-bold rounded-xl bg-rose-600 hover:bg-rose-700 text-white"
-            >
-              Permanently Delete
-            </button>
+
+      {tempUnlockModalUser && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                  <Unlock className="w-4 h-4 text-cyan-600" />
+                  Temporary Unlock for Customization
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Target: <span className="font-semibold text-slate-700 dark:text-slate-200">{tempUnlockModalUser.displayName || tempUnlockModalUser.email}</span> ({tempUnlockModalUser.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTempUnlockModalUser(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Duration (Hours)</label>
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {[
+                  [1, '1 hr'],
+                  [6, '6 hrs'],
+                  [24, '24 hrs'],
+                  [72, '3 days'],
+                  [168, '7 days'],
+                  [336, '14 days'],
+                  [720, '30 days'],
+                ].map(([hrs, lbl]) => (
+                  <button
+                    key={String(hrs)}
+                    type="button"
+                    onClick={() => setTempUnlockHours(Number(hrs))}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors ${tempUnlockHours === hrs ? 'bg-cyan-600 border-cyan-600 text-white' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-cyan-400'}`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="number"
+                min={1}
+                max={2160}
+                value={tempUnlockHours}
+                onChange={(e) => setTempUnlockHours(Math.max(1, Number(e.target.value) || 1))}
+                className="w-32 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold text-slate-800 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Modules to Unlock</label>
+                <div className="flex gap-2 text-[10px] font-bold">
+                  <button type="button" onClick={() => setTempUnlockModules(['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance'])} className="text-cyan-600 hover:underline">All</button>
+                  <button type="button" onClick={() => setTempUnlockModules(['accounting_books', 'reports', 'billing'])} className="text-slate-500 hover:underline">Essentials</button>
+                  <button type="button" onClick={() => setTempUnlockModules([])} className="text-rose-500 hover:underline">Clear</button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  ['accounting_books', 'Accounting Books'],
+                  ['reports', 'Financial Reports'],
+                  ['billing', 'Billing & Invoicing'],
+                  ['inventory', 'Inventory & COGS'],
+                  ['team', 'Team & Payroll'],
+                  ['compliance', 'BIR Tax & Compliance'],
+                ].map(([id, label]) => {
+                  const checked = tempUnlockModules.includes(id);
+                  return (
+                    <label key={id} className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-xs font-medium cursor-pointer ${checked ? 'border-cyan-500 bg-cyan-50/60 dark:bg-cyan-950/30 text-cyan-800 dark:text-cyan-200' : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => setTempUnlockModules(prev => checked ? prev.filter(m => m !== id) : [...prev, id])}
+                        className="accent-cyan-600"
+                      />
+                      {label}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={tempUnlockIncludeAnnual}
+                onChange={(e) => setTempUnlockIncludeAnnual(e.target.checked)}
+                className="accent-cyan-600"
+              />
+              Include annual-gated customization features (CAS / AFS) during unlock window
+            </label>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">Reason / Notes</label>
+              <input
+                type="text"
+                value={tempUnlockNotes}
+                onChange={(e) => setTempUnlockNotes(e.target.value)}
+                placeholder="e.g. Temporary unlock for COA / BIR customization"
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setTempUnlockModalUser(null)}
+                className="px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleGrantTempUnlock}
+                disabled={tempUnlockSaving}
+                className="px-4 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-xs font-bold text-white"
+              >
+                {tempUnlockSaving ? 'Unlocking…' : 'Grant Temporary Unlock'}
+              </button>
+            </div>
           </div>
-        }
-      >
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          Delete <span className="font-bold text-slate-900 dark:text-white">{pendingDeleteUser?.email}</span>? This permanently deletes the webapp account and its associated CAPOT data. This cannot be undone.
-        </p>
-      </Modal>
+        </div>
+      )}
     </div>
   );
 }
-
