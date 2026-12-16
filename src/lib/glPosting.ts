@@ -1,6 +1,5 @@
 import { Client, CoaAccount, GeneralLedgerAccount, GeneralLedgerEntry, JournalColumn, JournalEntry } from '../types';
-import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, getNormalSide, isNominalAccountType, DEFAULT_CRJ_COLUMNS, DEFAULT_CDJ_COLUMNS, CDJ_CASH_ON_HAND_BANK_ID, CDJ_WHT_PAYABLE_ID, CDJ_SUNDRY_ACCOUNT_TITLE_ID, CDJ_SUNDRY_DEBIT_ID, CDJ_SUNDRY_CREDIT_ID, CDJ_SUNDRY_AMOUNT_ID, DEFAULT_PJ_COLUMNS, DEFAULT_SJ_COLUMNS } from './journalDefaults';
-import { getDefaultAccountsForIndustry } from './journalDefaults';
+import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, inferNormalSide, getPostableCoaAccounts, isNominalAccountType, DEFAULT_CRJ_COLUMNS, DEFAULT_CDJ_COLUMNS, CDJ_CASH_ON_HAND_BANK_ID, CDJ_WHT_PAYABLE_ID, CDJ_SUNDRY_ACCOUNT_TITLE_ID, CDJ_SUNDRY_DEBIT_ID, CDJ_SUNDRY_CREDIT_ID, CDJ_SUNDRY_AMOUNT_ID, DEFAULT_PJ_COLUMNS, DEFAULT_SJ_COLUMNS, getDefaultAccountsForIndustry } from './journalDefaults';
 import { normalizeIsoDate } from './accountingBalances';
 
 export const SUSPENSE_ACCOUNT_ID = '__suspense_unmapped__';
@@ -74,7 +73,11 @@ export function findAccountByLabel(label: string, accounts: CoaAccount[]): CoaAc
   const target = normalize(label);
   if (!target) return undefined;
 
-  const exact = accounts.find(a => normalize(a.name) === target);
+  // Prefer postable leaf accounts so auto-posting never lands on non-postable rollup headers.
+  const postable = getPostableCoaAccounts(accounts);
+  const pool = postable.length > 0 ? postable : accounts;
+
+  const exact = pool.find(a => normalize(a.name) === target) || accounts.find(a => !a.isHeader && normalize(a.name) === target);
   if (exact) return exact;
 
   const labelTokens = new Set(tokenize(label));
@@ -84,7 +87,7 @@ export function findAccountByLabel(label: string, accounts: CoaAccount[]): CoaAc
   let bestScore = 0;
   let tie = false;
 
-  for (const acct of accounts) {
+  for (const acct of pool) {
     const nameTokens = new Set(tokenize(acct.name));
     let score = 0;
     nameTokens.forEach(t => { if (labelTokens.has(t)) score++; });
@@ -101,34 +104,37 @@ export function findAccountByLabel(label: string, accounts: CoaAccount[]): CoaAc
   return best;
 }
 
-export function getCoaAccounts(client: Partial<Client>): CoaAccount[] {
+export function getCoaAccounts(client: Partial<Client>, options?: { includeHidden?: boolean }): CoaAccount[] {
   const list = client?.accounts && client.accounts.length > 0
     ? client.accounts
     : getDefaultAccountsForIndustry(
         client?.industry,
-        client?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
+        client?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+        {
+          taxpayerClassification: client?.taxpayerClassification,
+          vatRegistrationType: client?.vatRegistrationType,
+        }
       );
-  return list.filter(a => !a.hidden);
+  return options?.includeHidden ? list : list.filter(a => !a.hidden);
 }
 
 /**
  * Returns postable Revenue / Income accounts from the active client's Chart of Accounts
- * (excluding pure parent/group headers when child revenue accounts exist).
+ * (excluding group headers and contra-revenue accounts like Sales Returns/Discounts).
  */
 export function getRevenueCoaAccounts(client: Partial<Client> | null | undefined): CoaAccount[] {
   if (!client) return [];
-  const all = getCoaAccounts(client);
-  const rev = all.filter(a => {
+  const postable = getPostableCoaAccounts(getCoaAccounts(client));
+  const rev = postable.filter(a => {
     const t = String(a.type || '').trim().toLowerCase();
-    return t === 'revenue' || t === 'income';
+    if (t !== 'revenue' && t !== 'revenues' && t !== 'income' && t !== 'sales') return false;
+    // Exclude debit-normal contra-revenue accounts (Sales Returns & Allowances, Sales Discounts)
+    // so new sales never default to a contra-revenue line.
+    const side = a.normalSide || inferNormalSide(a.type || '', a.name);
+    if (side === 'debit') return false;
+    return true;
   });
-  if (rev.length === 0) return [];
-  const parentIds = new Set(
-    rev.map(a => String(a.parentId || '').trim()).filter(Boolean)
-  );
-  const leaves = rev.filter(a => !parentIds.has(String(a.id || '').trim()));
-  const list = leaves.length > 0 ? leaves : rev;
-  return [...list].sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''), undefined, { numeric: true }));
+  return [...rev].sort((a, b) => String(a.id || '').localeCompare(String(b.id || ''), undefined, { numeric: true }));
 }
 
 /**
@@ -1748,7 +1754,8 @@ export function computeAutoPostings(client: Client): Posting[] {
  * every save/read.
  */
 export function syncGeneralLedger(client: Client): Client {
-  const accounts = getCoaAccounts(client);
+  // Include archived (hidden) accounts so historical postings never orphan into Suspense.
+  const accounts = getCoaAccounts(client, { includeHidden: true });
   const accountIds = new Set(accounts.map(a => a.id));
   const postings = computeAutoPostings(client);
 
@@ -1838,7 +1845,7 @@ export function syncGeneralLedger(client: Client): Client {
       // General Ledger's beginning balance always reflects the opening
       // balance set on the Chart of Accounts, not just $0.
       openingBalance: isNominalAccountType(acct?.type || existingRecord?.accountType) ? 0 : (acct?.openingBalance ?? existingRecord?.openingBalance ?? 0),
-      normalSide: acct?.normalSide || existingRecord?.normalSide || getNormalSide(acct?.type || ''),
+      normalSide: acct?.normalSide || existingRecord?.normalSide || inferNormalSide(acct?.type || existingRecord?.accountType || '', acct?.name || existingRecord?.accountTitle || ''),
     });
   });
 
@@ -1968,15 +1975,17 @@ function resolveDbAccountId(
   fallbackId: string,
   fallbackKeywords: string[] = []
 ): string {
+  const postable = getPostableCoaAccounts(accounts);
   if (preferredLabel) {
-    const exact = findAccountByLabel(preferredLabel, accounts);
+    const exact = findAccountByLabel(preferredLabel, postable.length ? postable : accounts);
     if (exact?.id) return String(exact.id);
   }
   for (const kw of fallbackKeywords) {
-    const found = findAccountByLabel(kw, accounts);
+    const found = findAccountByLabel(kw, postable.length ? postable : accounts);
     if (found?.id) return String(found.id);
   }
-  return fallbackId;
+  const fallbackMatch = accounts.find(a => String(a.id) === String(fallbackId) && !a.isHeader);
+  return fallbackMatch ? String(fallbackMatch.id) : SUSPENSE_ACCOUNT_ID;
 }
 
 /**
@@ -2007,8 +2016,8 @@ export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPo
 
   // Cash / Bank / Accounts Receivable (DR on normal sale, CR on credit note)
   const debitAcctId = isCreditSale
-    ? resolveDbAccountId('Accounts Receivable', accounts, '112000', ['Accounts Receivable', 'Receivable'])
-    : resolveDbAccountId(sale?.paymentType, accounts, '111000', ['Cash on Hand', 'Cash in Bank', 'Cash']);
+    ? resolveDbAccountId('Accounts Receivable', accounts, '112100', ['Accounts Receivable', 'Receivable'])
+    : resolveDbAccountId(sale?.paymentType, accounts, '111100', ['Cash on Hand', 'Cash in Bank', 'Cash']);
 
   if (netDebit > 0) {
     lines.push({
@@ -2082,7 +2091,7 @@ export function buildDbGlLinesForSale(sale: any, accounts: CoaAccount[]): DbGlPo
 
   // Optional Output VAT Payable (CR on normal sale, DR reversal on credit note)
   if (outputTax > 0) {
-    const vatId = resolveDbAccountId('Output VAT', accounts, '212000', ['Output VAT', 'Output Tax', 'VAT Payable']);
+    const vatId = resolveDbAccountId('Output VAT', accounts, '211300', ['Output VAT Payable', 'Output VAT', 'Output Tax', 'VAT Payable']);
     lines.push({
       account_id: vatId,
       debit: isCreditNote ? outputTax : 0,
@@ -2137,8 +2146,11 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
       const amt = round2(Math.min(rawAmt, remaining));
       if (amt <= 0) continue;
       remaining = round2(remaining - amt);
+      const entryAcctId = entry?.accountId && accounts.some(a => String(a.id) === String(entry.accountId) && !a.isHeader)
+        ? String(entry.accountId)
+        : resolveDbAccountId(entry?.accountTitle, accounts, '511100', ['Purchases', 'Operating Expenses']);
       lines.push({
-        account_id: resolveDbAccountId(entry?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
+        account_id: entryAcctId,
         debit: amt,
         credit: 0,
         party_type: supplierName ? 'supplier' : null,
@@ -2147,8 +2159,11 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
       });
     }
     if (remaining > 0.005) {
+      const purchAcctId = purchase?.accountId && accounts.some(a => String(a.id) === String(purchase.accountId) && !a.isHeader)
+        ? String(purchase.accountId)
+        : resolveDbAccountId(purchase?.accountTitle, accounts, '511100', ['Purchases', 'Operating Expenses']);
       lines.push({
-        account_id: resolveDbAccountId(purchase?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
+        account_id: purchAcctId,
         debit: remaining,
         credit: 0,
         party_type: supplierName ? 'supplier' : null,
@@ -2157,8 +2172,11 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
       });
     }
   } else if (expenseNet > 0) {
+    const purchAcctId = purchase?.accountId && accounts.some(a => String(a.id) === String(purchase.accountId) && !a.isHeader)
+      ? String(purchase.accountId)
+      : resolveDbAccountId(purchase?.accountTitle, accounts, '511100', ['Purchases', 'Operating Expenses']);
     lines.push({
-      account_id: resolveDbAccountId(purchase?.accountTitle, accounts, '510000', ['Purchases', 'Operating Expenses']),
+      account_id: purchAcctId,
       debit: expenseNet,
       credit: 0,
       party_type: supplierName ? 'supplier' : null,
@@ -2169,7 +2187,7 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
 
   // Optional Debit leg: Input VAT
   if (inputTax > 0) {
-    const inputVatId = resolveDbAccountId('Input VAT', accounts, '114000', ['Input VAT', 'Input Tax']);
+    const inputVatId = resolveDbAccountId('Input VAT', accounts, '112400', ['Input VAT', 'Input Tax']);
     lines.push({
       account_id: inputVatId,
       debit: inputTax,
@@ -2183,8 +2201,8 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
   // Credit leg: Cash / Bank / Accounts Payable (net of EWT)
   const netPayable = round2(totalGross - whtAmount);
   const creditAcctId = isAp
-    ? resolveDbAccountId('Accounts Payable', accounts, '211000', ['Accounts Payable', 'Payable'])
-    : resolveDbAccountId(purchase?.bankName || purchase?.paymentMethod, accounts, '111000', ['Cash in Bank', 'Cash on Hand', 'Cash']);
+    ? resolveDbAccountId('Accounts Payable', accounts, '211100', ['Accounts Payable', 'Payable'])
+    : resolveDbAccountId(purchase?.bankName || purchase?.paymentMethod, accounts, '111100', ['Cash in Bank', 'Cash on Hand', 'Cash']);
 
   if (netPayable > 0) {
     lines.push({
@@ -2199,7 +2217,7 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
 
   // Optional Credit leg: Expanded Withholding Tax Payable
   if (whtAmount > 0) {
-    const whtId = resolveDbAccountId('Withholding Tax Payable', accounts, '213000', ['Withholding Tax Payable', 'Expanded Withholding Tax Payable', 'EWT Payable']);
+    const whtId = resolveDbAccountId('Withholding Tax Payable', accounts, '211400', ['Withholding Tax Payable', 'Expanded Withholding Tax Payable', 'EWT Payable']);
     lines.push({
       account_id: whtId,
       debit: 0,
@@ -2218,14 +2236,17 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
  */
 export function buildDbGlLinesForJournalVoucher(voucher: any, accounts: CoaAccount[]): DbGlPostingLine[] {
   if (voucher?.isVoided || voucher?.is_voided) return [];
+  const validIds = new Set(accounts.map(a => String(a.id)));
   const rawLines = Array.isArray(voucher?.lines) ? voucher.lines : [];
   const lines: DbGlPostingLine[] = [];
   for (const l of rawLines) {
     const dr = round2(Number(l?.debit || 0));
     const cr = round2(Number(l?.credit || 0));
     if ((dr > 0 && cr === 0) || (cr > 0 && dr === 0)) {
-      const acctId = String(l?.accountId || '').trim() ||
-        resolveDbAccountId(l?.accountName, accounts, SUSPENSE_ACCOUNT_ID);
+      const rawId = String(l?.accountId || '').trim();
+      const acctId = (rawId && validIds.has(rawId))
+        ? rawId
+        : resolveDbAccountId(l?.accountName, accounts, SUSPENSE_ACCOUNT_ID);
       lines.push({
         account_id: acctId,
         debit: dr,

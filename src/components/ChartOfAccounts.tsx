@@ -489,15 +489,27 @@ function recodeReviewWithHierarchy(
   });
 
   if (format !== 'numeric') {
-    // Alphanumeric: mnemonic group codes are kept; preserve reviewed/edited codes when requested.
+    // Alphanumeric: keep used fixed hierarchy group nodes so Override never strips 1st/2nd/3rd headers.
+    const usedAlphaIds = new Set<string>();
+    for (const { opt } of sorted) {
+      if (!opt) continue;
+      usedAlphaIds.add(String(opt.id));
+      let parent = parentOptionOf(opt);
+      while (parent) { usedAlphaIds.add(String(parent.id)); parent = parentOptionOf(parent); }
+    }
+    const alphaHierarchy = categoryOptions
+      .filter(o => usedAlphaIds.has(String(o.id)))
+      .map(o => fixedById.get(String(o.id)))
+      .filter((a): a is CoaAccount => Boolean(a));
+    const alphaHierarchyIdMap = new Map<string, string>(alphaHierarchy.map(a => [String(a.id), String(a.id)]));
     const recoded = recodeImportedReviewAccounts(
       sorted.map(s => s.account),
       format,
-      fixedAccounts,
+      alphaHierarchy.length ? alphaHierarchy : fixedAccounts,
       preserveAllCodes,
       preservedIds
     );
-    return { postable: recoded, hierarchy: [], hierarchyIdMap: new Map() };
+    return { postable: recoded, hierarchy: alphaHierarchy, hierarchyIdMap: alphaHierarchyIdMap };
   }
 
   // --- Numeric: renumber used 2nd / 3rd hierarchy groups, closing gaps left by not-applicable groups. ---
@@ -747,7 +759,7 @@ function smartImportAccounts(
         if (i === titleIndex) continue;
         const value = String(cells[i] ?? '').trim();
         // Treat 4–8 digit pure integer codes (no currency symbol, commas, or decimals) or alphanumeric codes as account codes.
-        const looksPureCode = /^\d{4,8}$/.test(value) && (i < titleIndex || cells.length >= 3);
+        const looksPureCode = /^\d{4,8}$/.test(value) && i < titleIndex;
         if (value && looksLikeAccountCode(value) && (parseOpeningBalanceValue(value) === undefined || looksPureCode)) {
           rawCode = value;
           rawCodeIdx = i;
@@ -1705,7 +1717,7 @@ export function ChartOfAccounts() {
   // follows the profile instead of relying on the user to repair it manually.
   const classificationMigrationRef = useRef('');
   useEffect(() => {
-    if (!currentClientId || !currentClient?.accounts?.length) return;
+    if (!currentClientId || !currentClient?.accounts?.length || !canCoaAction('edit')) return;
 
     const rawAccounts = currentClient.accounts;
     const mismatched = rawAccounts.some(account =>
@@ -1889,14 +1901,11 @@ export function ChartOfAccounts() {
   }, [currentClient?.glAccounts, currentClient?.sales, currentClient?.purchases, currentClient?.journalVouchers]);
 
   const computeOpeningEquilibrium = (list: CoaAccount[]) => {
-    const nonContraParentIds = new Set(
-      list.filter(a => a.parentId && !isContraAssetSubAccount(a)).map(a => String(a.parentId))
-    );
     let debit = 0;
     let credit = 0;
     let count = 0;
     for (const a of list) {
-      if (a.isHeader || nonContraParentIds.has(String(a.id)) || isNominalAccountType(a.type)) continue;
+      if (a.isHeader || isNominalAccountType(a.type)) continue;
       const val = Number(a.openingBalance) || 0;
       if (Math.abs(val) < 0.005) continue;
       count++;
@@ -1961,17 +1970,31 @@ export function ChartOfAccounts() {
     if (error) console.warn('Failed to cascade account-code rename to voucher lines:', error);
   };
 
-  const swapVoucherLinesAccountId = async (idA: string, idB: string) => {
-    if (idA === idB || !currentClientId) return;
-    const tmp = `__swap_${Date.now().toString(36)}`;
-    // A -> tmp, then B -> A, then tmp -> B (avoids a unique-constraint clash).
-    for (const [from, to] of [[idA, tmp], [idB, idA], [tmp, idB]] as const) {
+  const swapManyVoucherLinesAccountIds = async (pairs: Array<[string, string]>) => {
+    const changed = pairs.filter(([from, to]) => from && to && from !== to);
+    if (!changed.length || !currentClientId) return;
+    const nonce = Date.now().toString(36);
+    // Phase 1: move every source ID to a unique temporary placeholder so no two targets collide.
+    const staged: Array<{ tmp: string; to: string }> = [];
+    for (let i = 0; i < changed.length; i++) {
+      const [from, to] = changed[i];
+      const tmp = `__swap_${nonce}_${i}`;
+      const { error } = await supabase
+        .from('journal_voucher_lines')
+        .update({ account_id: tmp })
+        .eq('client_id', currentClientId)
+        .eq('account_id', from);
+      if (error) { console.warn('Swap cascade phase 1 failed:', from, '->', tmp, error); continue; }
+      staged.push({ tmp, to });
+    }
+    // Phase 2: move each staged placeholder to its final account_id.
+    for (const { tmp, to } of staged) {
       const { error } = await supabase
         .from('journal_voucher_lines')
         .update({ account_id: to })
         .eq('client_id', currentClientId)
-        .eq('account_id', from);
-      if (error) { console.warn('Swap cascade step failed:', from, '->', to, error); break; }
+        .eq('account_id', tmp);
+      if (error) console.warn('Swap cascade phase 2 failed:', tmp, '->', to, error);
     }
   };
 
@@ -2012,15 +2035,15 @@ export function ChartOfAccounts() {
     // their own prefix family.
     const deletedType = String(deleted.type || '').toLowerCase();
     const deletedParent = String(deleted.parentId || '');
+    const prefixRe = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`);
     const group = accountsList
       .filter(a =>
         !a.isHeader &&
         String(a.type || '').toLowerCase() === deletedType &&
         String(a.parentId || '') === deletedParent &&
-        String(a.id).startsWith(prefix) &&
-        /\d+$/.test(String(a.id))
+        prefixRe.test(String(a.id))
       )
-      .map(a => ({ a, num: parseInt(String(a.id).match(/(\d+)$/)![1], 10) }))
+      .map(a => ({ a, num: parseInt(String(a.id).match(prefixRe)![1], 10) }))
       .sort((x, y) => x.num - y.num);
 
     const idx = group.findIndex(g => g.a.id === deletedId);
@@ -2038,8 +2061,10 @@ export function ChartOfAccounts() {
 
     const renames = new Map<string, string>();
     for (let i = idx + 1; i < group.length; i++) {
+      const nextNum = group[i].num - step;
+      if (nextNum < 0) return { accounts: accountsList, renames: new Map() };
       const oldCode = group[i].a.id;
-      const newCode = `${prefix}${String(group[i].num - step).padStart(width, '0')}`;
+      const newCode = `${prefix}${String(nextNum).padStart(width, '0')}`;
       if (newCode !== oldCode) renames.set(oldCode, newCode);
     }
     if (renames.size === 0) return { accounts: accountsList, renames: new Map() };
@@ -2098,8 +2123,8 @@ export function ChartOfAccounts() {
         ? (pnum % 100000 === 0 ? 10000 : pnum % 10000 === 0 ? 1000 : 100)
         : (pnum % 1000 === 0 ? 100 : pnum % 100 === 0 ? 10 : 1);
       let next = pnum + step;
-      while (taken.has(String(next).padStart(6, '0'))) next += step;
-      return String(next).padStart(6, '0');
+      while (next <= 999999 && taken.has(String(next).padStart(6, '0'))) next += step;
+      if (next <= 999999) return String(next).padStart(6, '0');
     }
     return nextAvailableCode(parentId, accounts.map(a => String(a.id)));
   };
@@ -2139,7 +2164,7 @@ export function ChartOfAccounts() {
     let workingAccounts = accounts;
     let resolvedParentId = newParentId || undefined;
     let insertRenames: Array<[string, string]> = [];
-    const conflicting = accounts.find(a => a.id === cleanCode);
+    const conflicting = accounts.find(a => String(a.id).toUpperCase() === cleanCode.toUpperCase());
     if (conflicting) {
       if (lockedHierarchyIds.has(conflicting.id)) {
         showToast(FIXED_HIERARCHY_MESSAGE);
@@ -2168,8 +2193,7 @@ export function ChartOfAccounts() {
       showToast('A hierarchy group must have a parent: pick a 1st-level section or 2nd-level group.');
       return;
     }
-    const parentNode = resolvedParentId ? workingAccounts.find(a => a.id === resolvedParentId) : undefined;
-    const isGroupHeader = newAccountKind === 'group' && Boolean(parentNode) && !parentNode?.parentId;
+    const isGroupHeader = newAccountKind === 'group';
 
     const customFields: Record<string, any> = {};
     Object.keys(newCustomValues).forEach(key => {
@@ -2233,36 +2257,32 @@ export function ChartOfAccounts() {
     editedReviewCodesRef.current = new Set();
   };
 
-  const updatePendingReviewType = (accountId: string, type: string) => {
+  const updatePendingReviewType = (rowIndex: number, type: string) => {
     const reviewFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
     const reviewFixedAccounts = defaultAccountsFor(currentClient?.taxpayerClassification, reviewFormat, currentClient?.industry, currentClient?.vatRegistrationType);
     const reviewBusinessType = resolveCoaTemplateBusinessType(currentClient?.industry);
+    const targetBefore = pendingReviewAccounts[rowIndex];
+    if (!targetBefore) return;
+    editedReviewCodesRef.current.delete(String(targetBefore.id));
+    setReviewCodeDrafts({});
     setPendingReviewAccounts(prev => {
-      const edited = prev.map(account => {
-        if (account.id !== accountId) return account;
+      const target = prev[rowIndex];
+      if (!target) return prev;
+      const targetId = String(target.id);
+      const hasDuplicateId = prev.some((a, i) => i !== rowIndex && String(a.id) === targetId);
+      const edited = prev.map((account, idx) => {
+        if (idx !== rowIndex) return account;
         const retyped = moveBalanceForType({ ...account, type, normalSide: inferNormalSide(type, account.name) });
-        // The previous category belongs to the old type's section, so the account
-        // is re-categorised automatically; the user can then pick another category.
         return { ...retyped, parentId: fixedHierarchyParent(retyped, reviewFixedAccounts, reviewBusinessType) };
       });
-
-      // Re-group the edited account under its new type and automatically issue
-      // new six-character codes for the entire imported set. Moving the changed
-      // account to the end of the source list makes it land at the end of its
-      // new accounting section while preserving the order of the other rows.
-      const changed = edited.find(account => account.id === accountId);
-      // If an account was moved out of PPE, drop any zero-balance auto-linked contra sub-account beneath it.
-      const cleaned = changed && !isDepreciablePpeAccount(changed, [...edited, ...reviewFixedAccounts])
-        ? edited.filter(a => !(String(a.parentId) === String(accountId) && ACCUM_DEP_RE.test(a.name) && Math.abs(Number(a.openingBalance) || 0) < 0.005))
+      const changed = edited[rowIndex];
+      const cleaned = changed && !hasDuplicateId && !isDepreciablePpeAccount(changed, [...edited, ...reviewFixedAccounts])
+        ? edited.filter((a, idx) => idx === rowIndex || !(String(a.parentId) === targetId && ACCUM_DEP_RE.test(a.name) && Math.abs(Number(a.openingBalance) || 0) < 0.005))
         : edited;
       const regrouped = changed
-        ? [...cleaned.filter(account => account.id !== accountId), changed]
+        ? [...cleaned.filter(a => a !== changed), changed]
         : cleaned;
       const withContra = withPpeContraAccounts(regrouped, reviewFixedAccounts);
-      // Drop manual lock on the row whose type just changed so its prefix updates to the new type,
-      // while preserving manually edited codes on all other rows.
-      editedReviewCodesRef.current.delete(String(accountId));
-      setReviewCodeDrafts({});
       return recodeReviewWithHierarchy(
         withContra.accounts,
         reviewFixedAccounts,
@@ -2278,13 +2298,15 @@ export function ChartOfAccounts() {
   // account belongs to. The sequence rearranges by default format and codes are
   // regenerated under the new parent; when a 2nd/3rd hierarchy group becomes
   // not applicable, the remaining groups' codes auto-adjust (no gaps).
-  const updatePendingReviewCategory = (accountId: string, parentId: string) => {
+  const updatePendingReviewCategory = (rowIndex: number, parentId: string) => {
     const reviewFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
     const reviewFixedAccounts = defaultAccountsFor(currentClient?.taxpayerClassification, reviewFormat, currentClient?.industry, currentClient?.vatRegistrationType);
     const chosenOpt = reviewCategoryOptions.find(o => String(o.id) === String(parentId));
-    const currentRow = pendingReviewAccounts.find(a => a.id === accountId);
+    const currentRow = pendingReviewAccounts[rowIndex];
+    if (!currentRow) return;
+    editedReviewCodesRef.current.delete(String(currentRow.id));
+    setReviewCodeDrafts({});
     const willBecomeDepreciablePpe = Boolean(
-      currentRow &&
       isDepreciablePpeAccount(
         {
           ...currentRow,
@@ -2297,8 +2319,12 @@ export function ChartOfAccounts() {
       !findMatchingPpeContra(currentRow, pendingReviewAccounts)
     );
     setPendingReviewAccounts(prev => {
-      const updated = prev.map(account => {
-        if (account.id !== accountId) return account;
+      const orig = prev[rowIndex];
+      if (!orig) return prev;
+      const origId = String(orig.id);
+      const hasDuplicateId = prev.some((a, i) => i !== rowIndex && String(a.id) === origId);
+      const updated = prev.map((account, idx) => {
+        if (idx !== rowIndex) return account;
         const nextType = chosenOpt ? chosenOpt.type : account.type;
         const typeChanged = chosenOpt && nextType !== account.type;
         const base: CoaAccount = {
@@ -2308,14 +2334,11 @@ export function ChartOfAccounts() {
         };
         return typeChanged ? moveBalanceForType(base) : base;
       });
-      const target = updated.find(a => a.id === accountId);
-      // If moved OUT of PPE, remove any zero-balance auto-linked Accumulated Depreciation sub-account beneath it.
-      const cleaned = target && !isDepreciablePpeAccount(target, [...updated, ...reviewFixedAccounts])
-        ? updated.filter(a => !(String(a.parentId) === String(accountId) && ACCUM_DEP_RE.test(a.name) && Math.abs(Number(a.openingBalance) || 0) < 0.005))
+      const target = updated[rowIndex];
+      const cleaned = target && !hasDuplicateId && !isDepreciablePpeAccount(target, [...updated, ...reviewFixedAccounts])
+        ? updated.filter((a, idx) => idx === rowIndex || !(String(a.parentId) === origId && ACCUM_DEP_RE.test(a.name) && Math.abs(Number(a.openingBalance) || 0) < 0.005))
         : updated;
       const withContra = withPpeContraAccounts(cleaned, reviewFixedAccounts);
-      editedReviewCodesRef.current.delete(String(accountId));
-      setReviewCodeDrafts({});
       return recodeReviewWithHierarchy(
         withContra.accounts,
         reviewFixedAccounts,
@@ -2325,23 +2348,28 @@ export function ChartOfAccounts() {
         editedReviewCodesRef.current
       ).postable;
     });
-    if (willBecomeDepreciablePpe && currentRow) {
+    if (willBecomeDepreciablePpe) {
       showToast(`Auto-created sub-account "Accumulated Depreciation - ${currentRow.name.trim()}".`);
     }
   };
 
-  const movePendingReviewAccount = (accountId: string, direction: -1 | 1) => {
+  const movePendingReviewAccount = (rowIndex: number, direction: -1 | 1) => {
+    setReviewCodeDrafts({});
     setPendingReviewAccounts(prev => {
-      const index = prev.findIndex(account => account.id === accountId);
-      if (index < 0) return prev;
-      const target = index + direction;
-      if (target < 0 || target >= prev.length) return prev;
-      if (prev[target].type !== prev[index].type) return prev;
+      const current = prev[rowIndex];
+      if (!current || isContraAssetSubAccount(current)) return prev;
+      // Swap only with the nearest sibling sharing the same parentId (skipping contra sub-accounts).
+      const siblingIndexes = prev
+        .map((a, idx) => (!isContraAssetSubAccount(a) && String(a.parentId || '') === String(current.parentId || '') ? idx : -1))
+        .filter(idx => idx >= 0);
+      const pos = siblingIndexes.indexOf(rowIndex);
+      const targetPos = pos + direction;
+      if (pos < 0 || targetPos < 0 || targetPos >= siblingIndexes.length) return prev;
+      const targetIdx = siblingIndexes[targetPos];
 
       const next = [...prev];
-      [next[index], next[target]] = [next[target], next[index]];
+      [next[rowIndex], next[targetIdx]] = [next[targetIdx], next[rowIndex]];
       const moveFormat = currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric';
-      setReviewCodeDrafts({});
       return recodeReviewWithHierarchy(
         next,
         defaultAccountsFor(currentClient?.taxpayerClassification, moveFormat, currentClient?.industry, currentClient?.vatRegistrationType),
@@ -2445,6 +2473,20 @@ export function ChartOfAccounts() {
       return;
     }
 
+    const targetSnap = pendingReviewAccounts[rowIndex];
+    if (targetSnap) {
+      const oldIdSnap = String(targetSnap.id || '');
+      const prefixSnap = oldIdSnap.length > 2 ? oldIdSnap.slice(0, -2) : '';
+      const fallbackSnap = oldIdSnap.slice(-2);
+      const finalSnap = cleaned.length === 0 ? fallbackSnap : cleaned.length === 1 ? `0${cleaned}` : cleaned;
+      const newIdSnap = `${prefixSnap}${finalSnap}`;
+      if (newIdSnap !== oldIdSnap) {
+        const anotherSharesOld = pendingReviewAccounts.some((a, i) => i !== rowIndex && String(a.id) === oldIdSnap);
+        if (!anotherSharesOld) editedReviewCodesRef.current.delete(oldIdSnap);
+        editedReviewCodesRef.current.add(newIdSnap);
+      }
+    }
+
     setPendingReviewAccounts(prev => {
       const target = prev[rowIndex];
       if (!target) return prev;
@@ -2458,14 +2500,14 @@ export function ChartOfAccounts() {
           : cleaned;
       const newId = `${prefix}${finalSuffix}`;
       if (newId === oldId) return prev;
-
-      editedReviewCodesRef.current.delete(oldId);
-      editedReviewCodesRef.current.add(newId);
+      const anotherSharesOld = prev.some((a, i) => i !== rowIndex && String(a.id) === oldId);
 
       return prev.map((item, idx) => {
         if (idx === rowIndex) return { ...item, id: newId };
-        // Keep any linked sub-account (e.g. Accumulated Depreciation) pointing to the renamed parent code.
-        if (String(item.parentId) === oldId) return { ...item, parentId: newId };
+        // Only re-parent linked sub-accounts when oldId uniquely belonged to this row and never create a self-cycle.
+        if (!anotherSharesOld && String(item.parentId) === oldId && String(item.id) !== newId) {
+          return { ...item, parentId: newId };
+        }
         return item;
       });
     });
@@ -2478,19 +2520,23 @@ export function ChartOfAccounts() {
     });
   };
 
-  const updatePendingReviewField = (accountId: string, patch: Partial<CoaAccount>) => {
+  const updatePendingReviewField = (rowIndex: number, patch: Partial<CoaAccount>) => {
     setPendingReviewAccounts(prev => {
-      const target = prev.find(item => item.id === accountId);
-      const oldName = target?.name?.trim() || '';
+      const target = prev[rowIndex];
+      if (!target) return prev;
+      const targetId = String(target.id);
+      const anotherSharesId = prev.some((a, i) => i !== rowIndex && String(a.id) === targetId);
+      const oldName = target.name?.trim() || '';
       const newName = patch.name !== undefined ? String(patch.name).trim() : oldName;
-      return prev.map(item => {
-        if (item.id === accountId) return { ...item, ...patch };
+      return prev.map((item, idx) => {
+        if (idx === rowIndex) return { ...item, ...patch };
         // Keep auto-linked Accumulated Depreciation sub-account title synced when parent PPE is renamed
         if (
+          !anotherSharesId &&
           patch.name !== undefined &&
           oldName &&
           newName &&
-          String(item.parentId) === String(accountId) &&
+          String(item.parentId) === targetId &&
           item.name.trim().toLowerCase() === `accumulated depreciation - ${oldName.toLowerCase()}`
         ) {
           return { ...item, name: `Accumulated Depreciation - ${newName}` };
@@ -2500,23 +2546,26 @@ export function ChartOfAccounts() {
     });
   };
 
-  const removePendingReviewAccount = (accountId: string) => {
-    editedReviewCodesRef.current.delete(String(accountId));
+  const removePendingReviewAccount = (rowIndex: number) => {
+    const removedSnap = pendingReviewAccounts[rowIndex];
+    if (removedSnap) editedReviewCodesRef.current.delete(String(removedSnap.id));
     setReviewCodeDrafts({});
     setPendingReviewAccounts(prev => {
-      const removed = prev.find(item => item.id === accountId);
+      const removed = prev[rowIndex];
+      if (!removed) return prev;
+      const removedId = String(removed.id);
+      const anotherSharesId = prev.some((a, i) => i !== rowIndex && String(a.id) === removedId);
       return prev
-        .filter(item => {
-          if (item.id === accountId) return false;
-          // Drop zero-balance auto-linked contra sub-accounts when their parent PPE row is removed
-          if (String(item.parentId) === String(accountId) && ACCUM_DEP_RE.test(item.name) && Math.abs(Number(item.openingBalance) || 0) < 0.005) {
+        .filter((item, idx) => {
+          if (idx === rowIndex) return false;
+          if (!anotherSharesId && String(item.parentId) === removedId && ACCUM_DEP_RE.test(item.name) && Math.abs(Number(item.openingBalance) || 0) < 0.005) {
             return false;
           }
           return true;
         })
         .map(item => (
-          String(item.parentId) === String(accountId)
-            ? { ...item, parentId: removed?.parentId }
+          !anotherSharesId && String(item.parentId) === removedId
+            ? { ...item, parentId: removed.parentId }
             : item
         ));
     });
@@ -2631,8 +2680,8 @@ export function ChartOfAccounts() {
           parentId: account.parentId ? (recoded.hierarchyIdMap.get(String(account.parentId)) || account.parentId) : undefined,
         }));
       } else {
-        // Retain all reviewed/edited codes unless a code collides with an existing client account.
-        finalAccounts = recodeImportedReviewAccounts(categorised, format, keptBase, true);
+        // In Merge mode, re-align unedited codes under the client's existing hierarchy while preserving manually edited codes.
+        finalAccounts = recodeImportedReviewAccounts(categorised, format, keptBase, false, editedReviewCodesRef.current);
       }
 
       if (!finalAccounts.length) {
@@ -2776,7 +2825,7 @@ export function ChartOfAccounts() {
       );
       if (!codeChangeOk) return;
 
-      const conflicting = accounts.find(a => a.id === cleanCode && a.id !== oldId);
+      const conflicting = accounts.find(a => String(a.id).toUpperCase() === cleanCode.toUpperCase() && a.id !== oldId);
       if (conflicting) {
         if (lockedHierarchyIds.has(conflicting.id)) {
           showToast(FIXED_HIERARCHY_MESSAGE);
@@ -2899,7 +2948,7 @@ export function ChartOfAccounts() {
 
   // Swaps two accounts' codes (and their sub-account branches) so they trade positions in the CoA order.
   // Returns the swapped account names on success, or null if the swap couldn't be performed.
-  const performAccountSwap = (idA: string, idB: string): { nameA: string; nameB: string } | null => {
+  const performAccountSwap = async (idA: string, idB: string): Promise<{ nameA: string; nameB: string; renamedPairs: Array<[string, string]> } | null> => {
     if (idA === idB) return null;
 
     // Swapping an account with its own ancestor makes the two families overlap
@@ -2943,7 +2992,7 @@ export function ChartOfAccounts() {
         let attempts = 0;
         while (attempts < 100) {
           num++;
-          const test = `${prefix}${num}`;
+          const test = `${prefix}${String(num).padStart(numMatch[2].length, '0')}`;
           if (!existingIds.has(test)) return test;
           attempts++;
         }
@@ -3069,13 +3118,19 @@ export function ChartOfAccounts() {
       });
     });
 
-    handleSaveAccounts(swappedAccounts);
-    return { nameA: accountA.name, nameB: accountB.name };
+    const saved = await handleSaveAccounts(swappedAccounts);
+    if (!saved) return null;
+    const allRenamedPairs: Array<[string, string]> = [
+      ...Object.entries(newIdsMapA),
+      ...Object.entries(newIdsMapB),
+    ].filter(([from, to]) => from !== to);
+    return { nameA: accountA.name, nameB: accountB.name, renamedPairs: allRenamedPairs };
   };
 
-  // Moves an account up one position by swapping codes with the account directly above it
-  // in the currently displayed (filtered) list.
-  const handleMoveUp = (id: string) => {
+  // Moves an account up one position by swapping codes with the previous visible sibling
+  // sharing the same parentId.
+  const handleMoveUp = async (id: string) => {
+    if (!canCoaAction('edit')) { showToast('Your profile does not have permission to reorder accounts.'); return; }
     const target = displayRows.find(a => a.id === id);
     if (!target) return;
     const siblings = displayRows.filter(a => String(a.parentId || '') === String(target.parentId || ''));
@@ -3083,16 +3138,17 @@ export function ChartOfAccounts() {
     if (idx <= 0) return;
     const neighbor = siblings[idx - 1];
     if (lockedHierarchyIds.has(id) || lockedHierarchyIds.has(neighbor.id)) { showToast(FIXED_HIERARCHY_MESSAGE); return; }
-    const result = performAccountSwap(id, neighbor.id);
+    const result = await performAccountSwap(id, neighbor.id);
     if (result) {
+      await swapManyVoucherLinesAccountIds(result.renamedPairs);
       showToast(`Moved "${result.nameA}" up.`);
-      void swapVoucherLinesAccountId(id, neighbor.id);
     }
   };
 
   // Moves an account down one position by swapping codes with the next visible sibling
   // sharing the same parentId.
-  const handleMoveDown = (id: string) => {
+  const handleMoveDown = async (id: string) => {
+    if (!canCoaAction('edit')) { showToast('Your profile does not have permission to reorder accounts.'); return; }
     const target = displayRows.find(a => a.id === id);
     if (!target) return;
     const siblings = displayRows.filter(a => String(a.parentId || '') === String(target.parentId || ''));
@@ -3100,10 +3156,10 @@ export function ChartOfAccounts() {
     if (idx === -1 || idx >= siblings.length - 1) return;
     const neighbor = siblings[idx + 1];
     if (lockedHierarchyIds.has(id) || lockedHierarchyIds.has(neighbor.id)) { showToast(FIXED_HIERARCHY_MESSAGE); return; }
-    const result = performAccountSwap(id, neighbor.id);
+    const result = await performAccountSwap(id, neighbor.id);
     if (result) {
+      await swapManyVoucherLinesAccountIds(result.renamedPairs);
       showToast(`Moved "${result.nameA}" down.`);
-      void swapVoucherLinesAccountId(id, neighbor.id);
     }
   };
 
@@ -3129,8 +3185,8 @@ export function ChartOfAccounts() {
         // Leaf = postable account — its stored balance rolls up into the group.
         total += balanceFor(currentClient, id)?.balance || 0;
       } else {
-        // Postable PPE asset with contra sub-account(s): include both its own gross cost AND its contra children (Net Carrying Amount).
-        if (kids.every(isContraAssetSubAccount)) {
+        const selfAcc = accountById.get(id);
+        if (selfAcc && !selfAcc.isHeader) {
           total += balanceFor(currentClient, id)?.balance || 0;
         }
         kids.forEach(k => walk(k.id));
@@ -3541,21 +3597,27 @@ export function ChartOfAccounts() {
                             if (reviewTypeFilter !== 'All' && account.type !== reviewTypeFilter) return null;
                             const q = reviewSearch.trim().toLowerCase();
                             if (q && !`${account.id} ${account.name} ${account.type}`.toLowerCase().includes(q)) return null;
-                            const sameTypeIndexes = pendingReviewAccounts
-                              .map((item, itemIndex) => item.type === account.type ? itemIndex : -1)
-                              .filter(itemIndex => itemIndex >= 0);
-                            const positionInType = sameTypeIndexes.indexOf(index);
-                            const canMoveUp = positionInType > 0;
-                            const canMoveDown = positionInType >= 0 && positionInType < sameTypeIndexes.length - 1;
+                            const isReviewContra = isContraAssetSubAccount(account);
+                            const siblingIndexes = isReviewContra
+                              ? []
+                              : pendingReviewAccounts
+                                  .map((item, itemIndex) => (!isContraAssetSubAccount(item) && String(item.parentId || '') === String(account.parentId || '') ? itemIndex : -1))
+                                  .filter(itemIndex => itemIndex >= 0);
+                            const positionInGroup = siblingIndexes.indexOf(index);
+                            const canMoveUp = !isReviewContra && positionInGroup > 0;
+                            const canMoveDown = !isReviewContra && positionInGroup >= 0 && positionInGroup < siblingIndexes.length - 1;
                             const effectiveSide = account.normalSide || inferNormalSide(account.type, account.name);
                             const nominal = isNominalAccountType(account.type);
                             const balVal = nominal ? account.previousYearBalance : account.openingBalance;
                             const codeStr = String(account.id || '');
                             const codePrefix = codeStr.length > 2 ? codeStr.slice(0, -2) : '';
                             const codeSuffixValue = index in reviewCodeDrafts ? reviewCodeDrafts[index] : codeStr.slice(-2);
-                            const isDuplicateCode = pendingReviewAccounts.some(
-                              (other, otherIdx) => otherIdx !== index && String(other.id || '').trim().toUpperCase() === codeStr.trim().toUpperCase()
-                            );
+                            const upperCode = codeStr.trim().toUpperCase();
+                            const isDuplicateCode =
+                              pendingReviewAccounts.some(
+                                (other, otherIdx) => otherIdx !== index && String(other.id || '').trim().toUpperCase() === upperCode
+                              ) ||
+                              reviewCategoryOptions.some(opt => String(opt.id || '').trim().toUpperCase() === upperCode);
                             const isAlphaFormat = currentClient.coaFormat === 'alphanumeric';
                             return (
                               <div key={index} className="grid grid-cols-[28px_96px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
@@ -3592,7 +3654,7 @@ export function ChartOfAccounts() {
                                   <input
                                     type="text"
                                     value={account.name}
-                                    onChange={e => updatePendingReviewField(account.id, { name: e.target.value })}
+                                    onChange={e => updatePendingReviewField(index, { name: e.target.value })}
                                     className="w-full form-input text-xs py-1 px-2 bg-white dark:bg-slate-800 font-semibold"
                                     aria-label={`Account title row ${index + 1}`}
                                   />
@@ -3600,7 +3662,7 @@ export function ChartOfAccounts() {
                                 <div>
                                   <select
                                     value={account.type}
-                                    onChange={e => updatePendingReviewType(account.id, e.target.value)}
+                                    onChange={e => updatePendingReviewType(index, e.target.value)}
                                     className="w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800"
                                   >
                                     {ACCOUNT_TYPES.filter(type => type !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital')).map(type => (
@@ -3611,7 +3673,7 @@ export function ChartOfAccounts() {
                                 <div className="text-center">
                                   <button
                                     type="button"
-                                    onClick={() => updatePendingReviewField(account.id, { normalSide: effectiveSide === 'debit' ? 'credit' : 'debit' })}
+                                    onClick={() => updatePendingReviewField(index, { normalSide: effectiveSide === 'debit' ? 'credit' : 'debit' })}
                                     title="Click to toggle Debit / Credit normal side (useful for contra accounts)"
                                     className={`px-2 py-1 rounded-md text-[10px] font-bold uppercase border transition-colors ${
                                       effectiveSide === 'debit'
@@ -3657,7 +3719,7 @@ export function ChartOfAccounts() {
                                         <select
                                           value={second?.id || ''}
                                           disabled={secondOptions.length === 0}
-                                          onChange={e => updatePendingReviewCategory(account.id, e.target.value || first?.id || '')}
+                                          onChange={e => updatePendingReviewCategory(index, e.target.value || first?.id || '')}
                                           className={selectClass}
                                           title="Choose the 2nd hierarchy level"
                                         >
@@ -3669,7 +3731,7 @@ export function ChartOfAccounts() {
                                         <select
                                           value={third?.id || ''}
                                           disabled={thirdOptions.length === 0}
-                                          onChange={e => updatePendingReviewCategory(account.id, e.target.value || second?.id || first?.id || '')}
+                                          onChange={e => updatePendingReviewCategory(index, e.target.value || second?.id || first?.id || '')}
                                           className={selectClass}
                                           title="Choose the 3rd hierarchy level"
                                         >
@@ -3690,7 +3752,7 @@ export function ChartOfAccounts() {
                                       const raw = e.target.value.trim();
                                       const parsed = raw === '' ? undefined : (Number.isFinite(parseFloat(raw)) ? parseFloat(raw) : 0);
                                       updatePendingReviewField(
-                                        account.id,
+                                        index,
                                         nominal
                                           ? { previousYearBalance: parsed, openingBalance: undefined }
                                           : { openingBalance: parsed, previousYearBalance: undefined }
@@ -3703,7 +3765,7 @@ export function ChartOfAccounts() {
                                 <div className="flex items-center justify-center gap-1">
                                   <button
                                     type="button"
-                                    onClick={() => movePendingReviewAccount(account.id, -1)}
+                                    onClick={() => movePendingReviewAccount(index, -1)}
                                     disabled={!canMoveUp}
                                     className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
                                     title={canMoveUp ? 'Move up within account type' : 'Already first in this section'}
@@ -3712,7 +3774,7 @@ export function ChartOfAccounts() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => movePendingReviewAccount(account.id, 1)}
+                                    onClick={() => movePendingReviewAccount(index, 1)}
                                     disabled={!canMoveDown}
                                     className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 disabled:opacity-30 disabled:cursor-not-allowed"
                                     title={canMoveDown ? 'Move down within account type' : 'Already last in this section'}
@@ -3721,7 +3783,7 @@ export function ChartOfAccounts() {
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => removePendingReviewAccount(account.id)}
+                                    onClick={() => removePendingReviewAccount(index)}
                                     className="p-1 rounded-md border border-slate-200 dark:border-slate-700 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-900/30"
                                     title="Exclude this row from upload"
                                   >
@@ -3861,7 +3923,7 @@ export function ChartOfAccounts() {
                   >
                     <option value="">{newAccountKind === 'group' ? '— Select a parent section/group —' : 'None (Top-Level Account)'}</option>
                     {(newAccountKind === 'group'
-                      ? parentCandidates.filter(p => { const opt = hierarchyCategoryOptions.find(o => String(o.id) === String(p.id)); return opt && opt.depth <= 1; })
+                      ? parentCandidates.filter(p => getAccountDepth(p) <= 1 && (p.isHeader || hierarchyNodeIds.has(p.id)))
                       : parentCandidates
                     ).map(p => (
                       <option key={p.id} value={p.id}>{displayCoaAccountName(p.name)} ({p.id})</option>
@@ -4068,6 +4130,10 @@ export function ChartOfAccounts() {
                             const nextType = e.target.value;
                             setEditType(nextType);
                             setEditNormalSide(inferNormalSide(nextType, editName));
+                            if (editParentId) {
+                              const p = accounts.find(a => a.id === editParentId);
+                              if (p && p.type !== nextType) setEditParentId('');
+                            }
                           }}
                           className="w-full form-input text-xs"
                         >
@@ -4537,17 +4603,23 @@ export function ChartOfAccounts() {
                                       Edit Account
                                     </button>}
                                     {canCoaAction('edit') && (
+                                      {(() => {
+                                        const rowSiblings = displayRows.filter(r => String(r.parentId || '') === String(account.parentId || ''));
+                                        const sibIdx = rowSiblings.findIndex(r => r.id === account.id);
+                                        const disableUp = sibIdx <= 0;
+                                        const disableDown = sibIdx === -1 || sibIdx >= rowSiblings.length - 1;
+                                        return (
                                       <>
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            handleMoveUp(account.id);
+                                            void handleMoveUp(account.id);
                                             setOpenActionMenuId(null);
                                           }}
-                                          disabled={index === 0}
+                                          disabled={disableUp}
                                           className={cn(
                                             "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors",
-                                            index === 0
+                                            disableUp
                                               ? "text-slate-300 dark:text-slate-700 cursor-not-allowed"
                                               : "text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
                                           )}
@@ -4558,13 +4630,13 @@ export function ChartOfAccounts() {
                                         <button
                                           type="button"
                                           onClick={() => {
-                                            handleMoveDown(account.id);
+                                            void handleMoveDown(account.id);
                                             setOpenActionMenuId(null);
                                           }}
-                                          disabled={index === displayRows.length - 1}
+                                          disabled={disableDown}
                                           className={cn(
                                             "w-full flex items-center gap-2 px-3 py-2 text-xs font-medium transition-colors",
-                                            index === displayRows.length - 1
+                                            disableDown
                                               ? "text-slate-300 dark:text-slate-700 cursor-not-allowed"
                                               : "text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-900/30"
                                           )}
@@ -4572,6 +4644,9 @@ export function ChartOfAccounts() {
                                           <ArrowDown className="w-3.5 h-3.5 shrink-0" />
                                           Move Down
                                         </button>
+                                      </>
+                                        );
+                                      })()}
                                         <button
                                           type="button"
                                           onClick={async () => {

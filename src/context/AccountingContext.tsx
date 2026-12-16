@@ -33,7 +33,7 @@ import {
   resolveCoaIncomeCategory,
 } from '../lib/glPosting';
 import { getCoaAccounts } from '../lib/accountingBalances';
-import { DEFAULT_INDUSTRY, getDefaultAccountsForIndustry, sortAccountsChronologically } from '../lib/journalDefaults';
+import { DEFAULT_INDUSTRY, getDefaultAccountsForIndustry, isNominalAccountType, sortAccountsChronologically } from '../lib/journalDefaults';
 import { buildSeededPlData, normalizeIndustry } from '../lib/incomeStatementTemplates';
 import { buildSeededBsData } from '../lib/balanceSheetTemplates';
 import {
@@ -1072,7 +1072,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     sales: sRows.map((r: any) => mapSaleRow(r)),
      expenses: purchasesToExpenses(pRows),
     coaColumns: ccRows.map((r:any) => ({ id:strId(r.id), name:r.name, isSystem:!!r.is_system })),
-    accounts: sortAccountsChronologically(caRows.map((r:any) => ({ ...(r.custom_values||{}), id:strId(r.id), name:r.name, type:r.type, normalSide:r.normal_side, parentId:r.parent_id, hidden:!!r.hidden, openingBalance:Number(r.opening_balance||0) }))),
+    accounts: sortAccountsChronologically(caRows.map((r:any) => ({ ...(r.custom_values||{}), id:strId(r.id), name:r.name, type:r.type, normalSide:r.normal_side, parentId:r.parent_id, hidden:!!r.hidden, openingBalance: isNominalAccountType(r.type) ? undefined : Number(r.opening_balance||0) }))),
     crjColumns: jcRows.filter((r:any)=>r.journal_type==='CRJ').map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,category:r.category,isSystem:!!r.is_system})),
     cdjColumns: jcRows.filter((r:any)=>r.journal_type==='CDJ').map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,category:r.category,isSystem:!!r.is_system})),
     pjColumns: jcRows.filter((r:any)=>r.journal_type==='PJ').map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,category:r.category,isSystem:!!r.is_system})),
@@ -1152,7 +1152,7 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
     // Existing-client saves continue to use the full non-destructive sync path.
     if (initialCreate) {
       if (!normalizedRows.length) return;
-      const conflictTarget = table === 'coa_accounts' ? 'client_id,id' : 'id';
+      const conflictTarget = (table === 'coa_accounts' || table === 'coa_columns') ? 'client_id,id' : 'id';
       for (const part of chunk(normalizedRows)) {
         if (!part.length) continue;
         const { error } = await supabase.from(table).upsert(part, { onConflict: conflictTarget });
@@ -1174,7 +1174,7 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
 
     for (const part of chunk(normalizedRows)) {
       if (!part.length) continue;
-      const conflictTarget = table === 'coa_accounts' ? 'client_id,id' : 'id';
+      const conflictTarget = (table === 'coa_accounts' || table === 'coa_columns') ? 'client_id,id' : 'id';
       const { error } = await supabase.from(table).upsert(part, { onConflict: conflictTarget });
       if (error) throw error;
     }
@@ -1196,6 +1196,13 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
     // gone), so any stale id left in IndexedDB would resurrect on the next
     // refresh. Evict them here; best-effort, never fail the save on cache
     // trouble.
+    const memEntry = deltaSyncCache.get(clientId);
+    if (memEntry) {
+      let tblMap = memEntry.rows.get(table);
+      if (!tblMap) { tblMap = new Map(); memEntry.rows.set(table, tblMap); }
+      for (const id of staleIds) tblMap.delete(id);
+      for (const row of normalizedRows) tblMap.set(String(row.id), row);
+    }
     if (staleIds.length) {
       for (const id of staleIds) {
         applyCachedRowDelta(table, clientId, 'delete', { id }).catch(() => {});
@@ -1710,7 +1717,9 @@ export function AccountingProvider({
             // DELETE payloads may contain only the primary key unless the table
             // has REPLICA IDENTITY FULL. Find the owning client locally instead
             // of issuing another Supabase query just to process the event.
-            if (!clientId && rowId) {
+            // Composite-key tables (coa_accounts, coa_columns) share identical IDs across clients;
+            // never guess the owning client from rowId alone when client_id is missing.
+            if (!clientId && rowId && table !== 'coa_accounts' && table !== 'coa_columns') {
               for (const [candidateId, candidate] of Object.entries(prev)) {
                 const c: any = candidate;
                 const candidateLists: any[][] = [];
@@ -1802,8 +1811,11 @@ export function AccountingProvider({
               replaceRow('accounts', eventType === 'DELETE' ? null : {
                 ...(row.custom_values || {}),
                 id: String(row.id), name: row.name, type: row.type, normalSide: row.normal_side, parentId: row.parent_id,
-                hidden: !!row.hidden, openingBalance: Number(row.opening_balance || 0)
+                hidden: !!row.hidden, openingBalance: isNominalAccountType(row.type) ? undefined : Number(row.opening_balance || 0)
               });
+              if (Array.isArray(next.accounts)) {
+                next.accounts = sortAccountsChronologically(next.accounts);
+              }
             } else if (table === 'coa_columns') {
               replaceRow('coaColumns', eventType === 'DELETE' ? null : { id: String(row.id), name: row.name, isSystem: !!row.is_system });
             } else if (table === 'journal_columns') {
@@ -2657,8 +2669,14 @@ export function AccountingProvider({
     if (readError) throw readError;
     const keep = new Set(rows.map(r => r.id));
     const stale = (existing || []).map((r: any) => String(r.id)).filter(id => !keep.has(id));
-    if (rows.length) { const { error } = await supabase.from('coa_columns').upsert(rows, { onConflict: 'client_id,id' }); if (error) throw error; }
-    if (stale.length) { const { error } = await supabase.from('coa_columns').delete().eq('client_id', currentClientId).in('id', stale); if (error) throw error; }
+    for (const part of chunk(rows, 100)) {
+      const { error } = await supabase.from('coa_columns').upsert(part, { onConflict: 'client_id,id' });
+      if (error) throw error;
+    }
+    for (const part of chunk(stale, 100)) {
+      const { error } = await supabase.from('coa_columns').delete().eq('client_id', currentClientId).in('id', part);
+      if (error) throw error;
+    }
     try {
       const cacheEntry = deltaSyncCache.get(currentClientId);
       if (cacheEntry) {
@@ -2673,6 +2691,7 @@ export function AccountingProvider({
       console.warn('Failed to update cached COA columns', cacheError);
     }
     updateClientState(currentClientId, { coaColumns: columns });
+    void broadcastInvalidate(currentClientId, ['coa_columns']);
   };
 
   const saveCoaAccounts = async (accounts: any[], format?: 'numeric' | 'alphanumeric') => {
@@ -2687,13 +2706,16 @@ export function AccountingProvider({
     if (readError) throw readError;
     const keep = new Set(rows.map(r => r.id));
     const stale = (existing || []).map((r: any) => String(r.id)).filter(id => !keep.has(id));
-    if (rows.length) { const { error } = await supabase.from('coa_accounts').upsert(rows, { onConflict: 'client_id,id' }); if (error) throw error; }
-    if (stale.length) {
+    for (const part of chunk(rows, 100)) {
+      const { error } = await supabase.from('coa_accounts').upsert(part, { onConflict: 'client_id,id' });
+      if (error) throw error;
+    }
+    for (const part of chunk(stale, 100)) {
       const { error } = await supabase
         .from('coa_accounts')
         .delete()
         .eq('client_id', currentClientId)
-        .in('id', stale);
+        .in('id', part);
       if (error) throw error;
     }
 
@@ -2737,11 +2759,12 @@ export function AccountingProvider({
       console.warn('Failed to update cached Chart of Accounts', cacheError);
     }
 
-    updateClientState(currentClientId, { accounts, ...(format ? { coaFormat: format } : {}) });
     if (format) {
       const { error } = await supabase.from('clients').update({ coa_format: format }).eq('id', currentClientId).eq('user_id', dataOwnerId);
       if (error) throw error;
     }
+    updateClientState(currentClientId, { accounts: sortAccountsChronologically(accounts), ...(format ? { coaFormat: format } : {}) });
+    void broadcastInvalidate(currentClientId, ['coa_accounts']);
   };
 
   const saveJournalColumn = async (...args: any[]) => {
@@ -3721,10 +3744,20 @@ export function AccountingProvider({
 
         // During first-time onboarding (existing shell had empty TIN and zero GL postings),
         // if the user selected a different industry than the placeholder, re-seed starter COA too.
+        const hasPostedActivity = Boolean(
+          existing?.sales?.length ||
+          existing?.purchases?.length ||
+          existing?.journalVouchers?.length ||
+          existing?.crjEntries?.length ||
+          existing?.cdjEntries?.length ||
+          existing?.pjEntries?.length ||
+          existing?.sjEntries?.length ||
+          existing?.gjEntries?.length
+        );
         const isUnpostedOnboardingShell =
           Boolean(existing) &&
           !existing?.tin &&
-          !(existing?.glAccounts || []).some(g => (g.entries || []).length > 0);
+          !hasPostedActivity;
         if (
           isUnpostedOnboardingShell &&
           (existing?.industry !== matchingClient.industry ||
@@ -3925,7 +3958,7 @@ export function AccountingProvider({
                 .eq('id', (row as any).id);
               if (error) throw error;
             } else {
-              const conflictTarget = table === 'coa_accounts' ? 'client_id,id' : 'id';
+              const conflictTarget = (table === 'coa_accounts' || table === 'coa_columns') ? 'client_id,id' : 'id';
               const { error } = await supabase.from(table).upsert(row as any, { onConflict: conflictTarget });
               if (error) throw error;
             }

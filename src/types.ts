@@ -48,6 +48,7 @@ export interface Purchase {
   atcCode?: string | null;
   whtRate?: number | null;
   whtAmount?: number;
+  accountId?: string;
   isVoided?: boolean;
   voidedAt?: string;
   voidReason?: string;
@@ -116,6 +117,7 @@ export interface CoaAccount {
   type: string;
   normalSide?: 'debit' | 'credit';
   parentId?: string;
+  isHeader?: boolean;
   hidden?: boolean;
   openingBalance?: number;
   // Income / Costs / Expense accounts carry a Previous Year Balance instead of an

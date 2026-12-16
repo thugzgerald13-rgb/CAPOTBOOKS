@@ -557,12 +557,15 @@ function buildGlAccumDeprByDescription(
 
   for (const acc of contraAccounts) {
     const glRec = glByAccountId.get(acc.id) || glByTitle.get(acc.name.trim().toLowerCase());
-    const synthetic: GeneralLedgerAccount = glRec || {
-      id: acc.id,
-      accountId: acc.id,
-      accountTitle: acc.name,
-      accountType: acc.type,
-      entries: [],
+    // Always overlay live COA openingBalance & credit normalSide so stale GL records cannot invert contra sign.
+    const synthetic: GeneralLedgerAccount = {
+      ...(glRec || {
+        id: acc.id,
+        accountId: acc.id,
+        accountTitle: acc.name,
+        accountType: acc.type,
+        entries: [],
+      }),
       openingBalance: glOpeningBalance(acc),
       normalSide: 'credit',
     };
@@ -594,18 +597,25 @@ function buildGlAccumDeprByDescription(
       endingAccumulated,
     };
 
-    const suffixKey = normalizeAssetMatchKey(acc.name);
+    // Match by explicit COA parentId first (Accumulated Depreciation is a sub-account of its PPE asset),
+    // then fall back to normalized name matching.
     let matchedDescKey: string | null = null;
-    if (suffixKey) {
-      // Exact normalized match first, then unambiguous substring match
-      const exact = ppeKeys.find((p) => p.normKey === suffixKey);
-      if (exact) {
-        matchedDescKey = exact.descKey;
-      } else {
-        const partials = ppeKeys.filter(
-          (p) => p.normKey && (p.normKey.includes(suffixKey) || suffixKey.includes(p.normKey)),
-        );
-        if (partials.length === 1) matchedDescKey = partials[0].descKey;
+    if (acc.parentId) {
+      const parentPpe = ppeAccounts.find((p) => String(p.id) === String(acc.parentId) && !getNonDepreciableReason(p.name));
+      if (parentPpe) matchedDescKey = parentPpe.name.trim().toLowerCase();
+    }
+    if (!matchedDescKey) {
+      const suffixKey = normalizeAssetMatchKey(acc.name);
+      if (suffixKey) {
+        const exact = ppeKeys.find((p) => p.normKey === suffixKey);
+        if (exact) {
+          matchedDescKey = exact.descKey;
+        } else {
+          const partials = ppeKeys.filter(
+            (p) => p.normKey && (p.normKey.includes(suffixKey) || suffixKey.includes(p.normKey)),
+          );
+          if (partials.length === 1) matchedDescKey = partials[0].descKey;
+        }
       }
     }
 
@@ -813,8 +823,12 @@ export function AssetLapsing() {
       : getDefaultAccountsForIndustry(
           currentClient.industry,
           currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+          {
+            taxpayerClassification: currentClient.taxpayerClassification,
+            vatRegistrationType: currentClient.vatRegistrationType,
+          },
         );
-  }, [currentClient?.accounts, currentClient?.industry, currentClient?.coaFormat]);
+  }, [currentClient?.accounts, currentClient?.industry, currentClient?.coaFormat, currentClient?.taxpayerClassification, currentClient?.vatRegistrationType]);
 
   const ppeCoaAccounts = useMemo(
     () => getHierarchicalPpeAccounts(allCoaAccounts),
@@ -1483,7 +1497,7 @@ export function AssetLapsing() {
   }, [computedRows, asOfDate, coaDeprAccounts, coaAccumDeprAccounts, ppeDeprAccountMap, ppeAccumAccountMap, glAccumDepr]);
 
   const alreadyPostedMonthlyJv = useMemo(
-    () => (currentClient?.journalVouchers || []).some((v) => v.reference === monthlyDeprPerPpe.jvReference),
+    () => (currentClient?.journalVouchers || []).some((v: any) => !v?.isVoided && !v?.is_voided && v.reference === monthlyDeprPerPpe.jvReference),
     [currentClient?.journalVouchers, monthlyDeprPerPpe.jvReference],
   );
 

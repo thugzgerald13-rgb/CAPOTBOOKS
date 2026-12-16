@@ -31,13 +31,8 @@ const newDraftLine = (): DraftLine => ({ id: crypto.randomUUID(), accountId: '',
  * Cash payments belong in the Cash Disbursements Journal, not the General Journal.
  */
 function isCashPaymentVoucher(voucher: { lines: Array<{ accountName?: string; credit?: number }> }): boolean {
-  const lines = voucher.lines || [];
-  return lines.some((line) => {
-    const accountName = (line.accountName || '').toLowerCase();
-    const isCashAccount = accountName.includes('cash');
-    const isCredit = Number(line.credit || 0) > 0;
-    return isCashAccount && isCredit;
-  });
+  const creditLines = (voucher.lines || []).filter((line) => Number(line.credit || 0) > 0);
+  return creditLines.length > 0 && creditLines.every((line) => (line.accountName || '').toLowerCase().includes('cash'));
 }
 
 export function JournalVoucher() {
@@ -131,7 +126,11 @@ export function JournalVoucher() {
     ? currentClient.accounts
     : getDefaultAccountsForIndustry(
         currentClient.industry,
-        currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric'
+        currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+        {
+          taxpayerClassification: currentClient.taxpayerClassification,
+          vatRegistrationType: currentClient.vatRegistrationType,
+        }
       );
   const accounts = getPostableCoaAccounts(rawAccounts);
   const vouchers = currentClient.journalVouchers || [];

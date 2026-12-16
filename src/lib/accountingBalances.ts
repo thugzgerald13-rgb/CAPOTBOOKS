@@ -86,7 +86,7 @@ export function getCurrentYear(client: Client): number {
   return years.length ? Math.max(...years) : new Date().getFullYear();
 }
 
-export function getCoaAccounts(client: Client): CoaAccount[] {
+export function getCoaAccounts(client: Client, options?: { includeHidden?: boolean }): CoaAccount[] {
   const list = client.accounts && client.accounts.length > 0
     ? client.accounts
     : getDefaultAccountsForIndustry(
@@ -97,12 +97,13 @@ export function getCoaAccounts(client: Client): CoaAccount[] {
           vatRegistrationType: client.vatRegistrationType,
         }
       );
-  return list.filter(a => !a.hidden);
+  return options?.includeHidden ? list : list.filter(a => !a.hidden);
 }
 
 export function getAccountBalances(client: Client, year = getCurrentYear(client)): AccountBalance[] {
   const gl = client.glAccounts || [];
-  return getCoaAccounts(client).map(account => {
+  // Include archived (hidden) accounts that have balances/postings so Trial Balance & Financial Statements stay balanced.
+  return getCoaAccounts(client, { includeHidden: true }).map(account => {
     const g = gl.find(x => x.accountId === account.id || x.id === account.id);
     const opening = glOpeningBalance(account);
     const normal = account.normalSide || inferNormalSide(account.type || '', account.name);
@@ -232,11 +233,7 @@ export function getProfitAndLossTotals(client: Client, year = getCurrentYear(cli
   // with an opening balance is included even when it has no journal entries.
   const accountBalances = getAccountBalances(client, year);
   const balances: ProfitAndLossAccountLine[] = accountBalances
-    .filter(({ account }) =>
-      ['revenue', 'other income', 'cost', 'costs', 'expense', 'expenses', 'other expense'].includes(
-        String(account.type || '').toLowerCase()
-      )
-    )
+    .filter(({ account }) => isNominalAccountType(account.type))
     .map(({ account, currentYearDebit, currentYearCredit, currentYearBalance }) => ({
       account_id: String(account.id),
       account_name: String(account.name || ''),
@@ -249,11 +246,11 @@ export function getProfitAndLossTotals(client: Client, year = getCurrentYear(cli
     }));
 
   const revenue = balances.filter(x =>
-    ['revenue', 'other income'].includes((x.account_type || '').toLowerCase())
+    ['revenue', 'revenues', 'income', 'sales', 'other income'].includes((x.account_type || '').toLowerCase().trim())
   );
-  const costs = balances.filter(x => ['cost', 'costs'].includes((x.account_type || '').toLowerCase()));
+  const costs = balances.filter(x => ['cost', 'costs', 'cost of sales'].includes((x.account_type || '').toLowerCase().trim()));
   const expenses = balances.filter(x =>
-    ['expense', 'expenses', 'other expense'].includes((x.account_type || '').toLowerCase())
+    ['expense', 'expenses', 'other expense', 'other expenses'].includes((x.account_type || '').toLowerCase().trim())
   );
 
   // Signed netting preserves contra-revenue (Sales Returns/Discounts),
@@ -283,7 +280,7 @@ export interface PeriodPnL {
 
 export function getProfitAndLossForPeriod(client: Client, startISO: string, endExclusiveISO: string): PeriodPnL {
   const gl = client.glAccounts || [];
-  const balances = getCoaAccounts(client).map((coaAccount) => {
+  const balances = getCoaAccounts(client, { includeHidden: true }).map((coaAccount) => {
     const g = gl.find(x => x.accountId === coaAccount.id || x.id === coaAccount.id);
     const entries = Array.isArray(g?.entries) ? g.entries : [];
     const periodEntries = entries.filter((entry: any) => {
@@ -292,14 +289,14 @@ export function getProfitAndLossForPeriod(client: Client, startISO: string, endE
     });
     const period_debit = periodEntries.reduce((n: number, e: any) => n + num(e.debit), 0);
     const period_credit = periodEntries.reduce((n: number, e: any) => n + num(e.credit), 0);
-    return { account_type: String(coaAccount.type || g?.accountType || ''), period_debit, period_credit };
+    return { account_type: String(coaAccount.type || g?.accountType || '').toLowerCase().trim(), period_debit, period_credit };
   });
   // Signed netting preserves contra-revenue, contra-cost, and credit-memo reversals
-  const revenueTotal = balances.filter(x => ['revenue', 'other income'].includes(x.account_type.toLowerCase()))
+  const revenueTotal = balances.filter(x => ['revenue', 'revenues', 'income', 'sales', 'other income'].includes(x.account_type))
     .reduce((n, x) => n + (x.period_credit - x.period_debit), 0);
-  const costTotal = balances.filter(x => ['cost', 'costs'].includes(x.account_type.toLowerCase()))
+  const costTotal = balances.filter(x => ['cost', 'costs', 'cost of sales'].includes(x.account_type))
     .reduce((n, x) => n + (x.period_debit - x.period_credit), 0);
-  const expenseTotal = balances.filter(x => ['expense', 'expenses', 'other expense'].includes(x.account_type.toLowerCase()))
+  const expenseTotal = balances.filter(x => ['expense', 'expenses', 'other expense', 'other expenses'].includes(x.account_type))
     .reduce((n, x) => n + (x.period_debit - x.period_credit), 0);
   return { revenueTotal, costTotal, expenseTotal, netIncome: revenueTotal - costTotal - expenseTotal };
 }
@@ -375,7 +372,7 @@ const glAmount = (value: unknown) => {
  */
 export function glAccountBalanceBefore(account: GeneralLedgerAccount, cutoffDateExclusive: string): number {
   const openingRaw = isNominalAccountType(account.accountType) ? 0 : glAmount(account.openingBalance);
-  const normal = account.normalSide || inferNormalSide(account.accountType || '', account.accountName || '');
+  const normal = account.normalSide || inferNormalSide(account.accountType || '', account.accountTitle || '');
   const opening = normal === 'credit' ? -openingRaw : openingRaw;
   return (account.entries || []).reduce((total, entry) => {
     const d = entryDateKey(entry);
@@ -438,7 +435,7 @@ export function getAccountBalancesForRange(
   endISO: string
 ): RangeAccountBalance[] {
   const gl = client.glAccounts || [];
-  return getCoaAccounts(client).map(account => {
+  return getCoaAccounts(client, { includeHidden: true }).map(account => {
     const g = gl.find(x => x.accountId === account.id || x.id === account.id);
     const openingRaw = isNominalAccountType(account.type) ? 0 : glOpeningBalance(account);
     const normal = account.normalSide || inferNormalSide(account.type || '', account.name);
@@ -501,11 +498,7 @@ export function getProfitAndLossForRange(
   const yr = Number(startISO.slice(0, 4)) || getCurrentYear(client);
   const rangeBalances = getAccountBalancesForRange(client, startISO, endISO);
   const balances: ProfitAndLossAccountLine[] = rangeBalances
-    .filter(({ account }) =>
-      ['revenue', 'other income', 'cost', 'costs', 'expense', 'expenses', 'other expense'].includes(
-        String(account.type || '').toLowerCase()
-      )
-    )
+    .filter(({ account }) => isNominalAccountType(account.type))
     .map(({ account, periodDebit, periodCredit, endingBalance }) => ({
       account_id: String(account.id),
       account_name: String(account.name || ''),
@@ -517,11 +510,11 @@ export function getProfitAndLossForRange(
     }));
 
   const revenue = balances.filter(x =>
-    ['revenue', 'other income'].includes((x.account_type || '').toLowerCase())
+    ['revenue', 'revenues', 'income', 'sales', 'other income'].includes((x.account_type || '').toLowerCase().trim())
   );
-  const costs = balances.filter(x => ['cost', 'costs'].includes((x.account_type || '').toLowerCase()));
+  const costs = balances.filter(x => ['cost', 'costs', 'cost of sales'].includes((x.account_type || '').toLowerCase().trim()));
   const expenses = balances.filter(x =>
-    ['expense', 'expenses', 'other expense'].includes((x.account_type || '').toLowerCase())
+    ['expense', 'expenses', 'other expense', 'other expenses'].includes((x.account_type || '').toLowerCase().trim())
   );
 
   const revenueTotal = revenue.reduce((n, x) => n + (-x.balance), 0);
@@ -548,7 +541,7 @@ export function isActiveRecord(r: any): boolean {
 export function getPriorUnclosedEarnings(client: Client, beforeISO: string): number {
   const gl = client.glAccounts || [];
   let net = 0;
-  for (const account of getCoaAccounts(client)) {
+  for (const account of getCoaAccounts(client, { includeHidden: true })) {
     if (!isNominalAccountType(account.type)) continue;
     const g = gl.find(x => x.accountId === account.id || x.id === account.id);
     if (!g?.entries?.length) continue;

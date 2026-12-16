@@ -511,9 +511,13 @@ export function getDefaultAccountsForIndustry(
   }
 
   const vatRaw = String(options?.vatRegistrationType || '').trim().toLowerCase();
-  if (vatRaw === 'non-vat' || vatRaw === 'percentage' || vatRaw === 'exempt' || vatRaw === 'non_vat') {
+  if (
+    vatRaw === 'non-vat' || vatRaw === 'nonvat' || vatRaw === 'non_vat' ||
+    vatRaw === 'percentage' || vatRaw === 'exempt' ||
+    vatRaw === 'vat-exempt' || vatRaw === 'vat_exempt'
+  ) {
     seeds = seeds.filter((s) => !VAT_ONLY_NUMERIC.has(s.numericId));
-  } else if (vatRaw === 'vat') {
+  } else if (vatRaw === 'vat' || vatRaw === 'zero-rated' || vatRaw === 'zero_rated') {
     seeds = seeds.filter((s) => !NON_VAT_ONLY_NUMERIC.has(s.numericId));
   }
 
@@ -529,12 +533,17 @@ export function getPostableCoaAccounts(accounts: CoaAccount[] | null | undefined
   if (!accounts?.length) return [];
   // Contra-asset sub-accounts (e.g. Accumulated Depreciation) sit directly
   // beneath their parent PPE asset; the parent PPE asset itself remains postable.
-  const isContraSub = (account: CoaAccount): boolean =>
-    /accumulated\s*dep/i.test(String(account.name || '')) ||
-    (String(account.type || '').toLowerCase() === 'asset' && account.normalSide === 'credit');
+  const isContraSub = (account: CoaAccount): boolean => {
+    const t = String(account.type || '').toLowerCase().trim();
+    const isAsset = t === 'asset' || t === 'assets';
+    return (
+      /accumulated\s*(dep|amort|impair|deplet)|accum\.?\s*depr?/i.test(String(account.name || '')) ||
+      (isAsset && (account.normalSide || inferNormalSide(account.type || '', account.name)) === 'credit')
+    );
+  };
   const parentIds = new Set(
     accounts
-      .filter(account => Boolean(account.parentId) && !isContraSub(account))
+      .filter(account => !account.hidden && Boolean(account.parentId) && !isContraSub(account))
       .map(account => String(account.parentId))
   );
   return accounts.filter(account =>

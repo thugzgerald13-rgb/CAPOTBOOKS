@@ -9,7 +9,7 @@ import { formatTIN, MONTHS, getLocalTodayIso } from '../lib/utils';
 import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw } from 'lucide-react';
 import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
 import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
-import { getDefaultAccountsForIndustry, getPostableCoaAccounts } from '../lib/journalDefaults';
+import { getDefaultAccountsForIndustry, getPostableCoaAccounts, inferNormalSide } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
@@ -263,14 +263,27 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
 
   const coaAccounts = useMemo(() => {
     let accs = currentClient?.accounts || [];
-    if (accs.length === 0) accs = getDefaultAccountsForIndustry(currentClient?.industry, currentClient?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric');
+    if (accs.length === 0) {
+      accs = getDefaultAccountsForIndustry(
+        currentClient?.industry,
+        currentClient?.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric',
+        {
+          taxpayerClassification: currentClient?.taxpayerClassification,
+          vatRegistrationType: currentClient?.vatRegistrationType,
+        }
+      );
+    }
     return getPostableCoaAccounts(accs).filter(a => {
-      const at = a.type.toLowerCase();
-      if (at === 'asset' || at === 'assets' || at === 'costs' || at === 'cost' || at === 'expense' || at === 'expenses') return true;
-      if (isOtherPayments && (at === 'liability' || at === 'liabilities' || at === 'equity')) return true;
+      const at = a.type.toLowerCase().trim();
+      if (at === 'asset' || at === 'assets') {
+        // Exclude credit-normal contra-assets (e.g. Accumulated Depreciation) from Purchases combobox.
+        return (a.normalSide || inferNormalSide(a.type || '', a.name)) !== 'credit';
+      }
+      if (at === 'costs' || at === 'cost' || at === 'cost of sales' || at === 'expense' || at === 'expenses' || at === 'other expense' || at === 'other expenses') return true;
+      if (isOtherPayments && (at === 'liability' || at === 'liabilities' || at === 'equity' || at === 'capital')) return true;
       return false;
     });
-  }, [currentClient?.accounts, currentClient?.industry, currentClient?.coaFormat, currentDat, isOtherPayments]);
+  }, [currentClient?.accounts, currentClient?.industry, currentClient?.coaFormat, currentClient?.taxpayerClassification, currentClient?.vatRegistrationType, currentDat, isOtherPayments]);
 
   useEffect(() => {
     if (editingPurchaseId) return;
