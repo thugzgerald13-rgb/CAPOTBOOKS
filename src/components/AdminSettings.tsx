@@ -1013,7 +1013,7 @@ export function AdminSettings() {
       alert(`Temporarily unlocked ${tempUnlockModules.length} module(s) for ${tempUnlockModalUser.email} (${tempUnlockHours}h).`);
     } catch (err) {
       console.error('Temp unlock failed:', err);
-      alert(`Temp unlock failed. Apply scripts/developer_unlock_and_offline_payment.sql first. ${formatActionError(err)}`);
+      alert(`Temp unlock failed. Apply scripts/developer_unlock_and_offline_payment.sql first. ${((err as any)?.message || (err as any)?.details || String(err))}`);
     } finally {
       setTempUnlockSaving(false);
     }
@@ -1030,7 +1030,7 @@ export function AdminSettings() {
       if (error) throw error;
       await fetchTempUnlocks();
     } catch (err) {
-      alert(`Revoke failed: ${formatActionError(err)}`);
+      alert(`Revoke failed: ${((err as any)?.message || (err as any)?.details || String(err))}`);
     } finally {
       setActionUserId(null);
     }
