@@ -70,6 +70,13 @@ registerComponentVariant('page.billing', {
 // BIR/SSS/HDMF/PhilHealth Deadlines) on top of the universal entity Dashboard.
 // Assigned from Developer System Config -> UI Variants -> slot `page.dashboard`.
 registerComponentVariant('page.dashboard', {
+  id: 'universal-dashboard-entity-only',
+  label: 'Universal — Entity Dashboard (Entity Only)',
+  description: 'Standard entity-only financial dashboard without Accounting Firm Practice Hub tabs.',
+  load: () => import('./pages/UniversalDashboardEntityOnly'),
+});
+
+registerComponentVariant('page.dashboard', {
   id: 'accounting-firm-dashboard',
   label: 'Accounting Firm — Multi-Client Practice Hub',
   description: 'Dashboard variant for accounting firms: client roster quick-switch, unbilled client advances KPI, retainers due, and PH filing deadlines.',
@@ -121,6 +128,13 @@ registerComponentVariant('page.books', {
   label: 'Accounting Firm — Period Close Workspace',
   description: 'Books landing variant with per-client period close checklist.',
   load: () => import('./pages/AccountingFirmCloseWorkspace'),
+});
+
+registerComponentVariant('page.files', {
+  id: 'universal-files-no-pbc',
+  label: 'Universal — Upload Files (No PBC Requests)',
+  description: 'Standard File Manager (Income, Expense, Other files) without Accounting Firm PBC Requests.',
+  load: () => import('./pages/UniversalFilesNoPbc'),
 });
 
 registerComponentVariant('page.files', {
