@@ -311,7 +311,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     ? SIDEBAR_NAV_INDEX.filter(i =>
         i.label.toLowerCase().includes(sidebarQuery.trim().toLowerCase()) ||
         i.keywords.includes(sidebarQuery.trim().toLowerCase())).filter(i => {
-        if ((i.historyTab === 'slp' || i.historyTab === 'sls') && !slspVisible) {
+        if ((i.historyTab === 'slp' || i.historyTab === 'sls') && !isAdmin) {
           return false;
         }
         return canUsePage(i.pageId);
@@ -580,7 +580,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                       </button>
                     );
                   })}
-                  {(isAdmin || featureAllows('history')) && canUsePage('history') && slspVisible && (
+                  {isAdmin && (
                     <>
                       {canUsePage('purchase-journal') && (
                         <button
