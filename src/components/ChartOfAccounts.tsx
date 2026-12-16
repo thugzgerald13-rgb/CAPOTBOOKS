@@ -4603,6 +4603,7 @@ export function ChartOfAccounts() {
                                       Edit Account
                                     </button>}
                                     {canCoaAction('edit') && (
+                                      <>
                                       {(() => {
                                         const rowSiblings = displayRows.filter(r => String(r.parentId || '') === String(account.parentId || ''));
                                         const sibIdx = rowSiblings.findIndex(r => r.id === account.id);
