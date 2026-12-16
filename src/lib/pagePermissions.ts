@@ -70,7 +70,9 @@ export const ROUTE_PERMISSIONS: Record<string, Permission> = {
   // ---- View-only registers / reports / compliance (any role with view access) ----
   '/journal': 'view_reports',        // General Journal — posted entries, read-only view
   '/ledger': 'view_reports',         // General Ledger — read-only register
-  '/subsidiary-ledger': 'view_reports', // Subsidiary General Ledger — read-only register
+  '/ar-ledger': 'view_reports',         // Accounts Receivable Ledger — read-only register
+  '/ap-ledger': 'view_reports',         // Accounts Payable Ledger — read-only register
+  '/subsidiary-ledger': 'view_reports', // Legacy Subsidiary General Ledger alias
   '/aging-reports': 'view_reports', // Accounts Receivable / Payable aging — read-only report
   '/bank-reconciliation': 'view_reports', // Bank Reconciliation — CSV/OFX statement matching
   '/history': 'view_reports',
@@ -181,6 +183,8 @@ const FEATURE_ALLOWED_PAGE_IDS: ReadonlySet<string> = new Set([
   'journal-voucher',
   'journal',
   'ledger',
+  'ar-ledger',
+  'ap-ledger',
   'subsidiary-ledger',
   'aging-reports',
   'trialbalance',

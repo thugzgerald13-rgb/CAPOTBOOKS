@@ -219,7 +219,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   const bookItems = [
     { id: 'journal', label: 'General Journal', icon: BookText },
     { id: 'ledger', label: 'General Ledger', icon: LineChart },
-    { id: 'subsidiary-ledger', label: 'Subsidiary General Ledger', icon: Users },
+    { id: 'ar-ledger', label: 'Accounts Receivable Ledger', icon: Users },
+    { id: 'ap-ledger', label: 'Accounts Payable Ledger', icon: Building2 },
     { id: 'aging-reports', label: 'A/R & A/P Aging Reports', icon: Clock3 },
     { id: 'sales-journal', label: 'Sales Journal', icon: Receipt },
     { id: 'purchase-journal', label: 'Purchase Journal', icon: ShoppingCart },
@@ -259,7 +260,8 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     { label: 'Cash Flow', pageId: 'cashflow', icon: Wallet, keywords: 'cash flow statement' },
     { label: 'General Journal', pageId: 'journal', icon: BookText, keywords: 'general journal gj book' },
     { label: 'General Ledger', pageId: 'ledger', icon: LineChart, keywords: 'general ledger gl book' },
-    { label: 'Subsidiary General Ledger', pageId: 'subsidiary-ledger', icon: Users, keywords: 'subsidiary ledger customer supplier accounts receivable payable sl' },
+    { label: 'Accounts Receivable Ledger', pageId: 'ar-ledger', icon: Users, keywords: 'accounts receivable ledger ar customer subsidiary ledger sl receivables' },
+    { label: 'Accounts Payable Ledger', pageId: 'ap-ledger', icon: Building2, keywords: 'accounts payable ledger ap supplier vendor subsidiary ledger sl payables' },
     { label: 'A/R & A/P Aging Reports', pageId: 'aging-reports', icon: Clock3, keywords: 'aging accounts receivable accounts payable overdue current 30 60 90 customer supplier' },
     { label: 'Sales Journal', pageId: 'sales-journal', icon: Receipt, keywords: 'sales journal book' },
     { label: 'Purchase Journal', pageId: 'purchase-journal', icon: ShoppingCart, keywords: 'purchase journal book' },
@@ -967,7 +969,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               title={isCollapsed ? "Books" : undefined}
               className={cn(
                 "flex items-center justify-between px-4 py-3 text-sm font-medium text-slate-700 dark:text-slate-300 rounded-xl transition-all w-full text-left group",
-                (isBooksOpen || ['journal','ledger','subsidiary-ledger','aging-reports','sales-journal','purchase-journal','cash-disbursement','cash-receipt','bank-reconciliation','specialized-books'].includes(displayPage)) ? "bg-cyan-50 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
+                (isBooksOpen || ['journal','ledger','ar-ledger','ap-ledger','subsidiary-ledger','aging-reports','sales-journal','purchase-journal','cash-disbursement','cash-receipt','bank-reconciliation','specialized-books'].includes(displayPage)) ? "bg-cyan-50 text-cyan-700 dark:bg-cyan-900/20 dark:text-cyan-400" : "hover:bg-blue-50 hover:text-blue-700 dark:hover:bg-slate-800",
                 isCollapsed && "md:justify-center md:px-2"
               )}
             >

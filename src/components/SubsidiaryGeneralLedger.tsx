@@ -46,10 +46,11 @@ interface PartyCard {
   endingBalance: number;
 }
 
-export function SubsidiaryGeneralLedger() {
+export function SubsidiaryGeneralLedger({ fixedPartyType }: { fixedPartyType?: PartyType } = {}) {
   const { currentClient, currentClientId } = useAccounting();
   const canExport = usePermission('export_data');
-  const [partyType, setPartyType] = useState<PartyType>('customer');
+  const [selectedPartyType, setSelectedPartyType] = useState<PartyType>(fixedPartyType || 'customer');
+  const partyType: PartyType = fixedPartyType || selectedPartyType;
   const [accountId, setAccountId] = useState('');
   const [partyName, setPartyName] = useState(ALL_PARTIES_VALUE);
   const [month, setMonth] = useState(0); // Default Full Year for complete BIR Subsidiary Book
@@ -60,7 +61,10 @@ export function SubsidiaryGeneralLedger() {
     const synced = (currentClient.glAccounts || []) as GeneralLedgerAccount[];
     const accounts = currentClient.accounts?.length
       ? currentClient.accounts
-      : getDefaultAccountsForIndustry(currentClient.industry, currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric');
+      : getDefaultAccountsForIndustry(currentClient.industry, currentClient.coaFormat === 'alphanumeric' ? 'alphanumeric' : 'numeric', {
+          taxpayerClassification: currentClient.taxpayerClassification,
+          vatRegistrationType: currentClient.vatRegistrationType,
+        });
     return getPostableCoaAccounts(accounts).map(account => {
       const existing = synced.find(ledger => String(ledger.accountId || ledger.id) === String(account.id));
       return existing || ({
@@ -146,9 +150,15 @@ export function SubsidiaryGeneralLedger() {
   }, [month, year]);
 
   const periodLabel = month === 0 ? `January 1, ${year} to December 31, ${year}` : `${MONTHS[month - 1]} ${year}`;
+  const pageTitle = fixedPartyType
+    ? (fixedPartyType === 'customer' ? 'Accounts Receivable Ledger' : 'Accounts Payable Ledger')
+    : 'Subsidiary General Ledger';
+  const exportSlug = fixedPartyType
+    ? (fixedPartyType === 'customer' ? 'accounts-receivable-ledger' : 'accounts-payable-ledger')
+    : `subsidiary-ledger-${partyType}`;
   const bookTitle = partyType === 'customer'
-    ? 'SUBSIDIARY LEDGER — ACCOUNTS RECEIVABLE (CUSTOMERS)'
-    : 'SUBSIDIARY LEDGER — ACCOUNTS PAYABLE (SUPPLIERS)';
+    ? 'ACCOUNTS RECEIVABLE LEDGER (CUSTOMERS)'
+    : 'ACCOUNTS PAYABLE LEDGER (SUPPLIERS)';
 
   const partyCards: PartyCard[] = useMemo(() => {
     if (!selectedAccount) return [];
@@ -264,17 +274,17 @@ export function SubsidiaryGeneralLedger() {
   };
 
   const handleExportCsv = () => {
-    generateCSV(`subsidiary-ledger-${partyType}-${year}-${month || 'full-year'}.csv`, buildExportRows());
+    generateCSV(`${exportSlug}-${year}-${month || 'full-year'}.csv`, buildExportRows());
   };
 
   const handleExportExcel = async () => {
-    if (!assertPaidExportAllowed('Subsidiary Ledger Excel exports')) return;
+    if (!assertPaidExportAllowed(`${pageTitle} Excel exports`)) return;
     const XLSX = await import('xlsx');
     const ws = XLSX.utils.aoa_to_sheet(buildExportRows());
     ws['!cols'] = [{ wch: 28 }, { wch: 18 }, { wch: 30 }, { wch: 12 }, { wch: 30 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 18 }];
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Subsidiary Ledger');
-    XLSX.writeFile(wb, `subsidiary-ledger-${partyType}-${year}-${month || 'full-year'}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, partyType === 'customer' ? 'AR Ledger' : 'AP Ledger');
+    XLSX.writeFile(wb, `${exportSlug}-${year}-${month || 'full-year'}.xlsx`);
   };
 
   const PartyIcon = partyType === 'customer' ? UserRound : Users;
@@ -282,8 +292,8 @@ export function SubsidiaryGeneralLedger() {
   return (
     <div className="w-full flex flex-col print-area">
       <PageHeader
-        title="Subsidiary General Ledger"
-        icon={<Users />}
+        title={pageTitle}
+        icon={<PartyIcon />}
         actions={
           <div className="flex items-center gap-2 no-print">
             <button
@@ -291,7 +301,7 @@ export function SubsidiaryGeneralLedger() {
               onClick={handleExportCsv}
               disabled={!canExport || !partyCards.length}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors disabled:opacity-40"
-              title={canExport ? 'Export Subsidiary Ledger to CSV' : 'Export Data permission not granted'}
+              title={canExport ? `Export ${pageTitle} to CSV` : 'Export Data permission not granted'}
             >
               <FileDown className="w-4 h-4" /> CSV
             </button>
@@ -300,7 +310,7 @@ export function SubsidiaryGeneralLedger() {
               onClick={() => void handleExportExcel()}
               disabled={!canExport || !partyCards.length}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 transition-colors disabled:opacity-40"
-              title={canExport ? 'Export Subsidiary Ledger to Excel (.xlsx)' : 'Export Data permission not granted'}
+              title={canExport ? `Export ${pageTitle} to Excel (.xlsx)` : 'Export Data permission not granted'}
             >
               <FileDown className="w-4 h-4" /> Excel
             </button>
@@ -323,21 +333,23 @@ export function SubsidiaryGeneralLedger() {
         />
 
         <div className="no-print flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-500 mb-1">Subsidiary Type</label>
-            <select
-              value={partyType}
-              onChange={event => {
-                setPartyType(event.target.value as PartyType);
-                setAccountId('');
-                setPartyName(ALL_PARTIES_VALUE);
-              }}
-              className="form-input text-sm py-2 min-w-[175px]"
-            >
-              <option value="customer">Customer Ledger (A/R)</option>
-              <option value="supplier">Supplier Ledger (A/P)</option>
-            </select>
-          </div>
+          {!fixedPartyType && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-500 mb-1">Subsidiary Type</label>
+              <select
+                value={partyType}
+                onChange={event => {
+                  setSelectedPartyType(event.target.value as PartyType);
+                  setAccountId('');
+                  setPartyName(ALL_PARTIES_VALUE);
+                }}
+                className="form-input text-sm py-2 min-w-[175px]"
+              >
+                <option value="customer">Customer Ledger (A/R)</option>
+                <option value="supplier">Supplier Ledger (A/P)</option>
+              </select>
+            </div>
+          )}
           <div>
             <label className="block text-xs font-semibold text-slate-500 mb-1">Control Account</label>
             <select
@@ -487,9 +499,17 @@ export function SubsidiaryGeneralLedger() {
         )}
 
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Synchronized from the General Ledger &amp; TIN Library. Customer and supplier TINs/addresses populate automatically from the TIN Library and source Sales / Purchases records.
+          Synchronized from the General Ledger &amp; TIN Library. {partyType === 'customer' ? 'Customer' : 'Supplier'} TINs/addresses populate automatically from the TIN Library and source {partyType === 'customer' ? 'Sales' : 'Purchases'} records.
         </p>
       </div>
     </div>
   );
+}
+
+export function AccountsReceivableLedger() {
+  return <SubsidiaryGeneralLedger fixedPartyType="customer" />;
+}
+
+export function AccountsPayableLedger() {
+  return <SubsidiaryGeneralLedger fixedPartyType="supplier" />;
 }

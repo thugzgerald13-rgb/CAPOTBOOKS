@@ -40,7 +40,7 @@ export const PAID_MODULES: ModuleDef[] = [
     tagline: 'Formal books, journals and ledger balances',
     includes: [
       'General Journal & Special Journals (Sales, Purchase, Cash)',
-      'General Ledger & Subsidiary General Ledger',
+      'General Ledger, Accounts Receivable & Accounts Payable Ledgers',
       'A/R & A/P Aging Reports & Trial Balance',
       'Bank Reconciliation (CSV/OFX) & Journal Vouchers',
       'Receipt attachments & Excel/CSV book exports',
@@ -505,7 +505,7 @@ export function orderFromSelection(
 // Route -> module. Anything not listed here is Core (never locked).
 // ---------------------------------------------------------------------------
 const ROUTE_MODULES: [RegExp, ModuleId][] = [
-  [/^\/(journal-voucher|journal|ledger|subsidiary-ledger|aging-reports|bank-reconciliation|trialbalance|sales-journal|purchase-journal|cash-receipt|cash-disbursement|books)$/, 'accounting_books'],
+  [/^\/(journal-voucher|journal|ledger|ar-ledger|ap-ledger|subsidiary-ledger|aging-reports|bank-reconciliation|trialbalance|sales-journal|purchase-journal|cash-receipt|cash-disbursement|books)$/, 'accounting_books'],
   [/^\/(pl|balancesheet|cashflow|assetlapsing|reports)$/, 'reports'],
   [/^\/afs-(financial-position|income-statements|equity-retained-earnings|cash-flows|notes|ppe)$/, 'compliance'],
   [/^\/billing$/, 'billing'],

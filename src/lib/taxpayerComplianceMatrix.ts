@@ -484,7 +484,7 @@ export const TAXPAYER_COMPLIANCE_PROFILES: TaxpayerComplianceProfile[] = [
     erpModules: {
       required: ['accounting_books', 'reports', 'billing'],
       optional: ['inventory', 'team', 'compliance'],
-      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'bir-forms'],
+      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'ar-ledger', 'ap-ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'bir-forms'],
     },
   },
   {
@@ -536,7 +536,7 @@ export const TAXPAYER_COMPLIANCE_PROFILES: TaxpayerComplianceProfile[] = [
     erpModules: {
       required: ['accounting_books', 'reports', 'billing', 'team'],
       optional: ['inventory', 'compliance'],
-      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'bir-forms'],
+      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'ar-ledger', 'ap-ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'bir-forms'],
     },
   },
   {
@@ -742,7 +742,7 @@ export const TAXPAYER_COMPLIANCE_PROFILES: TaxpayerComplianceProfile[] = [
     erpModules: {
       required: ['accounting_books', 'reports', 'billing'],
       optional: ['inventory', 'team', 'compliance'],
-      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
+      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'ar-ledger', 'ap-ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
     },
   },
   {
@@ -796,7 +796,7 @@ export const TAXPAYER_COMPLIANCE_PROFILES: TaxpayerComplianceProfile[] = [
     erpModules: {
       required: ['accounting_books', 'reports', 'billing', 'team'],
       optional: ['inventory', 'compliance'],
-      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
+      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'ar-ledger', 'ap-ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
     },
   },
   {
@@ -848,7 +848,7 @@ export const TAXPAYER_COMPLIANCE_PROFILES: TaxpayerComplianceProfile[] = [
     erpModules: {
       required: ['accounting_books', 'reports', 'billing', 'team', 'inventory'],
       optional: ['compliance'],
-      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
+      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'ar-ledger', 'ap-ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
     },
   },
 
@@ -1058,7 +1058,7 @@ export const TAXPAYER_COMPLIANCE_PROFILES: TaxpayerComplianceProfile[] = [
     erpModules: {
       required: ['accounting_books', 'reports', 'billing', 'inventory', 'team'],
       optional: ['compliance'],
-      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
+      capotPages: ['sales', 'purchases', 'billing', 'history', 'journal', 'ledger', 'ar-ledger', 'ap-ledger', 'subsidiary-ledger', 'trialbalance', 'relief', 'assetlapsing', 'eis-center', 'afs-financial-position', 'afs-income-statements', 'afs-equity-retained-earnings', 'afs-cash-flows', 'afs-notes', 'afs-ppe', 'bir-forms', 'alphalist'],
     },
   },
 ];

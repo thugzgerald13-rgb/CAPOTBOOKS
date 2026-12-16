@@ -48,6 +48,8 @@ const SalesJournal = lazy(() => import('./components/SalesJournal').then(m => ({
 const GeneralJournal = lazy(() => import('./components/GeneralJournal').then(m => ({ default: m.GeneralJournal })));
 const GeneralLedger = lazy(() => import('./components/GeneralLedger').then(m => ({ default: m.GeneralLedger })));
 const SubsidiaryGeneralLedger = lazy(() => import('./components/SubsidiaryGeneralLedger').then(m => ({ default: m.SubsidiaryGeneralLedger })));
+const AccountsReceivableLedger = lazy(() => import('./components/SubsidiaryGeneralLedger').then(m => ({ default: m.AccountsReceivableLedger })));
+const AccountsPayableLedger = lazy(() => import('./components/SubsidiaryGeneralLedger').then(m => ({ default: m.AccountsPayableLedger })));
 const AgingReports = lazy(() => import('./components/AgingReports').then(m => ({ default: m.AgingReports })));
 const BankReconciliation = lazy(() => import('./components/BankReconciliation').then(m => ({ default: m.BankReconciliation })));
 const ProfitAndLoss = lazy(() => import('./components/ProfitAndLoss').then(m => ({ default: m.ProfitAndLoss })));
@@ -377,7 +379,9 @@ function AppLayout() {
             <Route path="/purchase-journal" element={<Swappable slot="page.purchase-journal" Universal={PurchasesJournal} />} />
             <Route path="/journal" element={<Swappable slot="page.journal" Universal={GeneralJournal} />} />
             <Route path="/ledger" element={<Swappable slot="page.ledger" Universal={GeneralLedger} />} />
-            <Route path="/subsidiary-ledger" element={<Swappable slot="page.subsidiary-ledger" Universal={SubsidiaryGeneralLedger} />} />
+            <Route path="/ar-ledger" element={<Swappable slot="page.ar-ledger" Universal={AccountsReceivableLedger} />} />
+            <Route path="/ap-ledger" element={<Swappable slot="page.ap-ledger" Universal={AccountsPayableLedger} />} />
+            <Route path="/subsidiary-ledger" element={<Swappable slot="page.subsidiary-ledger" Universal={AccountsReceivableLedger} />} />
             <Route path="/aging-reports" element={<Swappable slot="page.aging-reports" Universal={AgingReports} />} />
             <Route path="/bank-reconciliation" element={<Swappable slot="page.bank-reconciliation" Universal={BankReconciliation} />} />
             {/* Specialized & Auxiliary Accounting Books — developer-only (ADMIN_ONLY_ROUTES) */}

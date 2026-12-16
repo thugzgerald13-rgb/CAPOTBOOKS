@@ -164,6 +164,8 @@ const ACCOUNTANT_VIEW_PAGES = new Set<string>([
   'journal-voucher',
   'journal',
   'ledger',
+  'ar-ledger',
+  'ap-ledger',
   'subsidiary-ledger',
   'trialbalance',
   'taxnotes',
@@ -482,12 +484,12 @@ export function isPageApplicableForWorkspace(
       };
     }
 
-    if (norm === 'subsidiary-ledger' && !isSubsidiaryLedgerApplicable(client)) {
+    if ((norm === 'ar-ledger' || norm === 'ap-ledger' || norm === 'subsidiary-ledger') && !isSubsidiaryLedgerApplicable(client)) {
       return {
         visible: false,
         dimension: 'eopt_counterparty',
         canOverrideWithAccountantView: allowOverride,
-        reason: 'Subsidiary General Ledger is enabled for VAT Itemized, Medium/Large EOPT, and Non-Micro VAT corporate profiles.',
+        reason: 'Accounts Receivable & Accounts Payable Ledgers are enabled for VAT Itemized, Medium/Large EOPT, and Non-Micro VAT corporate profiles.',
       };
     }
 

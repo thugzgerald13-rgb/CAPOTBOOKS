@@ -2198,7 +2198,7 @@ export function Extras() {
              <span className="text-indigo-600 opacity-0 group-hover:opacity-100 transition-opacity">Open →</span>
            </button>
            <button 
-             onClick={() => navigateToPage('subsidiary-ledger')}
+             onClick={() => navigateToPage('ar-ledger')}
              className="flex items-center justify-between p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:border-violet-500 transition-all group"
            >
              <div className="flex items-center gap-4">
@@ -2206,11 +2206,26 @@ export function Extras() {
                  <Users className="text-violet-600 w-5 h-5" />
                </div>
                <div className="text-left">
-                 <div className="font-bold text-slate-800 dark:text-slate-200">Subsidiary General Ledger</div>
-                 <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Customer Receivables &amp; Supplier Payables</div>
+                 <div className="font-bold text-slate-800 dark:text-slate-200">Accounts Receivable Ledger</div>
+                 <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Customer Receivables &amp; Balances</div>
                </div>
              </div>
              <span className="text-violet-600 opacity-0 group-hover:opacity-100 transition-opacity">Open →</span>
+           </button>
+           <button 
+             onClick={() => navigateToPage('ap-ledger')}
+             className="flex items-center justify-between p-4 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl hover:border-amber-500 transition-all group"
+           >
+             <div className="flex items-center gap-4">
+               <div className="p-2 bg-amber-50 dark:bg-amber-900/30 rounded-lg">
+                 <Building2 className="text-amber-600 w-5 h-5" />
+               </div>
+               <div className="text-left">
+                 <div className="font-bold text-slate-800 dark:text-slate-200">Accounts Payable Ledger</div>
+                 <div className="text-[10px] text-slate-500 uppercase font-bold tracking-wider">Supplier Payables &amp; Balances</div>
+               </div>
+             </div>
+             <span className="text-amber-600 opacity-0 group-hover:opacity-100 transition-opacity">Open →</span>
            </button>
 
            {(isAdmin || isFeatureVisible('aging-reports')) && <button 
