@@ -419,18 +419,21 @@ export function AuthProvider({ children }: AuthProviderProps) {
       // server-side. Fallback to role permissions while loading / on error so
       // the route guard never flickers them into a redirect loop.
       if (!membership.isSubuser) {
+        const fallbackRolePerms = { ...rolePermissions, ...buildDefaultUiPermissions(rolePermissions) };
         if (!activePermissionClientId) {
-          if (!cancelled) setPermissions({ ...rolePermissions, ...buildDefaultUiPermissions(rolePermissions) });
+          if (!cancelled) setPermissions(fallbackRolePerms);
           return;
         }
-        setPermissions({});
+        // Keep role permissions while loading so own workspaces never flicker to "Dashboard access is disabled".
+        if (!cancelled) setPermissions(prev => (Object.keys(prev).length > 0 ? prev : fallbackRolePerms));
         try {
           const { data, error } = await supabase.rpc('get_my_client_permissions', {
             p_client_id: activePermissionClientId,
           });
           if (error) throw error;
           if (!cancelled) {
-            const base = (data && typeof data === 'object' ? data : {}) as Record<string, boolean>;
+            const rawBase = (data && typeof data === 'object' ? data : {}) as Record<string, boolean>;
+            const base = Object.keys(rawBase).length > 0 ? rawBase : rolePermissions;
             let ui: Record<string, boolean> = buildDefaultUiPermissions(base);
             try {
               const { data: uiData, error: uiError } = await supabase.rpc('get_my_client_ui_permissions', { p_client_id: activePermissionClientId });
@@ -444,8 +447,8 @@ export function AuthProvider({ children }: AuthProviderProps) {
             setPermissions({ ...base, ...ui });
           }
         } catch {
-          // Fail closed on RPC error so a restricted shared client never escalates.
-          if (!cancelled) setPermissions({});
+          // Fallback to role permissions for non-subuser accounts so transient RPC errors never lock out the owner.
+          if (!cancelled) setPermissions(fallbackRolePerms);
         }
         return;
       }
@@ -496,7 +499,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (isAdmin || (userRole === 'owner' && !membership.isSubuser && !activePermissionClientId)) return true;
     // Standalone (non-subuser) accounts with no active permission client must not be locked out.
     if (
-      !membership.isSubuser && !activePermissionClientId &&
+      !membership.isSubuser &&
       (userRole === 'owner' || userRole === 'accountant' || userRole === 'accounting_firm') &&
       Object.keys(permissions).length === 0
     ) return true;
