@@ -176,7 +176,7 @@ function parseTin9AndBranch(rawTin: string): { tin9: string; branchCode: string 
 
 export function Alphalist() {
   const { currentClient, businessProfile, currentClientId, ownerClientId, showToast } = useAccounting();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isSubuser } = useAuth();
   const [showAllPages] = useShowAllPages();
   const canAdd = usePermission('edit_transactions');
   const canDelete = usePermission('delete_transactions');
@@ -191,9 +191,9 @@ export function Alphalist() {
 
   const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
   const profileTarget = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
-  const showGov1600 = isFeatureVisibleForClient(isGovernmentCounterpartyApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient });
-  const showComp1604C = isFeatureVisibleForClient(isPayrollAndCompensationApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient });
-  const showEwtModules = isFeatureVisibleForClient(isExpandedWithholdingApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient });
+  const showGov1600 = isFeatureVisibleForClient(isGovernmentCounterpartyApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient, isSubuser });
+  const showComp1604C = isFeatureVisibleForClient(isPayrollAndCompensationApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient, isSubuser });
+  const showEwtModules = isFeatureVisibleForClient(isExpandedWithholdingApplicable(profileTarget), { isAdmin, showAllPages, isSwitchedClient, isSubuser });
   const visibleModules = useMemo(
     () => MODULES.filter((m) => {
       if (m.id === '1600') return showGov1600;
@@ -203,7 +203,7 @@ export function Alphalist() {
     [showGov1600, showEwtModules],
   );
 
-  const [module, setModule] = useState<AlphaModule>(() => (showGov1600 ? '1601E' : '1601E'));
+  const [module, setModule] = useState<AlphaModule>(() => visibleModules[0]?.id || '1601E');
   const [compMode, setCompMode] = useState<boolean>(false);
 
   useEffect(() => {

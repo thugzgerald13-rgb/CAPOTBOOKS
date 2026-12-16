@@ -30,6 +30,7 @@ function purgeTenantCachesFallback() {
       if (
         k === 'capot.lastClientId' ||
         k === 'capot.lastAuthUserId' ||
+        k === 'capot.sidebar.showAllPages' ||
         k === 'billingPartialCache' ||
         k === 'capot.billingPartialCache.v1' ||
         k === 'clientProfileFlags' ||

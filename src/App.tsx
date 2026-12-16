@@ -156,14 +156,15 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
   // When switching clients while standing on a page hidden by the newly selected client's matrix,
   // cleanly redirect back to Dashboard instead of stranding the user on a blocked view.
   const prevClientIdRef = useRef<string | null | undefined>(currentClientId);
+  const clientHydratedForSwitch = !currentClientId || currentClient?.id === currentClientId;
   useEffect(() => {
-    if (prevClientIdRef.current !== currentClientId) {
+    if (prevClientIdRef.current !== currentClientId && clientHydratedForSwitch) {
       prevClientIdRef.current = currentClientId;
       if (!applicability.visible) {
         navigateToPage(null);
       }
     }
-  }, [currentClientId, applicability.visible, navigateToPage]);
+  }, [currentClientId, clientHydratedForSwitch, applicability.visible, navigateToPage]);
 
   if (denied || featureLocked) return <Navigate to="/" replace />;
   if (moduleId && !isAdmin && isResolving(ent)) return <PageSkeleton />;
@@ -209,7 +210,7 @@ function RequirePermission({ children }: { children: React.ReactNode }) {
             <Button
               size="sm"
               variant="outline"
-              onClick={() => navigateToPage(currentClient && currentClient.id !== ownerClientId ? 'clients' : 'business')}
+              onClick={() => navigateToPage(isSwitchedClient ? 'clients' : 'business')}
             >
               Update Business / Client Profile
             </Button>

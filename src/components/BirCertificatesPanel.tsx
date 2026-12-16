@@ -27,15 +27,15 @@ import {
  */
 export function BirCertificatesPanel() {
   const { currentClient, currentClientId, ownerClientId, businessProfile, showToast } = useAccounting();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isSubuser } = useAuth();
   const entitlements = useEntitlements();
   const [showAllPages] = useShowAllPages();
   const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
   const activeProfile = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
-  const show2316 = isFeatureVisibleForClient(isPayrollAndCompensationApplicable(activeProfile), { isAdmin, showAllPages, isSwitchedClient });
+  const show2316 = isFeatureVisibleForClient(isPayrollAndCompensationApplicable(activeProfile), { isAdmin, showAllPages, isSwitchedClient, isSubuser });
   const show2307 = isFeatureVisibleForClient(
     isExpandedWithholdingApplicable(activeProfile) || isGovernmentCounterpartyApplicable(activeProfile),
-    { isAdmin, showAllPages, isSwitchedClient },
+    { isAdmin, showAllPages, isSwitchedClient, isSubuser },
   );
   const navigate = useNavigate();
   const canPaidExport = hasPaidOnlyFeature(entitlements, isAdmin);

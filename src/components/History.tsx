@@ -79,7 +79,7 @@ type HistoryTab = 'expenses' | 'income' | 'slp' | 'sls';
 
 export function History() {
   const { currentClient, businessProfile, currentClientId, ownerClientId, savePurchase, deletePurchase, deleteSale, saveTinEntry, showToast, navigateToPage, historyTab, setHistoryTab, activeDevice } = useAccounting();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isSubuser } = useAuth();
   const [showAllPages] = useShowAllPages();
   const navigate = useNavigate();
   const entitlements = useEntitlements();
@@ -632,6 +632,7 @@ export function History() {
     isAdmin,
     showAllPages,
     isSwitchedClient,
+    isSubuser,
   });
   const canViewHistoryTab = (tab: HistoryTab) => {
     if (tab === 'expenses' || tab === 'income') return canHistoryDropdown('history_type', tab);

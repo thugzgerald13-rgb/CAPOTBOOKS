@@ -38,21 +38,46 @@ export interface PageVisibilityDecision {
 
 const SHOW_ALL_STORAGE_KEY = 'capot.sidebar.showAllPages';
 const showAllListeners = new Set<() => void>();
+let inMemoryShowAll: boolean | null = null;
 
 export function loadShowAllPages(): boolean {
   try {
-    if (typeof localStorage === 'undefined') return false;
-    return localStorage.getItem(SHOW_ALL_STORAGE_KEY) === '1';
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(SHOW_ALL_STORAGE_KEY);
+      if (raw === '1') {
+        inMemoryShowAll = true;
+        return true;
+      }
+      if (raw === null && inMemoryShowAll !== null) {
+        return inMemoryShowAll;
+      }
+      return false;
+    }
   } catch {
-    return false;
+    // fall back to in-memory toggle when storage is unavailable (e.g. private mode / quota)
   }
+  return inMemoryShowAll ?? false;
 }
 
 export function saveShowAllPages(enabled: boolean): void {
+  inMemoryShowAll = enabled;
   try {
     if (typeof localStorage !== 'undefined') {
       if (enabled) localStorage.setItem(SHOW_ALL_STORAGE_KEY, '1');
       else localStorage.removeItem(SHOW_ALL_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors; inMemoryShowAll preserves the toggle for this session
+  }
+  showAllListeners.forEach((listener) => listener());
+}
+
+/** Resets Accountant View / Full View in both localStorage and memory (used on sign-out and client switch). */
+export function resetShowAllPages(): void {
+  inMemoryShowAll = false;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(SHOW_ALL_STORAGE_KEY);
     }
   } catch {
     // ignore storage errors
@@ -126,10 +151,11 @@ export function isStrictSwitchedClientMode(
  */
 export function isFeatureVisibleForClient(
   predicateResult: boolean,
-  options: { isAdmin?: boolean; showAllPages?: boolean; isSwitchedClient?: boolean },
+  options: { isAdmin?: boolean; showAllPages?: boolean; isSwitchedClient?: boolean; isSubuser?: boolean },
 ): boolean {
   if (options.isSwitchedClient) return predicateResult;
-  if (options.isAdmin || options.showAllPages) return true;
+  if (options.isAdmin) return true;
+  if (options.showAllPages && !options.isSubuser) return true;
   return predicateResult;
 }
 
@@ -307,7 +333,7 @@ export function isPageApplicableForWorkspace(
   if (!norm) return { visible: true };
   if (ALWAYS_OPEN_WORKSPACE_PAGES.has(norm)) return { visible: true };
 
-  const strictSwitchedClient = Boolean(ctx.isSwitchedClient && ctx.client);
+  const strictSwitchedClient = Boolean(ctx.isSwitchedClient);
 
   // Admin on their own workspace (not switched to a client) keeps full developer visibility.
   // When switched to another client, admin STILL sees strictly that client's matrix modules.
@@ -324,30 +350,30 @@ export function isPageApplicableForWorkspace(
     };
   }
 
-  // Accountant View override applies ONLY on the user's own workspace — NEVER leaks across switched clients.
-  if (ctx.showAllOverride && !strictSwitchedClient) return { visible: true };
-
   const role = String(ctx.userRole || '').toLowerCase();
   const isPractice = isPracticeRole(role);
   const isOwner = role === 'owner' || role === 'business';
   const client = ctx.client || null;
-  const allowOverride = !strictSwitchedClient;
+  const allowOverride = !strictSwitchedClient && !ctx.isSubuser;
 
-  // 1. Role-based & Practice defaults
+  // 1. Role-based & Practice defaults (NEVER overridden by Accountant View for single-entity business owners)
   if (norm === 'clients') {
     if (!ctx.isAdmin && !isPractice && (ctx.clientCount ?? 1) <= 1) {
       return {
         visible: false,
         dimension: 'role',
-        canOverrideWithAccountantView: allowOverride,
+        canOverrideWithAccountantView: false,
         reason: 'Multi-client workspace portfolio is for accounting firms and bookkeepers.',
       };
     }
     return { visible: true };
   }
 
+  // Accountant View override applies ONLY on the user's own workspace — NEVER for subusers or switched clients.
+  if (ctx.showAllOverride && allowOverride) return { visible: true };
+
   // Dev-only POS page: when switched to a client, hide unless retail industry & admin.
-  if (norm === 'pos' && strictSwitchedClient) {
+  if (norm === 'pos' && strictSwitchedClient && client) {
     const wf = resolveBusinessWorkflow(client);
     if (wf.industry !== 'retail') {
       return {
@@ -386,7 +412,7 @@ export function isPageApplicableForWorkspace(
     return {
       visible: false,
       dimension: 'accountant_view',
-      canOverrideWithAccountantView: true,
+      canOverrideWithAccountantView: allowOverride,
       reason: 'Enable Accountant View in the sidebar to access formal double-entry books, journal vouchers, and trial balance.',
     };
   }

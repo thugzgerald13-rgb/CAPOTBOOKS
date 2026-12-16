@@ -16,6 +16,7 @@ import {
   isWorkspaceWritable,
 } from '../lib/subscription';
 import { FREE_TIER_MONTHLY_TX_LIMIT } from '../lib/modules';
+import { isStrictSwitchedClientMode, resetShowAllPages } from '../lib/workspaceVisibility';
 import { handleSupabaseError, OperationType } from '../lib/supabaseUtils';
 import {
   syncGeneralLedger,
@@ -703,6 +704,7 @@ export const clearNormalizedClientCache = (clientId?: string) => {
  */
 export const clearAllLocalTenantCaches = () => {
   deltaSyncCache.clear();
+  resetShowAllPages();
   clearAllLocalDb().catch(() => {});
   clearAllCache().catch(() => {});
   try {
@@ -1468,6 +1470,15 @@ export function AccountingProvider({
   useEffect(() => {
     setActivePermissionClientId(currentClientId);
   }, [currentClientId]);
+
+  // Always clear Accountant View / Full View override whenever switching into a
+  // client workspace (covers Header, Clients page, Add/Delete Client, and initial restore).
+  useEffect(() => {
+    const ownerId = user ? ownerClientId(dataOwnerId) : null;
+    if (isStrictSwitchedClientMode(currentClientId, ownerId)) {
+      resetShowAllPages();
+    }
+  }, [currentClientId, user, dataOwnerId]);
 
   // If a team member's grant is revoked while the app is open, the next cloud
   // sync can remove that client from the visible set. Move to another visible

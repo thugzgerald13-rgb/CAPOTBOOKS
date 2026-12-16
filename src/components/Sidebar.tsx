@@ -12,6 +12,7 @@ import { useFeatureVisibility } from '../lib/featureVisibility';
 import {
   isFeatureVisibleForClient,
   isPageApplicableForWorkspace,
+  isPracticeRole,
   isReliefAndSlspApplicable,
   isStrictSwitchedClientMode,
   resolveActiveMatrixClient,
@@ -73,7 +74,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     isAdmin,
     showAllPages,
     isSwitchedClient,
+    isSubuser,
   });
+  const isPracticeAccount = isPracticeRole(userRole);
   const trialOn = isTrialActive(ent, isAdmin);
   const trialOver = hasTrialEnded(ent, isAdmin) && Object.keys(ent.paid).length === 0;
   const planButtonLabel = trialOn
@@ -1164,24 +1167,34 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                  <Shield className="w-3 h-3 text-emerald-500 shrink-0" title="Developer" />
                )}
             </div>
-            {isSwitchedClient && activeMatrixBlueprint ? (
-              <div
-                title={`Client Matrix Active: ${activeMatrixBlueprint.profileId} — ${activeMatrixBlueprint.profileLabel}. Only modules applicable to this client are shown.`}
-                className={cn(
-                  "flex items-center justify-center gap-2 w-full py-2 px-2.5 rounded-xl text-[11px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/60",
-                  isCollapsed && "md:px-2"
-                )}
-              >
-                <Shield className="w-3.5 h-3.5 shrink-0" />
-                <span className={cn("truncate", isCollapsed && "md:hidden")}>
-                  Matrix: {activeMatrixBlueprint.profileId}
-                </span>
-              </div>
-            ) : !isAdmin && (
+            {isSwitchedClient ? (
+              activeMatrixBlueprint && (
+                <div
+                  title={`Client Matrix Active: ${activeMatrixBlueprint.profileId} — ${activeMatrixBlueprint.profileLabel}. Only modules applicable to this client are shown.`}
+                  className={cn(
+                    "flex items-center justify-center gap-2 w-full py-2 px-2.5 rounded-xl text-[11px] font-bold border bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/60",
+                    isCollapsed && "md:px-2"
+                  )}
+                >
+                  <Shield className="w-3.5 h-3.5 shrink-0" />
+                  <span className={cn("truncate", isCollapsed && "md:hidden")}>
+                    Matrix: {activeMatrixBlueprint.profileId}
+                  </span>
+                </div>
+              )
+            ) : !isAdmin && !isSubuser && (
               <button
                 type="button"
                 onClick={toggleShowAllPages}
-                title={showAllPages ? 'Showing all pages (click to return to smart view)' : 'Show hidden accountant & taxpayer-specific pages'}
+                title={
+                  isPracticeAccount
+                    ? (showAllPages
+                        ? 'Showing all modules on your own firm workspace (switched clients remain matrix-filtered)'
+                        : 'Override your firm taxpayer-profile filter to show all modules on your own workspace')
+                    : (showAllPages
+                        ? 'Showing all pages (click to return to simplified business view)'
+                        : 'Show hidden accountant & taxpayer-specific pages')
+                }
                 className={cn(
                   "flex items-center justify-center gap-2 w-full py-2 rounded-xl text-xs font-bold transition-all border",
                   showAllPages
@@ -1192,7 +1205,9 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
               >
                 <BookOpen className="w-3.5 h-3.5 shrink-0" />
                 <span className={cn(isCollapsed && "md:hidden")}>
-                  {showAllPages ? 'Accountant View: ON' : 'Accountant View: OFF'}
+                  {isPracticeAccount
+                    ? (showAllPages ? 'Full Firm View: ON' : 'Full Firm View: OFF')
+                    : (showAllPages ? 'Accountant View: ON' : 'Accountant View: OFF')}
                 </span>
               </button>
             )}
