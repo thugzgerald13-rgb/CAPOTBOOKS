@@ -3,6 +3,7 @@ import { DEFAULT_ACCOUNTS, DEFAULT_ACCOUNTS_ALPHA, inferNormalSide, getPostableC
 import { normalizeIsoDate } from './accountingBalances';
 
 export const SUSPENSE_ACCOUNT_ID = '__suspense_unmapped__';
+const _warnedSuspenseKeys = new Set<string>();
 
 /**
  * Automatic General Ledger posting.
@@ -1803,16 +1804,30 @@ export function syncGeneralLedger(client: Client): Client {
   });
 
   const autoByAccount = new Map<string, GeneralLedgerEntry[]>();
+  let suspenseCount = 0;
+  const staleAccountIds = new Set<string>();
   balancedPostings.forEach(p => {
     // Double-entry invariant: NEVER silently drop one leg of a balanced posting
     // when an accountId is stale or deleted — route to Suspense so Debits == Credits.
     const targetAccountId = accountIds.has(p.accountId) ? p.accountId : SUSPENSE_ACCOUNT_ID;
     if (targetAccountId === SUSPENSE_ACCOUNT_ID) {
-      console.warn(`[CAPOTBOOKS GL] Unmapped/deleted accountId "${p.accountId}" routed to Suspense to preserve double-entry balance.`);
+      suspenseCount += 1;
+      if (p.accountId && p.accountId !== SUSPENSE_ACCOUNT_ID) {
+        staleAccountIds.add(p.accountId);
+      }
     }
     if (!autoByAccount.has(targetAccountId)) autoByAccount.set(targetAccountId, []);
     autoByAccount.get(targetAccountId)!.push(p.entry);
   });
+  if (suspenseCount > 0) {
+    const staleList = [...staleAccountIds].sort();
+    const warnKey = `${client.id || 'client'}:${suspenseCount}:${staleList.join(',')}`;
+    if (!_warnedSuspenseKeys.has(warnKey)) {
+      _warnedSuspenseKeys.add(warnKey);
+      const detail = staleList.length ? ` (stale/deleted IDs: ${staleList.join(', ')})` : '';
+      console.warn(`[CAPOTBOOKS GL] ${suspenseCount} unmapped/unbalanced posting(s) routed to Suspense to preserve double-entry balance${detail}.`);
+    }
+  }
 
   const existing = client.glAccounts || [];
   const nextByAccount = new Map<string, GeneralLedgerAccount>();
