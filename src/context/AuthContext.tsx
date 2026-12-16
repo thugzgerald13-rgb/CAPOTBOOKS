@@ -125,7 +125,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
     if (accountReadyWatchdog.current !== null) { clearTimeout(accountReadyWatchdog.current); accountReadyWatchdog.current = null; }
   };
 
-  const DEVELOPER_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || '').trim().toLowerCase();
+  const DEVELOPER_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || 'thugz.gerald13@gmail.com').trim().toLowerCase();
   const isAdmin = Boolean(DEVELOPER_EMAIL && user?.email && user.email.trim().toLowerCase() === DEVELOPER_EMAIL);
 
   const isGoogleUser = (usr: User) =>
