@@ -83,17 +83,21 @@ const COMMON_ACCOUNT_SEEDS: AccountSeed[] = [
   { numericId: '121000', alphaId: 'ASFLT1', name: 'FINANCIAL ASSETS LONG-TERM', type: 'Asset', normalSide: 'debit', parentNumericId: '120000', parentAlphaId: 'ASNCU1' },
   // 122000 INVESTMENT PROPERTY (shows rollup)
   { numericId: '122000', alphaId: 'ASINV1', name: 'INVESTMENT PROPERTY', type: 'Asset', normalSide: 'debit', parentNumericId: '120000', parentAlphaId: 'ASNCU1' },
-  // 123000 PROPERTY, PLANT AND EQUIPMENT (shows rollup)
+  // 123000 PROPERTY, PLANT AND EQUIPMENT (shows rollup — each depreciable PPE has its own contra sub-account)
   { numericId: '123000', alphaId: 'ASPPE1', name: 'PROPERTY, PLANT AND EQUIPMENT', type: 'Asset', normalSide: 'debit', parentNumericId: '120000', parentAlphaId: 'ASNCU1' },
   { numericId: '123100', alphaId: 'LAND01', name: 'Land', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
   { numericId: '123200', alphaId: 'BLDG01', name: 'Buildings', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123210', alphaId: 'ADBL01', name: 'Accumulated Depreciation - Buildings', type: 'Asset', normalSide: 'credit', parentNumericId: '123200', parentAlphaId: 'BLDG01' },
   { numericId: '123300', alphaId: 'MACH01', name: 'Machinery and Equipment', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123310', alphaId: 'ADMC01', name: 'Accumulated Depreciation - Machinery and Equipment', type: 'Asset', normalSide: 'credit', parentNumericId: '123300', parentAlphaId: 'MACH01' },
   { numericId: '123400', alphaId: 'OEQP01', name: 'Office Equipment', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123410', alphaId: 'ADOE01', name: 'Accumulated Depreciation - Office Equipment', type: 'Asset', normalSide: 'credit', parentNumericId: '123400', parentAlphaId: 'OEQP01' },
   { numericId: '123500', alphaId: 'FFIX01', name: 'Furniture and Fixtures', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123510', alphaId: 'ADFF01', name: 'Accumulated Depreciation - Furniture and Fixtures', type: 'Asset', normalSide: 'credit', parentNumericId: '123500', parentAlphaId: 'FFIX01' },
   { numericId: '123600', alphaId: 'TRAN01', name: 'Transportation Equipment', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
-  { numericId: '123700', alphaId: 'ADP001', name: 'Accumulated Depreciation - PPE', type: 'Asset', normalSide: 'credit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123610', alphaId: 'ADTR01', name: 'Accumulated Depreciation - Transportation Equipment', type: 'Asset', normalSide: 'credit', parentNumericId: '123600', parentAlphaId: 'TRAN01' },
   { numericId: '123800', alphaId: 'ROUA01', name: 'Right-of-Use (ROU) Assets', type: 'Asset', normalSide: 'debit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
-  { numericId: '123900', alphaId: 'ADRO01', name: 'Accumulated Depreciation - ROU Assets', type: 'Asset', normalSide: 'credit', parentNumericId: '123000', parentAlphaId: 'ASPPE1' },
+  { numericId: '123810', alphaId: 'ADRO01', name: 'Accumulated Depreciation - Right-of-Use (ROU) Assets', type: 'Asset', normalSide: 'credit', parentNumericId: '123800', parentAlphaId: 'ROUA01' },
   // 124000 BIOLOGICAL ASSETS - LONG-TERM (shows rollup)
   { numericId: '124000', alphaId: 'ASBLT1', name: 'BIOLOGICAL ASSETS - LONG-TERM', type: 'Asset', normalSide: 'debit', parentNumericId: '120000', parentAlphaId: 'ASNCU1' },
   // 125000 INTANGIBLE ASSETS (shows rollup)
