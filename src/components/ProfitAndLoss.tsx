@@ -5,6 +5,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import {
   formatAccountAmount,
+  getAccountBalancesForRange,
   getClientLegalDisplayName,
   getCoaAccounts,
   getCurrentYear,
@@ -184,6 +185,61 @@ export function ProfitAndLoss() {
     [activeTemplate, rawAccounts, coa]
   );
 
+  // Balance Sheet Inventory (Asset 114xxx) Beginning & Ending schedule values for
+  // Retail/Trading and Manufacturing when no separate Costs-type Beg/End accounts exist.
+  // Displayed as BS Memo figures without double-counting Perpetual COGS or breaking Net Income tie-out.
+  const inventoryMemoByGroup = useMemo(() => {
+    const map = new Map<string, { cur: number; prior: number; accountId?: string; accountName?: string }>();
+    if (!currentClient || (activeTemplate.industry !== 'retail' && activeTemplate.industry !== 'manufacturing')) {
+      return map;
+    }
+    const curRange = getAccountBalancesForRange(currentClient, range.start, range.end);
+    const priorRange = getAccountBalancesForRange(currentClient, range.priorStart, range.priorEnd);
+    const priorById = new Map(priorRange.map(r => [String(r.account.id), r]));
+
+    const isInvAsset = (r: (typeof curRange)[number]) =>
+      String(r.account.type || '').toLowerCase() === 'asset' &&
+      !r.account.isHeader &&
+      /inventor|merchandise|raw\s*material|work\s*in\s*process|\bwip\b|finished\s*good/i.test(String(r.account.name || '')) &&
+      !/accumulated|allowance|obsolesc|shrinkage|supplies|consumable/i.test(String(r.account.name || ''));
+
+    const invAssets = curRange.filter(isInvAsset);
+
+    const summarize = (predicate: (name: string) => boolean, side: 'beg' | 'end') => {
+      const matched = invAssets.filter(r => predicate(String(r.account.name || '')));
+      const curRaw = matched.reduce((sum, r) => sum + (side === 'beg' ? r.beginningBalance : r.endingBalance), 0);
+      const priorRaw = matched.reduce((sum, r) => {
+        const pr = priorById.get(String(r.account.id));
+        return sum + (pr ? (side === 'beg' ? pr.beginningBalance : pr.endingBalance) : 0);
+      }, 0);
+      const sign = side === 'end' ? -1 : 1;
+      const primary = matched.length === 1 ? matched[0].account : undefined;
+      return {
+        cur: sign * curRaw,
+        prior: sign * priorRaw,
+        accountId: primary ? String(primary.id) : undefined,
+        accountName: primary ? primary.name : undefined,
+      };
+    };
+
+    if (activeTemplate.industry === 'retail') {
+      const matchRetail = (n: string) => /merchandise|inventor/i.test(n);
+      map.set('cos_beg_inv', summarize(matchRetail, 'beg'));
+      map.set('cos_end_inv', summarize(matchRetail, 'end'));
+    } else if (activeTemplate.industry === 'manufacturing') {
+      const matchRm = (n: string) => /raw\s*material/i.test(n);
+      const matchWip = (n: string) => /work\s*in\s*process|\bwip\b/i.test(n);
+      const matchFg = (n: string) => /finished\s*good/i.test(n);
+      map.set('cogm_rm_beg', summarize(matchRm, 'beg'));
+      map.set('cogm_rm_end', summarize(matchRm, 'end'));
+      map.set('cogm_wip_beg', summarize(matchWip, 'beg'));
+      map.set('cogm_wip_end', summarize(matchWip, 'end'));
+      map.set('cogm_fg_beg', summarize(matchFg, 'beg'));
+      map.set('cogm_fg_end', summarize(matchFg, 'end'));
+    }
+    return map;
+  }, [currentClient, activeTemplate.industry, range.start, range.end, range.priorStart, range.priorEnd]);
+
   useEffect(() => {
     if (!currentClientId) { setReportError(null); return; }
     setReportError(totals.balances.length ? null : 'No accounts found.');
@@ -326,7 +382,11 @@ export function ProfitAndLoss() {
       if (r.kind === 'group') {
         const visibleAccounts = r.accounts.filter(a => !a.hidden);
         if (!r.showDetail || visibleAccounts.length === 0) {
-          rows.push(rowOf(currentSection, r.label, r.cur, r.prior));
+          const invMemo = visibleAccounts.length === 0 ? inventoryMemoByGroup.get(r.id) : undefined;
+          const label = invMemo && (Math.abs(invMemo.cur) >= 0.005 || Math.abs(invMemo.prior) >= 0.005)
+            ? `${r.label} (BS Memo)`
+            : r.label;
+          rows.push(rowOf(currentSection, label, invMemo ? invMemo.cur : r.cur, invMemo ? invMemo.prior : r.prior));
         } else {
           for (const a of visibleAccounts) {
             rows.push(rowOf(currentSection || r.label, formatLabel(a.account_id, a.account_name), a.cur, a.prior));
@@ -541,12 +601,26 @@ export function ProfitAndLoss() {
                       );
                     }
 
-                    // Detailed group with 0 visible accounts (only shown when hideZeroLines is false)
+                    // Detailed group with 0 P&L accounts (e.g. always-visible Beginning/Ending Inventory or when hideZeroLines is false)
                     if (visibleAccounts.length === 0) {
+                      const invMemo = inventoryMemoByGroup.get(row.id);
+                      const hasMemoVal = Boolean(invMemo && (Math.abs(invMemo.cur) >= 0.005 || Math.abs(invMemo.prior) >= 0.005));
                       return (
-                        <tr key={row.id}>
-                          <td className="pl-4 py-1.5 text-slate-400 dark:text-slate-500">{row.label}</td>
-                          {renderMetricCells(0, 0)}
+                        <tr
+                          key={row.id}
+                          onClick={invMemo?.accountId ? () => openDrilldown(invMemo.accountId!, invMemo.accountName || row.label) : undefined}
+                          title={invMemo ? 'Balance Sheet inventory balance (memo — Perpetual COGS already reflects inventory movement so Net Income stays tied to the General Ledger)' : undefined}
+                          className={invMemo?.accountId ? 'cursor-pointer hover:bg-blue-50/60 dark:hover:bg-blue-950/20 transition-colors group' : undefined}
+                        >
+                          <td className={`pl-4 py-1.5 ${invMemo ? 'text-slate-700 dark:text-slate-300 font-medium' : 'text-slate-400 dark:text-slate-500'}`}>
+                            <span>{row.label}</span>
+                            {hasMemoVal && (
+                              <span className="ml-2 inline-block rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                BS Memo
+                              </span>
+                            )}
+                          </td>
+                          {renderMetricCells(invMemo ? invMemo.cur : 0, invMemo ? invMemo.prior : 0)}
                         </tr>
                       );
                     }

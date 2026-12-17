@@ -38,6 +38,8 @@ export interface IsTemplateLine {
   display?: IsDisplaySign;
   /** Show each account under the group (true) or a single summarized line (false). */
   showDetail?: boolean;
+  /** Keep this group visible even when hideZeroLines is enabled and no P&L accounts match (e.g. Beginning/Ending Inventory). */
+  alwaysShow?: boolean;
   // ---- subtotal-only ----
   /** running = everything above (e.g. Gross Profit, Net Income); section = groups since the previous subtotal (e.g. Total Cost of Sales). */
   mode?: IsSubtotalMode;
@@ -84,8 +86,9 @@ const group = (
   label: string,
   rule: Pick<IsTemplateLine, 'accountTypes' | 'namePattern' | 'ancestorPattern' | 'excludePattern'>,
   display: IsDisplaySign,
-  showDetail = true
-): IsTemplateLine => ({ id, kind: 'group', label, ...rule, display, showDetail });
+  showDetail = true,
+  alwaysShow = false
+): IsTemplateLine => ({ id, kind: 'group', label, ...rule, display, showDetail, ...(alwaysShow ? { alwaysShow: true } : {}) });
 const subtotal = (id: string, label: string, mode: IsSubtotalMode, emphasis: IsEmphasis = 'strong', display: IsDisplaySign = 'credit'): IsTemplateLine =>
   ({ id, kind: 'subtotal', label, mode, emphasis, display });
 
@@ -119,10 +122,12 @@ const INDUSTRY_LINES: Record<ClientIndustry, () => IsTemplateLine[]> = {
   retail: () => [
     ...revenueBlock('REVENUE', 'Sales Revenue', 'Less: Sales Returns, Allowances and Discounts', 'NET SALES'),
     header('cost_h', 'COST OF SALES'),
-    group('cos_purchases', 'Purchases / Cost of Merchandise Sold', { accountTypes: COST, ancestorPattern: 'purchase|cost of goods|merchandise|inventor', excludePattern: 'freight|packag' }, 'debit'),
+    group('cos_beg_inv', 'Merchandise Inventory, Beginning', { accountTypes: COST, ancestorPattern: 'beginning.*inventor|inventor.*beginning|opening.*inventor|\\bbeg\\.?\\s*inv' }, 'debit', true, true),
+    group('cos_purchases', 'Purchases / Cost of Merchandise Sold', { accountTypes: COST, ancestorPattern: 'purchase|cost of goods|merchandise|inventor', excludePattern: 'freight|packag|beginning|opening|ending|closing|\\bbeg\\b|\\bend\\b' }, 'debit'),
     group('cos_freight', 'Freight-In', { accountTypes: COST, ancestorPattern: 'freight' }, 'debit'),
     group('cos_packaging', 'Packaging Supplies', { accountTypes: COST, ancestorPattern: 'packag' }, 'debit'),
-    group('cos_other', 'Other Costs of Sales', { accountTypes: COST }, 'debit'),
+    group('cos_other', 'Other Costs of Sales', { accountTypes: COST, excludePattern: 'beginning|opening|ending|closing' }, 'debit'),
+    group('cos_end_inv', 'Less: Merchandise Inventory, Ending', { accountTypes: COST, ancestorPattern: 'ending.*inventor|inventor.*ending|closing.*inventor|\\bend\\.?\\s*inv' }, 'debit', true, true),
     subtotal('cost_total', 'TOTAL COST OF SALES', 'section', 'strong', 'debit'),
     ...operatingAndBelowTheLine('GROSS PROFIT'),
   ],
@@ -139,10 +144,16 @@ const INDUSTRY_LINES: Record<ClientIndustry, () => IsTemplateLine[]> = {
   manufacturing: () => [
     ...revenueBlock('REVENUE', 'Manufacturing Sales Revenue', 'Less: Sales Returns, Allowances and Discounts', 'NET SALES'),
     header('cost_h', 'COST OF GOODS MANUFACTURED AND SOLD'),
-    group('cogm_materials', 'Direct Materials Used', { accountTypes: COST, ancestorPattern: 'direct materials?|raw materials?|purchase|freight' }, 'debit'),
+    group('cogm_rm_beg', 'Raw Materials Inventory, Beginning', { accountTypes: COST, ancestorPattern: '(raw\\s*material|direct\\s*material).*\\b(beg|beginning|opening)\\b|\\b(beg|beginning|opening)\\b.*(raw\\s*material|direct\\s*material)' }, 'debit', true, true),
+    group('cogm_materials', 'Direct Materials Purchases & Freight-In', { accountTypes: COST, ancestorPattern: 'direct materials?|raw materials?|purchase|freight', excludePattern: 'beginning|opening|ending|closing|\\bbeg\\b|\\bend\\b' }, 'debit'),
+    group('cogm_rm_end', 'Less: Raw Materials Inventory, Ending', { accountTypes: COST, ancestorPattern: '(raw\\s*material|direct\\s*material).*\\b(end|ending|closing)\\b|\\b(end|ending|closing)\\b.*(raw\\s*material|direct\\s*material)' }, 'debit', true, true),
     group('cogm_labor', 'Direct Labor', { accountTypes: COST, ancestorPattern: '\\bdirect\\b[^,]*lab(o|ou)r' }, 'debit'),
     group('cogm_overhead', 'Factory Overhead', { accountTypes: COST, ancestorPattern: 'overhead|indirect|factory|light and water|utilit|depreciation|quality|repair' }, 'debit'),
-    group('cogm_other', 'Other Manufacturing Costs / Inventory Adjustments', { accountTypes: COST }, 'debit'),
+    group('cogm_wip_beg', 'Work in Process Inventory, Beginning', { accountTypes: COST, ancestorPattern: '(work\\s*in\\s*process|wip).*\\b(beg|beginning|opening)\\b|\\b(beg|beginning|opening)\\b.*(work\\s*in\\s*process|wip)' }, 'debit', true, true),
+    group('cogm_wip_end', 'Less: Work in Process Inventory, Ending', { accountTypes: COST, ancestorPattern: '(work\\s*in\\s*process|wip).*\\b(end|ending|closing)\\b|\\b(end|ending|closing)\\b.*(work\\s*in\\s*process|wip)' }, 'debit', true, true),
+    group('cogm_fg_beg', 'Finished Goods Inventory, Beginning', { accountTypes: COST, ancestorPattern: '(finished\\s*goods?).*\\b(beg|beginning|opening)\\b|\\b(beg|beginning|opening)\\b.*(finished\\s*goods?)|beginning.*inventor|inventor.*beginning|opening.*inventor' }, 'debit', true, true),
+    group('cogm_other', 'Other Manufacturing Costs / Inventory Adjustments', { accountTypes: COST, excludePattern: 'beginning|opening|ending|closing' }, 'debit'),
+    group('cogm_fg_end', 'Less: Finished Goods Inventory, Ending', { accountTypes: COST, ancestorPattern: '(finished\\s*goods?).*\\b(end|ending|closing)\\b|\\b(end|ending|closing)\\b.*(finished\\s*goods?)|ending.*inventor|inventor.*ending|closing.*inventor' }, 'debit', true, true),
     subtotal('cost_total', 'TOTAL COST OF GOODS MANUFACTURED AND SOLD', 'section', 'strong', 'debit'),
     ...operatingAndBelowTheLine('GROSS PROFIT'),
   ],
@@ -227,12 +238,16 @@ export function resolveIncomeStatementTemplate(saved: unknown, industry?: Client
     .filter((l): l is IsTemplateLine => !!l && typeof l.id === 'string' && ['header', 'group', 'subtotal'].includes(String(l.kind)))
     .map(l => ({ ...l, label: String(l.label ?? '') }));
   if (!lines.length) return getDefaultIncomeStatementTemplate(industry);
+  const resolvedIndustry = normalizeIndustry(industry || t.industry);
+  const isCustomized = Boolean(t.customized);
   return {
     version: 1,
-    industry: normalizeIndustry(t.industry || industry),
-    customized: Boolean(t.customized),
+    industry: resolvedIndustry,
+    customized: isCustomized,
     hideZeroLines: t.hideZeroLines !== false,
-    lines,
+    // Non-customized templates always inherit the latest industry default lines
+    // (e.g. Beginning & Ending Inventory lines for Retail/Trading and Manufacturing).
+    lines: isCustomized ? lines : INDUSTRY_LINES[resolvedIndustry](),
     assignments: t.assignments && typeof t.assignments === 'object' ? { ...t.assignments } : {},
     updatedAt: t.updatedAt,
   };
@@ -375,7 +390,7 @@ export function computeIncomeStatement(template: IncomeStatementTemplate, rawAcc
         kind: 'group', id: l.id, label: l.label, display: l.display || 'debit', showDetail: l.showDetail !== false,
         accounts: members.map(a => ({ account_id: a.account_id, account_name: a.account_name, cur: sign * a.cur, prior: sign * a.prior, hidden: hide && isZero(a.cur) && isZero(a.prior) })),
         cur: sign * sCur, prior: sign * sPrior,
-        hidden: hide && isZero(sCur) && isZero(sPrior) && members.every(a => isZero(a.cur) && isZero(a.prior)),
+        hidden: !l.alwaysShow && hide && isZero(sCur) && isZero(sPrior) && members.every(a => isZero(a.cur) && isZero(a.prior)),
         synthetic: l.id === UNMAPPED_ID,
       });
       continue;
