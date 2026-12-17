@@ -6,9 +6,10 @@ import { Modal } from './ui/Modal';
 import { Combobox } from './ui/Combobox';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS, getLocalTodayIso } from '../lib/utils';
-import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw } from 'lucide-react';
+import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw, FileSpreadsheet } from 'lucide-react';
 import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
-import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
+import { useEntitlements, isFreeTierOnly, hasPaidOnlyFeature } from '../lib/subscription';
+import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, inferNormalSide } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
@@ -164,6 +165,8 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const { hasPermission, isAdmin } = useAuth();
   const entitlements = useEntitlements();
   const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
+  const canBulkTemplateImport = hasPaidOnlyFeature(entitlements, isAdmin);
+  const [templateImportOpen, setTemplateImportOpen] = useState(false);
   const canViewInvoiced = hasPermission(modulePermissionKey('purchases')) && hasPermission(actionPermissionKey('purchases', 'view'));
   const canViewOtherPayments = hasPermission(modulePermissionKey('purchases')) && hasPermission(modulePermissionKey('purchases_other_payments')) && hasPermission(actionPermissionKey('purchases_other_payments', 'view'));
 
@@ -1102,16 +1105,29 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
           title={currentDat ? 'Purchases (DAT)' : isOtherPayments ? 'Other Payments & Vouchers' : 'Purchases (Invoiced)'}
           icon={<ShoppingCart className="w-5 h-5 text-amber-500" />}
           actions={
-            (canViewInvoiced || canViewOtherPayments) ? (
-              <div role="tablist" aria-label="Expense entry type" className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700">
-                {canViewInvoiced && (
-                  <button type="button" role="tab" aria-selected={!isOtherPayments} onClick={() => navigate('/purchases/invoiced')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${!isOtherPayments ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Invoiced</button>
-                )}
-                {canViewOtherPayments && (
-                  <button type="button" role="tab" aria-selected={isOtherPayments} onClick={() => navigate('/purchases/other-payments')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${isOtherPayments ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Other Payments</button>
-                )}
-              </div>
-            ) : undefined
+            <div className="flex flex-wrap items-center gap-2">
+              {canPurchaseAction('add') && (
+                <button
+                  type="button"
+                  onClick={() => setTemplateImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-cyan-300 dark:border-cyan-700 bg-cyan-50 hover:bg-cyan-100 dark:bg-cyan-950/30 dark:hover:bg-cyan-950/50 text-cyan-800 dark:text-cyan-200 shadow-sm transition-colors cursor-pointer"
+                  title={canBulkTemplateImport ? 'Bulk import supplier bills & payables using the CAPOTBOOKS Excel/CSV template' : 'Paid plan required for Bulk Template Import'}
+                >
+                  {canBulkTemplateImport ? <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" /> : <Lock className="w-3.5 h-3.5 text-amber-500" />}
+                  <span>Bulk Import (Template)</span>
+                </button>
+              )}
+              {(canViewInvoiced || canViewOtherPayments) && (
+                <div role="tablist" aria-label="Expense entry type" className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700">
+                  {canViewInvoiced && (
+                    <button type="button" role="tab" aria-selected={!isOtherPayments} onClick={() => navigate('/purchases/invoiced')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${!isOtherPayments ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Invoiced</button>
+                  )}
+                  {canViewOtherPayments && (
+                    <button type="button" role="tab" aria-selected={isOtherPayments} onClick={() => navigate('/purchases/other-payments')} className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${isOtherPayments ? 'bg-amber-500 text-slate-950 shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'}`}>Other Payments</button>
+                  )}
+                </div>
+              )}
+            </div>
           }
         />
       )}
@@ -1952,6 +1968,14 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
           </div>
         )}
       </div>
+      {!embedded && (
+        <PaidBulkTemplateImportModal
+          open={templateImportOpen}
+          mode="purchases"
+          onClose={() => setTemplateImportOpen(false)}
+          onImported={() => {}}
+        />
+      )}
     </div>
   );
 }

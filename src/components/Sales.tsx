@@ -5,7 +5,7 @@ import { formatTIN, MONTHS, getMonthName, getLocalTodayIso } from '../lib/utils'
 import { Receipt, Plus, RotateCcw, Paperclip, Upload, X, FileText, Image as ImageIcon, Lock, FileSpreadsheet, Sparkles } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { useEntitlements, isFreeTierOnly } from '../lib/subscription';
+import { useEntitlements, isFreeTierOnly, hasPaidOnlyFeature } from '../lib/subscription';
 import { supabase } from '../lib/supabase';
 
 import { useGranularPermissions } from '../lib/useGranularPermissions';
@@ -13,6 +13,7 @@ import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
 import { SalesExcelImportModal } from './SalesExcelImportModal';
+import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
 import { getRevenueCoaAccounts, findVatSeparatedRevenueAccounts, resolveVatAwareRevenueAccount } from '../lib/glPosting';
 
 type SaleAttachment = {
@@ -263,6 +264,8 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [excelImportOpen, setExcelImportOpen] = useState(false);
+  const [templateImportOpen, setTemplateImportOpen] = useState(false);
+  const canBulkTemplateImport = hasPaidOnlyFeature(entitlements, isAdmin);
   const [autoCorrectingCoa, setAutoCorrectingCoa] = useState(false);
 
   const handleAutoCorrectCoa = async () => {
@@ -599,6 +602,18 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
                 <Sparkles className={`w-3.5 h-3.5 text-emerald-500 ${autoCorrectingCoa ? 'animate-spin' : ''}`} />
                 <span>{autoCorrectingCoa ? 'Auto-Correcting...' : 'Auto-Correct to COA'}</span>
               </button>
+              {canSalesAction('add') && (
+                <button
+                  type="button"
+                  disabled={!currentClientId}
+                  onClick={() => setTemplateImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-cyan-300 dark:border-cyan-700 bg-cyan-50 hover:bg-cyan-100 dark:bg-cyan-950/30 dark:hover:bg-cyan-950/50 text-cyan-800 dark:text-cyan-200 shadow-sm transition-colors cursor-pointer disabled:opacity-50"
+                  title={canBulkTemplateImport ? 'Bulk import issued invoices & receivables using the CAPOTBOOKS Excel/CSV template' : 'Paid plan required for Bulk Template Import'}
+                >
+                  {canBulkTemplateImport ? <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" /> : <Lock className="w-3.5 h-3.5 text-amber-500" />}
+                  <span>Bulk Import (Template)</span>
+                </button>
+              )}
               {isAdmin && (
                 <button
                   type="button"
@@ -849,6 +864,14 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
         <SalesExcelImportModal
           open={excelImportOpen}
           onClose={() => setExcelImportOpen(false)}
+          onImported={() => setSalesRefresh(v => v + 1)}
+        />
+      )}
+      {!embedded && (
+        <PaidBulkTemplateImportModal
+          open={templateImportOpen}
+          mode="sales"
+          onClose={() => setTemplateImportOpen(false)}
           onImported={() => setSalesRefresh(v => v + 1)}
         />
       )}
