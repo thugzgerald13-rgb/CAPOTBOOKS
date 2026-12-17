@@ -2465,10 +2465,10 @@ export function ChartOfAccounts() {
   const updatePendingReviewCodeSuffix = (rowIndex: number, rawSuffix: string, padOnBlur = false) => {
     const isAlpha = currentClient.coaFormat === 'alphanumeric';
     const cleaned = isAlpha
-      ? rawSuffix.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 2)
-      : rawSuffix.replace(/[^0-9]/g, '').slice(0, 2);
+      ? rawSuffix.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 3)
+      : rawSuffix.replace(/[^0-9]/g, '').slice(0, 3);
 
-    if (!padOnBlur && cleaned.length < 2) {
+    if (!padOnBlur && cleaned.length < 3) {
       setReviewCodeDrafts(prev => ({ ...prev, [rowIndex]: cleaned }));
       return;
     }
@@ -2476,9 +2476,9 @@ export function ChartOfAccounts() {
     const targetSnap = pendingReviewAccounts[rowIndex];
     if (targetSnap) {
       const oldIdSnap = String(targetSnap.id || '');
-      const prefixSnap = oldIdSnap.length > 2 ? oldIdSnap.slice(0, -2) : '';
-      const fallbackSnap = oldIdSnap.slice(-2);
-      const finalSnap = cleaned.length === 0 ? fallbackSnap : cleaned.length === 1 ? `0${cleaned}` : cleaned;
+      const prefixSnap = oldIdSnap.length > 3 ? oldIdSnap.slice(0, -3) : '';
+      const fallbackSnap = oldIdSnap.slice(-3);
+      const finalSnap = cleaned.length === 0 ? fallbackSnap : cleaned.padStart(3, '0');
       const newIdSnap = `${prefixSnap}${finalSnap}`;
       if (newIdSnap !== oldIdSnap) {
         const anotherSharesOld = pendingReviewAccounts.some((a, i) => i !== rowIndex && String(a.id) === oldIdSnap);
@@ -2491,13 +2491,11 @@ export function ChartOfAccounts() {
       const target = prev[rowIndex];
       if (!target) return prev;
       const oldId = String(target.id || '');
-      const prefix = oldId.length > 2 ? oldId.slice(0, -2) : '';
-      const fallbackSuffix = oldId.slice(-2);
+      const prefix = oldId.length > 3 ? oldId.slice(0, -3) : '';
+      const fallbackSuffix = oldId.slice(-3);
       const finalSuffix = cleaned.length === 0
         ? fallbackSuffix
-        : cleaned.length === 1
-          ? `0${cleaned}`
-          : cleaned;
+        : cleaned.padStart(3, '0');
       const newId = `${prefix}${finalSuffix}`;
       if (newId === oldId) return prev;
       const anotherSharesOld = prev.some((a, i) => i !== rowIndex && String(a.id) === oldId);
@@ -3589,7 +3587,7 @@ export function ChartOfAccounts() {
                     </div>
                     <div className="overflow-x-auto">
                       <div className="min-w-[1060px]">
-                        <div className="grid grid-cols-[28px_96px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500 border-b border-slate-200 dark:border-slate-800">
+                        <div className="grid grid-cols-[28px_104px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase font-bold tracking-wide text-slate-500 border-b border-slate-200 dark:border-slate-800">
                           <div>#</div><div>Code</div><div>Account Title</div><div>Type</div><div className="text-center">Side</div><div>1st Hierarchy</div><div>2nd Hierarchy</div><div>3rd Hierarchy</div><div className="text-right">Opening / Prev. Bal.</div><div className="text-center">Actions</div>
                         </div>
                         <div className="max-h-[42vh] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
@@ -3610,8 +3608,8 @@ export function ChartOfAccounts() {
                             const nominal = isNominalAccountType(account.type);
                             const balVal = nominal ? account.previousYearBalance : account.openingBalance;
                             const codeStr = String(account.id || '');
-                            const codePrefix = codeStr.length > 2 ? codeStr.slice(0, -2) : '';
-                            const codeSuffixValue = index in reviewCodeDrafts ? reviewCodeDrafts[index] : codeStr.slice(-2);
+                            const codePrefix = codeStr.length > 3 ? codeStr.slice(0, -3) : '';
+                            const codeSuffixValue = index in reviewCodeDrafts ? reviewCodeDrafts[index] : codeStr.slice(-3);
                             const upperCode = codeStr.trim().toUpperCase();
                             const isDuplicateCode =
                               pendingReviewAccounts.some(
@@ -3620,7 +3618,7 @@ export function ChartOfAccounts() {
                               reviewCategoryOptions.some(opt => String(opt.id || '').trim().toUpperCase() === upperCode);
                             const isAlphaFormat = currentClient.coaFormat === 'alphanumeric';
                             return (
-                              <div key={index} className="grid grid-cols-[28px_96px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
+                              <div key={index} className="grid grid-cols-[28px_104px_minmax(150px,1.1fr)_105px_58px_minmax(85px,0.5fr)_minmax(145px,0.8fr)_minmax(160px,0.9fr)_120px_92px] gap-2 px-3 py-1.5 items-center text-xs hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
                                 <div className="text-[10px] text-slate-400 font-mono">{index + 1}</div>
                                 <div
                                   className={`flex items-center rounded-md border overflow-hidden font-mono text-xs ${
@@ -3630,8 +3628,8 @@ export function ChartOfAccounts() {
                                   }`}
                                   title={
                                     isDuplicateCode
-                                      ? `Duplicate code "${codeStr}" — edit the last 2 ${isAlphaFormat ? 'characters' : 'digits'} to make it unique`
-                                      : `Prefix "${codePrefix}" is locked to its hierarchy; edit the last 2 ${isAlphaFormat ? 'alphanumeric characters' : 'digits'}`
+                                      ? `Duplicate code "${codeStr}" — edit the last 3 ${isAlphaFormat ? 'characters' : 'digits'} to make it unique`
+                                      : `Prefix "${codePrefix}" is locked to its hierarchy; edit the last 3 ${isAlphaFormat ? 'alphanumeric characters' : 'digits'}`
                                   }
                                 >
                                   {codePrefix && (
@@ -3642,12 +3640,12 @@ export function ChartOfAccounts() {
                                   <input
                                     type="text"
                                     inputMode={isAlphaFormat ? 'text' : 'numeric'}
-                                    maxLength={2}
+                                    maxLength={3}
                                     value={codeSuffixValue}
                                     onChange={e => updatePendingReviewCodeSuffix(index, e.target.value, false)}
                                     onBlur={e => updatePendingReviewCodeSuffix(index, e.target.value, true)}
-                                    className="w-8 px-1 py-1 text-[11px] font-mono font-bold text-center text-indigo-700 dark:text-indigo-300 bg-transparent outline-none"
-                                    aria-label={`Account code last 2 characters row ${index + 1}`}
+                                    className="w-10 px-1 py-1 text-[11px] font-mono font-bold text-center text-indigo-700 dark:text-indigo-300 bg-transparent outline-none"
+                                    aria-label={`Account code last 3 characters row ${index + 1}`}
                                   />
                                 </div>
                                 <div>
