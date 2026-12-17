@@ -24,6 +24,13 @@ import {
 import { EBIR_FORMS, getApplicableEBirForms, computeEBirFormValues, downloadEBirFormXml, printEBirForm } from '../lib/eBirForms';
 import { useNavigate } from 'react-router-dom';
 import { OfflineEBirFormViewer } from './OfflineEBirFormViewer';
+import {
+  printBirRegistrationPackHtml,
+  downloadBirRegistrationPackHtml,
+  printAuditTrailReportHtml,
+} from '../lib/birRegistrationPack';
+import { fetchAuditLog, loadAuditLog } from '../lib/accessControl';
+import packageJson from '../../package.json';
 import type { PeriodLedgerInput, RecreatedFormDraftState, ComputedRecreatedTotals } from '../lib/offlineEBirFormCatalog';
 
 // Standard & workflow-aware BIR filing deadlines generator for Philippines
@@ -215,6 +222,7 @@ export function generateStandardDeadlines(
 }
 
 export function BIRForms() {
+  const [regPackBusy, setRegPackBusy] = useState<'print' | 'download' | 'audit' | null>(null);
   const canEdit = usePermission('edit_transactions');
   const { canAction: canBirAction, canDropdownOption: canBirDropdown } = useGranularPermissions('bir_forms');
   const navigate = useNavigate();
@@ -858,6 +866,34 @@ export function BIRForms() {
     return <div className="m-6 rounded-xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-800">You do not have permission to open this BIR form. Contact your account administrator to request access.</div>;
   }
 
+  const handleRegistrationPackAction = async (mode: 'print' | 'download' | 'audit') => {
+    if (regPackBusy) return;
+    setRegPackBusy(mode);
+    try {
+      const useFallback = !currentClientId || currentClientId === ownerClientId;
+      const mergedClient = {
+        ...(useFallback ? ((businessProfile as any) || {}) : {}),
+        ...((currentClient as any) || {}),
+      } as Client;
+      let entries = loadAuditLog();
+      try {
+        entries = await fetchAuditLog(currentClient?.id || undefined, 100);
+      } catch {
+        // Fall back to locally cached audit entries if offline
+      }
+      const appVersion = packageJson?.version || '1.0.0';
+      if (mode === 'print') {
+        printBirRegistrationPackHtml(mergedClient, entries, appVersion);
+      } else if (mode === 'download') {
+        downloadBirRegistrationPackHtml(mergedClient, entries, appVersion);
+      } else {
+        printAuditTrailReportHtml(entries, mergedClient);
+      }
+    } finally {
+      setRegPackBusy(null);
+    }
+  };
+
   return (
     <div className="w-full flex flex-col">
       <PageHeader title="Philippine BIR Tax Declarations" icon={<FileText className="text-blue-600 w-5 h-5" />} />
@@ -866,6 +902,47 @@ export function BIRForms() {
         <span>Run Date/Time: {new Date().toLocaleString('en-PH', { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true })}</span>
       </div>
       <div className="p-4 md:p-6 flex-1">
+      {/* BIR Books of Accounts / CAS / CBA ORUS Registration Pack (RMC No. 5-2021) */}
+      <div className="no-print mb-4 rounded-2xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/20 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-xs font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <span>Books of Accounts Registration Pack (ORUS / RDO · RMC No. 5-2021)</span>
+          </div>
+          <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
+            Joint Sworn Statement (Annex C), System Description (Annex C-1 / A-3), BIR Annex B Compliance Matrix &amp; Append-Only Audit Trail.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={regPackBusy !== null}
+            onClick={() => void handleRegistrationPackAction('print')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold transition-colors"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            {regPackBusy === 'print' ? 'Preparing…' : 'Print Pack'}
+          </button>
+          <button
+            type="button"
+            disabled={regPackBusy !== null}
+            onClick={() => void handleRegistrationPackAction('download')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100/60 dark:hover:bg-emerald-900/30 disabled:opacity-50 text-xs font-bold transition-colors"
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            {regPackBusy === 'download' ? 'Preparing…' : 'Download HTML'}
+          </button>
+          <button
+            type="button"
+            disabled={regPackBusy !== null}
+            onClick={() => void handleRegistrationPackAction('audit')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-bold transition-colors"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            {regPackBusy === 'audit' ? 'Preparing…' : 'Print Audit Trail'}
+          </button>
+        </div>
+      </div>
       {birValidationErrors.length > 0 && canViewActiveBirForm && (
         <div className="mb-4 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/30 px-4 py-3 text-xs text-rose-700 dark:text-rose-300">
           <div className="font-bold mb-1">Validation — please fix before filing:</div>
