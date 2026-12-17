@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { UserCircle, CheckCircle2, Shield, Bell, Download, Trash2, AlertTriangle, Headphones, Mail, Copy, ExternalLink } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useAccounting } from '../context/AccountingContext';
@@ -27,6 +27,12 @@ export function AccountSettings() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState('');
   const [deleting, setDeleting] = useState(false);
+  // ---- Customer Support mailto fallback ----
+  const [showMailFallback, setShowMailFallback] = useState(false);
+  const mailtoCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => {
+    mailtoCleanupRef.current?.();
+  }, []);
   // ---- Notification preferences & data export ----
   const [prefs, setPrefs] = useState<NotifPrefs>(DEFAULT_PREFS);
   useEffect(() => {
@@ -176,26 +182,74 @@ export function AccountSettings() {
           '',
           '[Describe your question or issue here]',
         ].filter((line): line is string => line !== null).join('\n');
+        const mailtoBody = supportBody.replace(/\n/g, '\r\n');
         const gmailComposeUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(SUPPORT_EMAIL)}&su=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
-        const mailtoUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
-        const copySupportEmail = async () => {
+        const outlookComposeUrl = `https://outlook.live.com/mail/0/deeplink/compose?to=${encodeURIComponent(SUPPORT_EMAIL)}&subject=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
+        const yahooComposeUrl = `https://compose.mail.yahoo.com/?to=${encodeURIComponent(SUPPORT_EMAIL)}&subject=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(supportBody)}`;
+        const mailtoUrl = `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(supportSubject)}&body=${encodeURIComponent(mailtoBody)}`;
+        const writeToClipboard = async (text: string): Promise<boolean> => {
           try {
             if (navigator.clipboard?.writeText) {
-              await navigator.clipboard.writeText(SUPPORT_EMAIL);
-            } else {
-              const el = document.createElement('textarea');
-              el.value = SUPPORT_EMAIL;
-              el.style.position = 'fixed';
-              el.style.opacity = '0';
-              document.body.appendChild(el);
-              el.select();
-              document.execCommand('copy');
-              document.body.removeChild(el);
+              await navigator.clipboard.writeText(text);
+              return true;
             }
-            showToast('Support email copied to clipboard');
+            const el = document.createElement('textarea');
+            el.value = text;
+            el.style.position = 'fixed';
+            el.style.opacity = '0';
+            document.body.appendChild(el);
+            el.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(el);
+            return ok;
           } catch {
-            showToast(`Support email: ${SUPPORT_EMAIL}`);
+            return false;
           }
+        };
+        const copySupportEmail = async () => {
+          const copied = await writeToClipboard(SUPPORT_EMAIL);
+          showToast(copied ? 'Support email copied to clipboard' : `Support email: ${SUPPORT_EMAIL}`);
+        };
+        const handleOpenMailApp = () => {
+          mailtoCleanupRef.current?.();
+          let opened = false;
+          const onLeave = () => {
+            opened = true;
+            cleanup();
+            setShowMailFallback(false);
+          };
+          const onVisibilityChange = () => {
+            if (document.hidden) onLeave();
+          };
+          const timer = window.setTimeout(async () => {
+            cleanup();
+            if (!opened && document.hasFocus()) {
+              setShowMailFallback(true);
+              const copied = await writeToClipboard(SUPPORT_EMAIL);
+              showToast(
+                copied
+                  ? 'No default mail app detected — support email copied. Choose a webmail option below.'
+                  : 'No default mail app detected — choose a webmail option below.'
+              );
+            }
+          }, 1200);
+          const cleanup = () => {
+            window.clearTimeout(timer);
+            window.removeEventListener('blur', onLeave);
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            if (mailtoCleanupRef.current === cleanup) {
+              mailtoCleanupRef.current = null;
+            }
+          };
+          mailtoCleanupRef.current = cleanup;
+          window.addEventListener('blur', onLeave);
+          document.addEventListener('visibilitychange', onVisibilityChange);
+          const link = document.createElement('a');
+          link.href = mailtoUrl;
+          link.style.display = 'none';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
         };
         return (
           <div className="space-y-3">
@@ -213,12 +267,13 @@ export function AccountSettings() {
               >
                 <Mail className="w-3.5 h-3.5" /> Email Support (Gmail)
               </a>
-              <a
-                href={mailtoUrl}
+              <button
+                type="button"
+                onClick={handleOpenMailApp}
                 className="inline-flex items-center gap-2 px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-600 hover:bg-white dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
               >
                 <ExternalLink className="w-3.5 h-3.5" /> Open Mail App
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={() => void copySupportEmail()}
@@ -227,6 +282,54 @@ export function AccountSettings() {
                 <Copy className="w-3.5 h-3.5" /> Copy Email Address
               </button>
             </div>
+            {showMailFallback && (
+              <div className="p-3.5 rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/30 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs text-amber-800 dark:text-amber-200">
+                    No default mail app is configured on this browser/device. We copied <span className="font-mono font-bold">{SUPPORT_EMAIL}</span> to your clipboard — open a webmail client below or paste it into your mail app:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setShowMailFallback(false)}
+                    className="text-[11px] font-bold text-amber-700 dark:text-amber-300 hover:underline shrink-0"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href={gmailComposeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white"
+                  >
+                    <ExternalLink className="w-3 h-3" /> Gmail Web
+                  </a>
+                  <a
+                    href={outlookComposeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                  >
+                    <ExternalLink className="w-3 h-3" /> Outlook Web
+                  </a>
+                  <a
+                    href={yahooComposeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200"
+                  >
+                    <ExternalLink className="w-3 h-3" /> Yahoo Mail
+                  </a>
+                  <a
+                    href={mailtoUrl}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70 dark:hover:bg-amber-900/40"
+                  >
+                    Try Mail App Again
+                  </a>
+                </div>
+              </div>
+            )}
             <p className="text-[11px] text-slate-400">We typically respond within 24 hours on business days.</p>
           </div>
         );
