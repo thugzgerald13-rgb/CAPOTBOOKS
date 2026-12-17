@@ -1,17 +1,17 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, AlertTriangle, Lock, Clock, Sparkles, Briefcase, HardDrive } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, Clock, Sparkles, HardDrive } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useAccounting } from '../context/AccountingContext';
 import { supabase } from '../lib/supabase';
 import {
-  useEntitlements, loadEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded, moduleAccess, hasAnyPaidModule,
+  useEntitlements, loadEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded, hasAnyPaidModule,
 } from '../lib/subscription';
 import {
-  PAID_MODULES, CORE_MODULE, ANNUAL_MONTHS_CHARGED, STORAGE_ADDON_PACK, orderFromBundle, orderFromStoragePack,
+  CORE_MODULE, ANNUAL_MONTHS_CHARGED, STORAGE_ADDON_PACK, orderFromBundle, orderFromStoragePack,
   peso, isModuleId, getModule, isAccountantRole,
-  isModuleAvailableForRole, getProfileAdaptedModule, bundlesForProfile, recommendedBundleForProfile,
+  getProfileAdaptedModule, bundlesForProfile, recommendedBundleForProfile,
   cheapestBundleForModule, taxpayerPriceCategory, taxpayerPriceMultiplier, scaleMonthlyPrice, TAXPAYER_PRICE_LABELS,
-  type BillingCycle, type ModuleId, type PaymentOrder,
+  type BillingCycle, type PaymentOrder,
 } from '../lib/modules';
 import { resolveBusinessWorkflow } from '../lib/taxEngine';
 import { PaymentInstructions } from './PaymentInstructions';
@@ -19,12 +19,9 @@ import { PaymentInstructions } from './PaymentInstructions';
 const fmtDate = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' }) : '';
 
-// Modules temporarily hidden from Plan & Billing status list until perfected.
-const HIDDEN_BILLING_MODULES = new Set<ModuleId>([]);
-
 interface PendingRequest { modules: string[] | null; billing_cycle: string | null; plan: string }
 
-/** Plan & Billing section: trial status, role-scoped subscription tiers, active access overview, and storage add-on. */
+/** Plan & Billing section: trial status, role-scoped subscription tiers, and storage add-on. */
 export function PlanAndModules() {
   const { user, userRole, isSubuser, isAdmin } = useAuth();
   const ent = useEntitlements();
@@ -250,76 +247,6 @@ export function PlanAndModules() {
           </div>
         </>
       )}
-
-      {/* Read-only module access overview (no per-module checkout) */}
-      <div className="pt-2 space-y-2">
-        <div className="text-xs font-bold uppercase tracking-wider text-slate-500">Included Features &amp; Access Status</div>
-        <div className="grid sm:grid-cols-2 gap-2">
-          {PAID_MODULES.filter((m) => !HIDDEN_BILLING_MODULES.has(m.id)).map((baseMod) => {
-            const m = getProfileAdaptedModule(baseMod.id, primaryClient, userRole);
-            const allowedForRole = isModuleAvailableForRole(m.id, userRole, isAdmin);
-            const access = moduleAccess(ent, m.id);
-            const paid = ent.paid[m.id];
-
-            if (!allowedForRole) {
-              return (
-                <div
-                  key={m.id}
-                  className="flex items-start gap-2.5 p-3 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/50 dark:bg-indigo-950/20"
-                >
-                  <Briefcase className="w-4 h-4 text-indigo-600 dark:text-indigo-400 mt-0.5 shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-bold text-slate-800 dark:text-slate-100">{m.label}</span>
-                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 dark:bg-indigo-900/50 dark:text-indigo-300">
-                        Accountant Exclusive
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      Reserved for Accounting Firm &amp; Bookkeeper plans so CAPOTBOOKS works alongside your accountant.
-                    </div>
-                  </div>
-                </div>
-              );
-            }
-
-            return (
-              <div
-                key={m.id}
-                className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
-              >
-                <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-100">{m.label}</span>
-                    {isAdmin ? (
-                      <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
-                        Dev Unlocked
-                      </span>
-                    ) : (
-                      <>
-                        {access === 'active' && (
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
-                            Active{paid?.expiresAt ? ` · until ${fmtDate(paid.expiresAt)}` : ''}
-                          </span>
-                        )}
-                        {access === 'trial' && (
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-cyan-100 text-cyan-700 dark:bg-cyan-900/30 dark:text-cyan-300">In trial</span>
-                        )}
-                        {access === 'locked' && ent.status === 'ready' && (
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-200 text-slate-500 dark:bg-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
-                            <Lock className="w-2.5 h-2.5" /> Locked
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">{m.tagline}</div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
 
       {canBuy && (
         <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
