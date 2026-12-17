@@ -10,38 +10,47 @@ import {
   CORE_MODULE, ANNUAL_MONTHS_CHARGED, STORAGE_ADDON_PACK, orderFromBundle, orderFromStoragePack,
   peso, isModuleId, getModule, isAccountantRole,
   getProfileAdaptedModule, bundlesForProfile, recommendedBundleForProfile,
-  cheapestBundleForModule, taxpayerPriceCategory, taxpayerPriceMultiplier, scaleMonthlyPrice, TAXPAYER_PRICE_LABELS,
+  cheapestBundleForModule, taxpayerPriceCategory, matrixPriceMultiplier, normalizeEoptSizeTier,
+  EOPT_SIZE_TIER_LABELS, getMatrixVisibleModulesForBundle, scaleMonthlyPrice, TAXPAYER_PRICE_LABELS,
   type BillingCycle, type PaymentOrder,
 } from '../lib/modules';
-import { resolveBusinessWorkflow } from '../lib/taxEngine';
+import { resolveTaxpayerComplianceBlueprint } from '../lib/taxpayerComplianceMatrix';
 import { PaymentInstructions } from './PaymentInstructions';
 
 const fmtDate = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' }) : '';
 
+const fmtMult = (m: number) => `×${Number(m.toFixed(2))}`;
+
 interface PendingRequest { modules: string[] | null; billing_cycle: string | null; plan: string }
 
-/** Plan & Billing section: trial status, role-scoped subscription tiers, and storage add-on. */
+/** Plan & Billing section: trial status, matrix-tailored subscription tiers, and storage add-on. */
 export function PlanAndModules() {
   const { user, userRole, isSubuser, isAdmin } = useAuth();
   const ent = useEntitlements();
   const { clients, businessProfile } = useAccounting();
 
-  // Taxpayer-category pricing & workflow: taken from the owner's PRIMARY (oldest) workspace — same rule as the server.
+  // Taxpayer-matrix pricing & workflow: taken from the owner's PRIMARY (oldest) workspace — same rule as the server.
   const primaryClient: any = useMemo(() => {
     const list = Object.values(clients || {}) as any[];
     return list.sort((a, b) => String(a?.createdAt || '9999').localeCompare(String(b?.createdAt || '9999')))[0] || businessProfile || null;
   }, [clients, businessProfile]);
+
+  const isFirm = isAccountantRole(userRole);
   const priceCategory = taxpayerPriceCategory(primaryClient?.taxpayerClassification, primaryClient?.vatRegistrationType);
-  const priceMult = taxpayerPriceMultiplier(primaryClient?.taxpayerClassification, primaryClient?.vatRegistrationType);
-  const activeWorkflow = useMemo(() => (primaryClient ? resolveBusinessWorkflow(primaryClient) : null), [primaryClient]);
+  const sizeTierKey = normalizeEoptSizeTier(primaryClient?.taxpayerTier);
+  const priceMult = matrixPriceMultiplier(primaryClient);
+  const blueprint = useMemo(
+    () => (primaryClient ? resolveTaxpayerComplianceBlueprint(primaryClient, userRole, isAdmin) : null),
+    [primaryClient, userRole, isAdmin],
+  );
+  const activeWorkflow = blueprint?.workflow || null;
 
   const [cycle, setCycle] = useState<BillingCycle>('monthly');
   const [highlightedBundleId, setHighlightedBundleId] = useState<string | null>(null);
   const [order, setOrder] = useState<PaymentOrder | null>(null);
   const [pending, setPending] = useState<PendingRequest | null>(null);
 
-  const isFirm = isAccountantRole(userRole);
   const visibleBundles = useMemo(
     () => bundlesForProfile(userRole, primaryClient, isAdmin, ent.paid),
     [userRole, primaryClient, isAdmin, ent.paid],
@@ -98,6 +107,12 @@ export function PlanAndModules() {
     ? pending.modules.map((m) => (isModuleId(m) ? getModule(m).label : m)).join(', ')
     : pending?.plan;
 
+  const booksModeLabel = blueprint?.booksMode.recommended === 'cas_cba'
+    ? 'CAS / CBA Ready'
+    : blueprint?.booksMode.recommended === 'loose_leaf'
+    ? 'Loose-Leaf / CAS Books'
+    : 'Manual / Loose-Leaf Books';
+
   return (
     <div id="plan-modules" className="space-y-4">
       {/* Status banner */}
@@ -136,7 +151,7 @@ export function PlanAndModules() {
           {/* Billing cycle */}
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              {isFirm ? 'Accounting Firm & Bookkeeper Plans' : 'Business Plans (1 Workspace)'}
+              {isFirm ? 'Accounting Firm & Bookkeeper Plans' : 'Business Plans (1 Workspace · Matrix-Priced)'}
             </div>
             <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-xs font-bold">
               {(['monthly', 'annual'] as BillingCycle[]).map((c) => (
@@ -154,13 +169,16 @@ export function PlanAndModules() {
 
           {!isFirm && (
             <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/20 px-3.5 py-2.5 text-[11px] text-indigo-700 dark:text-indigo-300 flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <div>
-                  Business pricing &amp; plans configured for:{' '}
-                  <span className="font-black">{TAXPAYER_PRICE_LABELS[priceCategory]}</span>
+                  Taxpayer Matrix Pricing:{' '}
+                  <span className="font-black">
+                    {blueprint ? `${blueprint.profileId} · ` : ''}
+                    {TAXPAYER_PRICE_LABELS[priceCategory]} · {EOPT_SIZE_TIER_LABELS[sizeTierKey]} ({fmtMult(priceMult)})
+                  </span>
                   {priceCategory === 'standard'
-                    ? ' — set your workspace Taxpayer Classification and VAT status in Business Profile to get tailored plans and category pricing.'
-                    : ' — based on your primary workspace’s taxpayer profile.'}
+                    ? ' — set your Taxpayer Classification, VAT status, and EOPT Size Tier in Business Profile for matrix-tailored plans.'
+                    : ' — tiles and rates are automatically tailored to your primary workspace matrix.'}
                 </div>
                 {activeWorkflow && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
@@ -173,8 +191,13 @@ export function PlanAndModules() {
                     <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 uppercase">
                       {activeWorkflow.incomeTaxRegime.replace(/_/g, ' ')}
                     </span>
+                    {blueprint && (
+                      <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-indigo-700 dark:text-indigo-300">
+                        {blueprint.pfrs.label}
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 capitalize">
-                      EOPT {activeWorkflow.sizeTier} · {activeWorkflow.category} · {activeWorkflow.hasEmployees ? 'With Employees' : 'No Employees'}
+                      {booksModeLabel} · {activeWorkflow.hasEmployees ? 'With Employees' : 'No Employees'}
                     </span>
                   </div>
                 )}
@@ -195,6 +218,7 @@ export function PlanAndModules() {
               const bundleMonthly = b.audience === 'owner' ? scaleMonthlyPrice(b.monthly, priceMult) : b.monthly;
               const isRec = b.id === recommended;
               const isHighlighted = b.id === highlightedBundleId;
+              const tileModules = getMatrixVisibleModulesForBundle(b, primaryClient, userRole, isAdmin);
               const capLabel =
                 b.maxWorkspaces === null
                   ? 'Unlimited client workspaces'
@@ -215,15 +239,24 @@ export function PlanAndModules() {
                   <div>
                     {(isHighlighted || isRec) && (
                       <span className="absolute -top-2 right-3 text-[10px] font-bold bg-cyan-600 text-white px-2 py-0.5 rounded-full">
-                        {isHighlighted ? 'REQUIRED PLAN' : 'RECOMMENDED'}
+                        {isHighlighted ? 'REQUIRED PLAN' : !isFirm && blueprint ? `RECOMMENDED · ${blueprint.profileId}` : 'RECOMMENDED'}
                       </span>
                     )}
                     <div className="text-sm font-black text-slate-800 dark:text-slate-100">{b.label}</div>
                     <div className="text-[11px] text-slate-400">{b.tagline}</div>
                     <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1 font-mono tabular-nums">{price(bundleMonthly)}</div>
                     <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">{capLabel} · {b.storageGb} GB storage</div>
-                    <ul className="space-y-1 mt-2">
-                      {b.modules.map((m) => (
+                    {b.audience === 'owner' && blueprint ? (
+                      <div className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 rounded-lg px-2 py-1">
+                        <span className="font-bold text-slate-700 dark:text-slate-200">{blueprint.profileId}</span> · {EOPT_SIZE_TIER_LABELS[sizeTierKey]} ({fmtMult(priceMult)}) · {blueprint.pfrs.label}
+                      </div>
+                    ) : b.audience === 'accountant' ? (
+                      <div className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 rounded-lg px-2 py-1">
+                        All 20 Philippine Taxpayer Matrix profiles &amp; 6 overlays included
+                      </div>
+                    ) : null}
+                    <ul className="space-y-1 mt-2.5">
+                      {tileModules.map((m) => (
                         <li key={m} className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
                           <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
                           {getProfileAdaptedModule(m, primaryClient, userRole).label}

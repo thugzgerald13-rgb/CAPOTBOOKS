@@ -336,7 +336,8 @@ export function recommendedBundleForProfile(
   profile?: TaxpayerFeatureProfile | null,
 ): string {
   if (isAccountantRole(userRole)) return 'practice_pro';
-  if (profile?.hasEmployees === true) return 'business_pro';
+  const tier = normalizeEoptSizeTier(profile?.taxpayerTier);
+  if (profile?.hasEmployees === true || tier === 'medium' || tier === 'large') return 'business_pro';
   const ind = String(profile?.industry || '').trim().toLowerCase();
   if (
     isModuleApplicableForProfile('inventory', userRole, profile, false).applicable &&
@@ -388,8 +389,24 @@ export const TAXPAYER_PRICE_MULTIPLIERS: Record<TaxpayerPriceCategory, number> =
   individual_nonvat: 0.8,
   individual_vat: 1.0,
   nonindividual_nonvat: 1.0,
-  nonindividual_vat: 1.3,
+  nonindividual_vat: 1.2,
   standard: 1.0,
+};
+
+export type EoptSizeTierKey = 'micro' | 'small' | 'medium' | 'large';
+
+export const EOPT_SIZE_TIER_MULTIPLIERS: Record<EoptSizeTierKey, number> = {
+  micro: 1.0,
+  small: 1.15,
+  medium: 1.4,
+  large: 1.75,
+};
+
+export const EOPT_SIZE_TIER_LABELS: Record<EoptSizeTierKey, string> = {
+  micro: 'EOPT Micro (< ₱3M)',
+  small: 'EOPT Small (₱3M–₱20M)',
+  medium: 'EOPT Medium (₱20M–₱1B)',
+  large: 'EOPT Large (≥ ₱1B)',
 };
 
 export const TAXPAYER_PRICE_LABELS: Record<TaxpayerPriceCategory, string> = {
@@ -401,6 +418,16 @@ export const TAXPAYER_PRICE_LABELS: Record<TaxpayerPriceCategory, string> = {
 };
 
 export const MIN_TAXPAYER_PRICE_MULTIPLIER = 0.8;
+
+export function normalizeEoptSizeTier(tier?: string | null): EoptSizeTierKey {
+  const t = String(tier || '').trim().toLowerCase();
+  if (t === 'small' || t === 'medium' || t === 'large') return t;
+  return 'micro';
+}
+
+export function eoptTierPriceMultiplier(tier?: string | null): number {
+  return EOPT_SIZE_TIER_MULTIPLIERS[normalizeEoptSizeTier(tier)];
+}
 
 export function taxpayerPriceCategory(
   classification?: string | null,
@@ -414,8 +441,33 @@ export function taxpayerPriceCategory(
   return isVat ? 'nonindividual_vat' : 'nonindividual_nonvat';
 }
 
-export function taxpayerPriceMultiplier(classification?: string | null, vatRegistrationType?: string | null): number {
-  return TAXPAYER_PRICE_MULTIPLIERS[taxpayerPriceCategory(classification, vatRegistrationType)];
+export function taxpayerPriceMultiplier(
+  classification?: string | null,
+  vatRegistrationType?: string | null,
+  taxpayerTier?: string | null,
+): number {
+  const base = TAXPAYER_PRICE_MULTIPLIERS[taxpayerPriceCategory(classification, vatRegistrationType)];
+  const tierMult = eoptTierPriceMultiplier(taxpayerTier);
+  return Math.round(base * tierMult * 10000) / 10000;
+}
+
+export function matrixPriceMultiplier(profile?: TaxpayerFeatureProfile | null): number {
+  if (!profile) return 1;
+  return taxpayerPriceMultiplier(
+    profile.taxpayerClassification,
+    profile.vatRegistrationType,
+    profile.taxpayerTier,
+  );
+}
+
+export function getMatrixVisibleModulesForBundle(
+  bundle: BundleDef,
+  profile?: TaxpayerFeatureProfile | null,
+  userRole?: string | null,
+  isAdmin = false,
+): ModuleId[] {
+  if (isAdmin || isAccountantRole(userRole) || !profile) return bundle.modules;
+  return bundle.modules.filter((m) => isModuleApplicableForProfile(m, userRole, profile, isAdmin).applicable);
 }
 
 export function scaleMonthlyPrice(monthly: number, multiplier: number): number {

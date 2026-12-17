@@ -693,9 +693,10 @@ begin
 end;
 $$;
 
--- 6b. Taxpayer-category price multiplier & owner-aware expected catalog price --
--- Mirrors src/lib/modules.ts (taxpayerPriceMultiplier / scaleMonthlyPrice):
---   Individual Non-VAT x0.80 | Individual VAT x1.00 | Non-Individual Non-VAT x1.00 | Non-Individual VAT x1.30
+-- 6b. Taxpayer-matrix price multiplier & owner-aware expected catalog price --
+-- Mirrors src/lib/modules.ts (taxpayerPriceMultiplier / matrixPriceMultiplier / scaleMonthlyPrice):
+--   Base: Individual Non-VAT x0.80 | Individual VAT x1.00 | Non-Individual Non-VAT x1.00 | Non-Individual VAT x1.20
+--   EOPT Tier: micro x1.00 | small x1.15 | medium x1.40 | large x1.75
 --   Practice/Accountant plans and storage_10gb are NOT scaled.
 create or replace function public.owner_price_multiplier(p_owner uuid)
 returns numeric
@@ -707,24 +708,38 @@ as $$
 declare
   v_class text;
   v_vat text;
+  v_tier text;
   v_is_vat boolean;
+  v_base_mult numeric := 1.0;
+  v_tier_mult numeric := 1.0;
 begin
   if p_owner is null then return 1; end if;
-  select lower(trim(coalesce(c.taxpayer_classification, ''))), lower(trim(coalesce(c.vat_registration_type, 'vat')))
-    into v_class, v_vat
+  select lower(trim(coalesce(c.taxpayer_classification, ''))),
+         lower(trim(coalesce(c.vat_registration_type, 'vat'))),
+         lower(trim(coalesce(c.taxpayer_tier, 'micro')))
+    into v_class, v_vat, v_tier
   from public.clients c
   where c.user_id = p_owner
   order by c.created_at asc, c.id asc
   limit 1;
 
-  if v_class is null or v_class not in ('individual', 'non-individual') then
-    return 1;
+  if v_class in ('individual', 'non-individual') then
+    v_is_vat := v_vat in ('vat', 'zero-rated');
+    if v_class = 'individual' then
+      v_base_mult := case when v_is_vat then 1.0 else 0.8 end;
+    else
+      v_base_mult := case when v_is_vat then 1.2 else 1.0 end;
+    end if;
   end if;
-  v_is_vat := v_vat in ('vat', 'zero-rated');
-  if v_class = 'individual' then
-    return case when v_is_vat then 1.0 else 0.8 end;
-  end if;
-  return case when v_is_vat then 1.3 else 1.0 end;
+
+  v_tier_mult := case v_tier
+    when 'small'  then 1.15
+    when 'medium' then 1.40
+    when 'large'  then 1.75
+    else 1.0
+  end;
+
+  return round((v_base_mult * v_tier_mult)::numeric, 4);
 end;
 $$;
 revoke all on function public.owner_price_multiplier(uuid) from public;
