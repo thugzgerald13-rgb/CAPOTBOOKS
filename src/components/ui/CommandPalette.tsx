@@ -40,6 +40,12 @@ const COMMAND_ROUTE: Record<string, string> = {
   trialbalance: '/trialbalance', balancesheet: '/balancesheet', pl: '/pl', assetlapsing: '/assetlapsing',
   files: '/files', inventory: '/inventory', clients: '/clients', business: '/business',
   'account-settings': '/account-settings', pos: '/pos', 'specialized-books': '/specialized-books',
+  'developertools/systemconfig': '/developertools/systemconfig',
+  'developertools/systemconfig/taxpayer-config': '/developertools/systemconfig/taxpayer-config',
+  'developertools/systemconfig/users': '/developertools/systemconfig/users',
+  'developertools/systemconfig/access-controls': '/developertools/systemconfig/access-controls',
+  'developertools/systemconfig/tools': '/developertools/systemconfig/tools',
+  'developertools/diagnostics': '/developertools/diagnostics',
 };
 
 /** Commands visible only to the developer account (isAdmin) until built out. */
@@ -102,6 +108,12 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       { id: 'clients', label: 'Clients (Multi-entity)', hint: 'Settings', icon: <History className="w-4 h-4" />, keywords: 'clients entities switch', action: () => navigateToPage('clients') },
       { id: 'business', label: 'Business Profile', hint: 'Settings', icon: <FileText className="w-4 h-4" />, keywords: 'business profile tin rdo setup', action: () => navigateToPage('business') },
       { id: 'account-settings', label: 'Account Settings', hint: 'Settings', icon: <Settings className="w-4 h-4" />, keywords: 'account settings profile password', action: () => navigateToPage('account-settings') },
+      { id: 'developertools/systemconfig', label: 'System Config Overview', hint: 'Developer · System Config', icon: <Settings className="w-4 h-4" />, keywords: 'developer admin system config overview index superuser', action: () => navigateToPage('developertools/systemconfig') },
+      { id: 'developertools/systemconfig/taxpayer-config', label: 'Taxpayer Config & Test Bench', hint: 'Developer · System Config', icon: <Scale className="w-4 h-4" />, keywords: 'developer taxpayer profile manager category test bench matrix vat bir', action: () => navigateToPage('developertools/systemconfig/taxpayer-config') },
+      { id: 'developertools/systemconfig/users', label: 'Users, Health & Audit', hint: 'Developer · System Config', icon: <Users className="w-4 h-4" />, keywords: 'developer registered users approvals temporary unlocks account health monitor role permissions matrix audit trail', action: () => navigateToPage('developertools/systemconfig/users') },
+      { id: 'developertools/systemconfig/access-controls', label: 'Access Controls & UI Variants', hint: 'Developer · System Config', icon: <Shield className="w-4 h-4" />, keywords: 'developer global feature visibility targeted feature access rules ui variant assignments', action: () => navigateToPage('developertools/systemconfig/access-controls') },
+      { id: 'developertools/systemconfig/tools', label: 'Developer Tools & System Status', hint: 'Developer · System Config', icon: <Wrench className="w-4 h-4" />, keywords: 'developer view switcher feature flags backup restore active client context system status', action: () => navigateToPage('developertools/systemconfig/tools') },
+      { id: 'developertools/diagnostics', label: 'Developer Diagnostics', hint: 'Developer · System Config', icon: <LineChart className="w-4 h-4" />, keywords: 'developer diagnostics egress environment supabase', action: () => navigateToPage('developertools/diagnostics') },
     ].filter((item) => {
       const route = COMMAND_ROUTE[item.id];
       const required = route ? routeRequiresPermission(route) : null;

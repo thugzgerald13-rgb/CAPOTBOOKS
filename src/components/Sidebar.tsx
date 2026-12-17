@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { cn } from '../lib/utils';
 import { prefetchRoute } from '../lib/routePrefetch';
@@ -109,6 +109,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     return () => { cancelled = true; clearInterval(id); };
   }, [isAdmin]);
   const navigate = useNavigate();
+  const location = useLocation();
   const [isTransactionsOpen, setIsTransactionsOpen] = useState(false);
   const [isReportsOpen, setIsReportsOpen] = useState(false);
   const [isAfsDraftOpen, setIsAfsDraftOpen] = useState(false);
@@ -281,6 +282,12 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
     { label: 'Clients', pageId: 'clients', icon: Users, keywords: 'clients entities' },
     { label: 'Business Profile', pageId: 'business', icon: Building2, keywords: 'business profile tin rdo setup' },
     { label: 'Account Settings', pageId: 'account-settings', icon: UserCircle, keywords: 'account settings profile' },
+    { label: 'System Config Overview', pageId: 'developertools/systemconfig', icon: Settings, keywords: 'developer admin system config overview index superuser' },
+    { label: 'Taxpayer Config & Test Bench', pageId: 'developertools/systemconfig/taxpayer-config', icon: Scale, keywords: 'developer taxpayer profile manager category test bench matrix vat bir' },
+    { label: 'Users, Health & Audit', pageId: 'developertools/systemconfig/users', icon: Users, keywords: 'developer registered users approvals temporary unlocks account health monitor role permissions matrix audit trail' },
+    { label: 'Access Controls & UI Variants', pageId: 'developertools/systemconfig/access-controls', icon: Shield, keywords: 'developer global feature visibility targeted feature access rules ui variant assignments' },
+    { label: 'Dev Tools & System Status', pageId: 'developertools/systemconfig/tools', icon: Wrench, keywords: 'developer view switcher feature flags backup restore active client context system status' },
+    { label: 'Developer Diagnostics', pageId: 'developertools/diagnostics', icon: LineChart, keywords: 'developer diagnostics egress environment supabase' },
   ];
   // Must stay aligned with src/lib/pagePermissions.ts ROUTE_PERMISSIONS so a
   // team member never SEES a page the URL guard would bounce them out of.
@@ -1095,15 +1102,27 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                 title={isCollapsed ? "Developer Tools" : undefined}
                 className={cn(
                   "flex items-center justify-between px-4 py-3 text-sm font-medium rounded-xl transition-all w-full text-left group",
-                  isDevOpen ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-400" : "text-emerald-600 dark:text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-900/10",
+                  isDevOpen || location.pathname.startsWith('/developertools/')
+                    ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-900/20 dark:text-emerald-400"
+                    : "text-emerald-600 dark:text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-900/10",
                   isCollapsed && "md:justify-center md:px-2"
                 )}
               >
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <ShieldAlert className="w-5 h-5 opacity-70 group-hover:opacity-100 transition-opacity shrink-0" />
-                  <span className={cn(isCollapsed && "md:hidden")}>Developer Tools</span>
+                  <span className={cn("flex items-center gap-2 truncate", isCollapsed && "md:hidden")}>
+                    Developer Tools
+                    {pendingApprovals > 0 && !isDevOpen && (
+                      <span
+                        title={`${pendingApprovals} user(s) pending approval`}
+                        className="bg-amber-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5 min-w-[18px] text-center animate-pulse"
+                      >
+                        {pendingApprovals}
+                      </span>
+                    )}
+                  </span>
                 </div>
-                <ChevronDown className={cn("w-4 h-4 transition-transform duration-300", isDevOpen ? "rotate-180" : "", isCollapsed && "md:hidden")} />
+                <ChevronDown className={cn("w-4 h-4 transition-transform duration-300 shrink-0", isDevOpen ? "rotate-180" : "", isCollapsed && "md:hidden")} />
               </button>
 
               <AnimatePresence>
@@ -1115,38 +1134,46 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                     transition={{ duration: 0.2 }}
                     className="overflow-hidden flex flex-col gap-1 mt-1 pl-4 pb-1 shrink-0"
                   >
-                    <button
-                      onClick={() => {
-                        navigate('/developertools/systemconfig');
-                        setIsOpen(false);
-                        setIsDevOpen(false);
-                      }}
-                      className="flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-900/20 dark:hover:text-emerald-400 transition-all w-full text-left"
-                    >
-                      <Settings className="w-4 h-4" />
-                      <span className="flex items-center gap-2">
-                        System Config
-                        {pendingApprovals > 0 && (
-                          <span
-                            title={`${pendingApprovals} user(s) pending approval`}
-                            className="bg-amber-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5 min-w-[18px] text-center animate-pulse"
-                          >
-                            {pendingApprovals}
+                    {[
+                      { path: '/developertools/systemconfig', label: 'System Config Overview', icon: Settings },
+                      { path: '/developertools/systemconfig/taxpayer-config', label: 'Taxpayer Config & Test Bench', icon: Scale },
+                      { path: '/developertools/systemconfig/users', label: 'Users, Health & Audit', icon: Users, badge: pendingApprovals },
+                      { path: '/developertools/systemconfig/access-controls', label: 'Access Controls & UI Variants', icon: Shield },
+                      { path: '/developertools/systemconfig/tools', label: 'Dev Tools & System Status', icon: Wrench },
+                      { path: '/developertools/diagnostics', label: 'Diagnostics', icon: LineChart },
+                    ].map((devItem) => {
+                      const DevIcon = devItem.icon;
+                      const isActive = location.pathname.replace(/\/+$/, '') === devItem.path;
+                      return (
+                        <button
+                          key={devItem.path}
+                          onClick={() => {
+                            navigate(devItem.path);
+                            setIsOpen(false);
+                            setIsDevOpen(false);
+                          }}
+                          className={cn(
+                            "flex items-center gap-3 px-4 py-2 text-xs font-bold rounded-lg transition-all w-full text-left",
+                            isActive
+                              ? activeEmerald
+                              : "text-slate-500 dark:text-slate-400 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-900/20 dark:hover:text-emerald-400"
+                          )}
+                        >
+                          <DevIcon className="w-4 h-4 shrink-0" />
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="truncate">{devItem.label}</span>
+                            {devItem.badge && devItem.badge > 0 ? (
+                              <span
+                                title={`${devItem.badge} user(s) pending approval`}
+                                className="bg-amber-500 text-white text-[10px] font-bold rounded-full px-1.5 py-0.5 min-w-[18px] text-center animate-pulse shrink-0"
+                              >
+                                {devItem.badge}
+                              </span>
+                            ) : null}
                           </span>
-                        )}
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => {
-                        navigate('/developertools/diagnostics');
-                        setIsOpen(false);
-                        setIsDevOpen(false);
-                      }}
-                      className="flex items-center gap-3 px-4 py-2 text-xs font-bold text-slate-500 dark:text-slate-400 rounded-lg hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-900/20 dark:hover:text-emerald-400 transition-all w-full text-left"
-                    >
-                      <LineChart className="w-4 h-4" />
-                      Diagnostics
-                    </button>
+                        </button>
+                      );
+                    })}
                   </motion.div>
                 )}
               </AnimatePresence>

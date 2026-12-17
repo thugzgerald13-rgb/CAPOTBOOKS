@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useLocation } from 'react-router-dom';
-import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle, Unlock, Clock, X } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle, Unlock, Clock, X, Shield, Wrench, Scale, ChevronRight } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { Modal } from './ui/Modal';
 import { toast } from './ui/Toast';
@@ -709,16 +709,100 @@ function TaxpayerTestBench({ profile }: { profile: TaxpayerProfile | null }) {
   );
 }
 
-export function AdminSettings() {
+export type AdminConfigSection =
+  | 'overview'
+  | 'taxpayer-config'
+  | 'users'
+  | 'access-controls'
+  | 'tools'
+  | 'diagnostics';
+
+const ADMIN_SECTION_NAV: Array<{
+  id: AdminConfigSection;
+  path: string;
+  shortLabel: string;
+  title: string;
+  description: string;
+}> = [
+  {
+    id: 'overview',
+    path: '/developertools/systemconfig',
+    shortLabel: 'Overview',
+    title: 'Developer System Config',
+    description: 'Central index for taxpayer setup, users & audit, access controls, developer tools, and diagnostics.',
+  },
+  {
+    id: 'taxpayer-config',
+    path: '/developertools/systemconfig/taxpayer-config',
+    shortLabel: 'Taxpayer Config',
+    title: 'Taxpayer Config & Test Bench',
+    description: 'Manage cross-account taxpayer classifications and run compliance matrix tests.',
+  },
+  {
+    id: 'users',
+    path: '/developertools/systemconfig/users',
+    shortLabel: 'Users, Health & Audit',
+    title: 'Users, Health & Audit',
+    description: 'Manage registered accounts, approvals, temporary unlocks, account health, permissions, and audit trail.',
+  },
+  {
+    id: 'access-controls',
+    path: '/developertools/systemconfig/access-controls',
+    shortLabel: 'Access Controls',
+    title: 'Access Controls & UI Variants',
+    description: 'Configure global feature visibility, plan/user feature access overrides, and UI variant assignments.',
+  },
+  {
+    id: 'tools',
+    path: '/developertools/systemconfig/tools',
+    shortLabel: 'Dev Tools & Status',
+    title: 'Developer Tools & System Status',
+    description: 'Switch active role views, toggle local feature flags, run backups/restores, and check live system status.',
+  },
+  {
+    id: 'diagnostics',
+    path: '/developertools/diagnostics',
+    shortLabel: 'Diagnostics',
+    title: 'Developer Diagnostics',
+    description: 'Inspect runtime environment, Supabase egress metrics, and client connectivity diagnostics.',
+  },
+];
+
+function resolveAdminSection(pathname: string, explicit?: AdminConfigSection): AdminConfigSection {
+  if (explicit) return explicit;
+  const norm = pathname.replace(/\/+$/, '');
+  if (norm.endsWith('/diagnostics')) return 'diagnostics';
+  if (norm.endsWith('/systemconfig/taxpayer-config')) return 'taxpayer-config';
+  if (norm.endsWith('/systemconfig/users')) return 'users';
+  if (norm.endsWith('/systemconfig/access-controls')) return 'access-controls';
+  if (norm.endsWith('/systemconfig/tools')) return 'tools';
+  return 'overview';
+}
+
+export function AdminSettings({ section }: { section?: AdminConfigSection } = {}) {
   const { currentClient } = useAccounting();
   const { isAdmin, userRole, setUserRole } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const activeSection = resolveAdminSection(location.pathname, section);
+  const sectionMeta = ADMIN_SECTION_NAV.find((item) => item.id === activeSection) || ADMIN_SECTION_NAV[0];
+
+  const needsUsers = activeSection === 'overview' || activeSection === 'users' || activeSection === 'access-controls' || activeSection === 'tools';
+  const needsTaxpayers = activeSection === 'overview' || activeSection === 'taxpayer-config';
+  const needsTempUnlocks = activeSection === 'overview' || activeSection === 'users';
+  const needsAudit = activeSection === 'users';
+  const needsAccessControls = activeSection === 'overview' || activeSection === 'access-controls';
+  const needsDbCheck = activeSection === 'overview' || activeSection === 'tools' || activeSection === 'diagnostics';
+
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [taxpayerProfiles, setTaxpayerProfiles] = useState<TaxpayerProfile[]>([]);
   const [selectedTaxpayerId, setSelectedTaxpayerId] = useState('');
   const [taxpayerDraft, setTaxpayerDraft] = useState<TaxpayerProfile | null>(null);
   const [taxpayerLoading, setTaxpayerLoading] = useState(false);
   const [taxpayerSaving, setTaxpayerSaving] = useState(false);
-  // ---- T025: feature flags state ----
+
+  // ---- T025: feature visibility & targeted access rules ----
   useFeatureVisibility();
   const [featureVisibility, setFeatureVisibility] = useState<Record<string, boolean>>({});
   const [featureVisibilitySaving, setFeatureVisibilitySaving] = useState(false);
@@ -729,13 +813,16 @@ export function AdminSettings() {
   const [featureRuleScope, setFeatureRuleScope] = useState<FeatureRuleScope>('plan');
   const [selectedFeaturePlan, setSelectedFeaturePlan] = useState('free');
   const [selectedFeatureUser, setSelectedFeatureUser] = useState('');
+
   useEffect(() => {
+    if (!isAdmin || !needsAccessControls) return;
     let active = true;
     loadGlobalFeatureVisibility()
       .then(settings => { if (active) setFeatureVisibility(settings); })
       .catch(error => console.warn('[Feature visibility] Could not load global settings:', error));
     return () => { active = false; };
-  }, []);
+  }, [isAdmin, needsAccessControls]);
+
   const toggleVisibleFeature = async (id: string) => {
     const next = { ...featureVisibility, [id]: featureVisibility[id] === false };
     setFeatureVisibilitySaving(true);
@@ -743,8 +830,9 @@ export function AdminSettings() {
     catch (error) { toast.error(`Could not save feature visibility: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setFeatureVisibilitySaving(false); }
   };
+
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!isAdmin || !needsAccessControls) return;
     let active = true;
     setFeatureAccessRulesLoading(true);
     loadDeveloperFeatureRules()
@@ -752,7 +840,7 @@ export function AdminSettings() {
       .catch(error => { if (active) setFeatureAccessRulesError(error instanceof Error ? error.message : String(error)); })
       .finally(() => { if (active) setFeatureAccessRulesLoading(false); });
     return () => { active = false; };
-  }, [isAdmin]);
+  }, [isAdmin, needsAccessControls]);
 
   const featurePlanOptions = useMemo(() => {
     const labels: Record<string, string> = {
@@ -802,6 +890,7 @@ export function AdminSettings() {
       setFeatureAccessRulesSaving(false);
     }
   };
+
   const [flags, setFlags] = useState<Record<string, boolean>>(() => getFlags());
   const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>(() => loadAuditLog());
   const [auditLoading, setAuditLoading] = useState(false);
@@ -817,14 +906,17 @@ export function AdminSettings() {
   };
 
   useEffect(() => {
+    if (!isAdmin || !needsAudit) return;
     void refreshAuditLogs();
-  }, [currentClient?.id]);
+  }, [isAdmin, needsAudit, currentClient?.id]);
+
   const toggleFlag = (key: string) => { const v = !flags[key]; setFeatureFlag(key, v); setFlags(getFlags()); };
   const handleFullBackup = () => {
     const blob = new Blob([buildBackup({ users, localStorage: Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('capot.'))) })], { type: 'application/json' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a');
     a.href = url; a.download = `capot-backup-${getLocalTodayIso()}.json`; a.click(); URL.revokeObjectURL(url);
   };
+
   const [loading, setLoading] = useState(false);
   const [actionUserId, setActionUserId] = useState<string | null>(null);
   const [tempUnlocks, setTempUnlocks] = useState<Array<{ user_id: string; email: string | null; display_name: string | null; module: string; expires_at: string; annual_expires_at: string | null; billing_cycle: string | null }>>([]);
@@ -838,23 +930,20 @@ export function AdminSettings() {
   const [healthMonitorUid, setHealthMonitorUid] = useState<string>('');
   const [dbConnectionOk, setDbConnectionOk] = useState<boolean | null>(null);
 
-  // The Developer Tools dropdown in the sidebar is the only navigation
-  // control for switching between System Config and Diagnostics.
-  const location = useLocation();
-  const isDiagnosticsPage = location.pathname.endsWith('/diagnostics');
-
-  // Actually verify the Supabase database connection is live, instead of
-  // showing a hardcoded "active" light regardless of real state.
+  // Verify the Supabase database connection is live when needed.
   useEffect(() => {
+    if (!isAdmin || !needsDbCheck) return;
+    let active = true;
     (async () => {
       try {
         const { error } = await supabase.from('clients').select('id').limit(1);
-        setDbConnectionOk(!error);
+        if (active) setDbConnectionOk(!error);
       } catch {
-        setDbConnectionOk(false);
+        if (active) setDbConnectionOk(false);
       }
     })();
-  }, []);
+    return () => { active = false; };
+  }, [isAdmin, needsDbCheck]);
 
   const fetchUsers = async () => {
     setLoading(true);
@@ -885,10 +974,10 @@ export function AdminSettings() {
   };
 
   useEffect(() => {
-    if (isAdmin) {
+    if (isAdmin && needsUsers) {
       fetchUsers();
     }
-  }, [isAdmin]);
+  }, [isAdmin, needsUsers]);
 
   const fetchTaxpayerProfiles = async () => {
     setTaxpayerLoading(true);
@@ -915,7 +1004,12 @@ export function AdminSettings() {
     } catch { /* ignore if migration not applied yet */ }
   };
 
-  useEffect(() => { if (isAdmin) { fetchTaxpayerProfiles(); fetchTempUnlocks(); } }, [isAdmin]);
+  useEffect(() => {
+    if (!isAdmin) return;
+    if (needsTaxpayers) fetchTaxpayerProfiles();
+    if (needsTempUnlocks) fetchTempUnlocks();
+  }, [isAdmin, needsTaxpayers, needsTempUnlocks]);
+
   useEffect(() => {
     const selected = taxpayerProfiles.find(row => row.id === selectedTaxpayerId);
     setTaxpayerDraft(selected ? { ...selected } : null);
@@ -986,7 +1080,7 @@ export function AdminSettings() {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
-  
+
   const getErrorMessage = (err: unknown): string => {
     if (err instanceof Error && err.message) return err.message;
     if (typeof err === 'object' && err !== null) {
@@ -1001,16 +1095,11 @@ export function AdminSettings() {
   const handleToggleApproval = async (uid: string, approve: boolean) => {
     setActionUserId(uid);
     try {
-      // Approval changes must go through the SECURITY DEFINER RPC because the
-      // developer is intentionally editing another user's profile. A direct
-      // PostgREST UPDATE is subject to profiles RLS and can affect zero rows.
       const { error } = await supabase.rpc('set_user_approved', {
         p_target_user_id: uid,
         p_approved: approve,
       });
-
       if (error) throw error;
-
       await fetchUsers();
     } catch (err) {
       console.error('Approval toggle failed:', err);
@@ -1111,568 +1200,740 @@ export function AdminSettings() {
     }
   };
 
+  const pendingApprovalsCount = useMemo(
+    () => users.filter(u => !u.approved && !u.blocked && u.email?.toLowerCase() !== DEV_ADMIN_EMAIL).length,
+    [users],
+  );
+  const activeTempUnlockUsersCount = useMemo(
+    () => new Set(tempUnlocks.map(t => t.user_id)).size,
+    [tempUnlocks],
+  );
+  const globallyHiddenCount = useMemo(
+    () => Object.values(featureVisibility).filter(v => v === false).length,
+    [featureVisibility],
+  );
+
   if (!isAdmin) return null;
 
   return (
     <div className="w-full flex flex-col">
-      <PageHeader title="Developer System Config" icon={<ShieldAlert className="text-emerald-500" />} />
+      <PageHeader title={sectionMeta.title} icon={<ShieldAlert className="text-emerald-500" />} />
       <div className="p-4 md:p-6 flex-1 min-w-0">
-      <div className="mx-auto w-full max-w-[1600px] space-y-5">
+        <div className="mx-auto w-full max-w-[1600px] space-y-5">
 
-        {/* Tab switcher: Superuser Dashboard (user directory/backup) vs
-            Diagnostics (system/environment info). */}
-        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-900 to-slate-800 text-white p-5 md:p-6 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-300">Developer workspace</p>
-              <h2 className="mt-1 text-xl md:text-2xl font-black tracking-tight">System configuration</h2>
-              <p className="mt-1 text-sm text-slate-300">Manage accounts, taxpayer setup, access rules, UI variants and system tools.</p>
-            </div>
-            <div className="flex flex-wrap gap-2 text-xs">
-              <span className="rounded-full bg-white/10 px-3 py-1.5"> {users.length} registered users</span>
-              <span className="rounded-full bg-white/10 px-3 py-1.5">{taxpayerProfiles.length} workspaces</span>
-              <span className={`rounded-full px-3 py-1.5 ${dbConnectionOk === false ? 'bg-rose-500/20 text-rose-200' : 'bg-emerald-500/20 text-emerald-200'}`}>
-                {dbConnectionOk === null ? 'Checking database' : dbConnectionOk ? 'Database connected' : 'Database unavailable'}
-              </span>
+          {/* Hero banner */}
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-gradient-to-br from-slate-900 to-slate-800 text-white p-5 md:p-6 shadow-sm">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-[0.18em] text-emerald-300">Developer workspace</p>
+                <h2 className="mt-1 text-xl md:text-2xl font-black tracking-tight">{sectionMeta.title}</h2>
+                <p className="mt-1 text-sm text-slate-300">{sectionMeta.description}</p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                {needsUsers && (
+                  <span className="rounded-full bg-white/10 px-3 py-1.5">{users.length} registered users</span>
+                )}
+                {needsTaxpayers && (
+                  <span className="rounded-full bg-white/10 px-3 py-1.5">{taxpayerProfiles.length} workspaces</span>
+                )}
+                {needsDbCheck && (
+                  <span className={`rounded-full px-3 py-1.5 ${dbConnectionOk === false ? 'bg-rose-500/20 text-rose-200' : 'bg-emerald-500/20 text-emerald-200'}`}>
+                    {dbConnectionOk === null ? 'Checking database' : dbConnectionOk ? 'Database connected' : 'Database unavailable'}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
-        </div>
 
-        <nav aria-label="System configuration sections" className="sticky top-0 z-20 -mx-1 flex gap-2 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 p-2 shadow-sm backdrop-blur">
-          {[
-            ['taxpayer-config', 'Taxpayer setup'],
-            ['user-directory', 'User directory'],
-            ['access-controls', 'Access controls'],
-            ['developer-tools', 'Developer tools'],
-          ].map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                const section = document.getElementById(id);
-                if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' });
-              }}
-              className="shrink-0 rounded-lg px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 transition-colors"
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
+          {/* Route-based Developer System Config navigation */}
+          <nav aria-label="System configuration pages" className="sticky top-0 z-20 -mx-1 flex gap-1.5 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/95 p-2 shadow-sm backdrop-blur">
+            {ADMIN_SECTION_NAV.map((item) => {
+              const isActive = activeSection === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigate(item.path)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 ${
+                    isActive
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-300'
+                  }`}
+                >
+                  <span>{item.shortLabel}</span>
+                  {item.id === 'users' && pendingApprovalsCount > 0 && (
+                    <span
+                      title={`${pendingApprovalsCount} user(s) pending approval`}
+                      className={`text-[10px] font-bold rounded-full px-1.5 py-0.5 min-w-[18px] text-center ${
+                        isActive ? 'bg-white text-emerald-700' : 'bg-amber-500 text-white'
+                      }`}
+                    >
+                      {pendingApprovalsCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
-        {isDiagnosticsPage ? (
-          <DiagnosticsTab />
-        ) : (
-        <>
-        <div className="flex justify-between items-center mb-6">
-          <h3 className="text-lg font-bold text-slate-800 dark:text-slate-100">Superuser Dashboard</h3>
-          <button 
-            onClick={handleBackup}
-            className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md transition-all active:scale-95"
-          >
-            <Download className="w-4 h-4" />
-            Backup User Directory
-          </button>
-        </div>
-        
-        <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 mb-8">
-          <p className="text-sm text-emerald-800 dark:text-emerald-300 font-medium mb-4">
-            Authorized Developer: {DEV_ADMIN_EMAIL}
-          </p>
-          
-          <div className="flex items-center gap-4">
-            <label className="text-sm font-bold text-emerald-900 dark:text-emerald-100">
-              Current Active View:
-            </label>
-            <select 
-              value={userRole || ''} 
-              onChange={(e) => setUserRole(e.target.value)}
-              className="bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-700 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            >
-              <option value="owner">Business Owner</option>
-              <option value="accounting_firm">Accounting Firm / Bookkeeper</option>
-              <option value="accountant">Accountant (Legacy Role)</option>
-            </select>
-          </div>
-        </div>
+          {/* OVERVIEW / INDEX PAGE (/developertools/systemconfig) */}
+          {activeSection === 'overview' && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {[
+                  {
+                    path: '/developertools/systemconfig/taxpayer-config',
+                    title: 'Taxpayer Config & Test Bench',
+                    subtitle: 'Taxpayer Profile Manager + Taxpayer Category Test Bench',
+                    icon: <Scale className="w-5 h-5 text-violet-600 dark:text-violet-400" />,
+                    accent: 'border-violet-200 dark:border-violet-900/70 hover:border-violet-400',
+                    badgeBg: 'bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300',
+                    metric: `${taxpayerProfiles.length} client workspace(s)`,
+                    bullets: [
+                      'Edit BIR classification, VAT registration, income tax regime & EOPT tier across owners',
+                      'Validate 4-axis Taxpayer Compliance Matrix guardrails & run category test bench simulations',
+                    ],
+                  },
+                  {
+                    path: '/developertools/systemconfig/users',
+                    title: 'Users, Health & Audit',
+                    subtitle: 'Registered Users, Temporary Unlocks, Account Health, Permissions & Audit Trail',
+                    icon: <Users className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />,
+                    accent: 'border-cyan-200 dark:border-cyan-900/70 hover:border-cyan-400',
+                    badgeBg: 'bg-cyan-50 dark:bg-cyan-950/40 text-cyan-700 dark:text-cyan-300',
+                    metric: `${users.length} users · ${pendingApprovalsCount} pending · ${activeTempUnlockUsersCount} temp unlock`,
+                    bullets: [
+                      'Approve, revoke, block, permanently delete, or grant timed customization unlocks',
+                      'Inspect per-account Supabase health, review the Role Permissions Matrix & immutable Audit Trail',
+                    ],
+                  },
+                  {
+                    path: '/developertools/systemconfig/access-controls',
+                    title: 'Access Controls & UI Variants',
+                    subtitle: 'Global Feature Visibility, Targeted Feature Access Rules & UI Variant Assignments',
+                    icon: <Shield className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />,
+                    accent: 'border-indigo-200 dark:border-indigo-900/70 hover:border-indigo-400',
+                    badgeBg: 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300',
+                    metric: `${featureAccessRules.length} targeted rule(s) · ${globallyHiddenCount} hidden globally`,
+                    bullets: [
+                      'Toggle global page visibility across regular accounts while keeping developer access',
+                      'Configure subscription-plan and per-user feature overrides and custom UI variant assignments',
+                    ],
+                  },
+                  {
+                    path: '/developertools/systemconfig/tools',
+                    title: 'Developer Tools & System Status',
+                    subtitle: 'View Switcher, Feature Flags, Backup & Restore, Active Client Context & System Status',
+                    icon: <Wrench className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />,
+                    accent: 'border-emerald-200 dark:border-emerald-900/70 hover:border-emerald-400',
+                    badgeBg: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300',
+                    metric: `View: ${userRole || 'default'} · ${dbConnectionOk === false ? 'DB offline' : dbConnectionOk ? 'DB connected' : 'Checking DB'}`,
+                    bullets: [
+                      'Switch active role view (Business Owner / Accounting Firm / Accountant) and local feature flags',
+                      'Export/restore JSON backups, inspect active client row context, and verify live Supabase status',
+                    ],
+                  },
+                ].map((card) => (
+                  <button
+                    key={card.path}
+                    type="button"
+                    onClick={() => navigate(card.path)}
+                    className={`group text-left rounded-2xl border bg-white dark:bg-slate-900 p-5 shadow-sm transition-all hover:shadow-md flex flex-col justify-between gap-4 ${card.accent}`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0">
+                            {card.icon}
+                          </div>
+                          <div>
+                            <h3 className="text-base font-bold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                              {card.title}
+                            </h3>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">{card.subtitle}</p>
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-slate-400 group-hover:translate-x-0.5 group-hover:text-emerald-500 transition-all shrink-0 mt-1" />
+                      </div>
+                      <span className={`inline-block rounded-full px-2.5 py-1 text-[11px] font-bold ${card.badgeBg}`}>
+                        {card.metric}
+                      </span>
+                      <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300 list-disc pl-4">
+                        {card.bullets.map((b) => (
+                          <li key={b}>{b}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                      <span className="font-mono text-[11px] text-slate-400">{card.path}</span>
+                      <span className="inline-flex items-center gap-1">Open section <ChevronRight className="w-3.5 h-3.5" /></span>
+                    </div>
+                  </button>
+                ))}
+              </div>
 
-        {/* Developer-only cross-account taxpayer configuration */}
-        <section id="taxpayer-config" className="scroll-mt-24 mb-8 rounded-2xl border border-violet-200 dark:border-violet-900 bg-white dark:bg-slate-900 p-4 md:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div>
-              <h4 className="font-bold text-slate-800 dark:text-slate-100">Taxpayer Profile Manager</h4>
-              <p className="text-xs text-slate-500 mt-1">Change the tax setup of any owner's client workspace. Changes are saved to Supabase.</p>
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
+                    <LineChart className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                  </div>
+                  <div>
+                    <div className="text-sm font-bold text-slate-800 dark:text-slate-100">Developer Diagnostics</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">Runtime version, Supabase egress metrics, IndexedDB cache, and environment checks.</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/developertools/diagnostics')}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-emerald-50 hover:text-emerald-700 dark:hover:bg-emerald-950/30 dark:hover:text-emerald-300 transition-colors"
+                >
+                  Open Diagnostics <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
-            <button onClick={fetchTaxpayerProfiles} disabled={taxpayerLoading} className="px-3 py-2 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-50">
-              <RefreshCw className={`inline w-3.5 h-3.5 mr-1 ${taxpayerLoading ? 'animate-spin' : ''}`} /> Refresh workspaces
-            </button>
-          </div>
-          <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Owner / taxpayer workspace</label>
-          <select value={selectedTaxpayerId} onChange={e => setSelectedTaxpayerId(e.target.value)} className="form-input w-full mb-4" disabled={taxpayerLoading || !taxpayerProfiles.length}>
-            {taxpayerProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.owner_email || profile.owner_name || profile.user_id} — {profile.name} ({profile.id})</option>)}
-          </select>
-          {taxpayerDraft ? <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {TAXPAYER_FIELDS.map(field => <label key={field.key} className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                {field.label}
-                <select className="form-input w-full mt-1" value={String((taxpayerDraft as any)[field.key] || '')} onChange={e => setTaxpayerDraft(current => current ? { ...current, [field.key]: e.target.value } : current)}>
-                  <option value="">Not specified</option>
-                  {field.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          )}
+
+          {/* 1. TAXPAYER CONFIG & TEST BENCH (/developertools/systemconfig/taxpayer-config) */}
+          {activeSection === 'taxpayer-config' && (
+            <div className="space-y-6">
+              <section id="taxpayer-config" className="scroll-mt-24 rounded-2xl border border-violet-200 dark:border-violet-900 bg-white dark:bg-slate-900 p-4 md:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <div>
+                    <h4 className="font-bold text-slate-800 dark:text-slate-100">Taxpayer Profile Manager</h4>
+                    <p className="text-xs text-slate-500 mt-1">Change the tax setup of any owner's client workspace. Changes are saved to Supabase.</p>
+                  </div>
+                  <button onClick={fetchTaxpayerProfiles} disabled={taxpayerLoading} className="px-3 py-2 rounded-lg text-xs font-bold border border-slate-300 dark:border-slate-700 disabled:opacity-50">
+                    <RefreshCw className={`inline w-3.5 h-3.5 mr-1 ${taxpayerLoading ? 'animate-spin' : ''}`} /> Refresh workspaces
+                  </button>
+                </div>
+                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1">Owner / taxpayer workspace</label>
+                <select value={selectedTaxpayerId} onChange={e => setSelectedTaxpayerId(e.target.value)} className="form-input w-full mb-4" disabled={taxpayerLoading || !taxpayerProfiles.length}>
+                  {taxpayerProfiles.map(profile => <option key={profile.id} value={profile.id}>{profile.owner_email || profile.owner_name || profile.user_id} — {profile.name} ({profile.id})</option>)}
                 </select>
-              </label>)}
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Percentage tax rate
-                <select className="form-input w-full mt-1" value={taxpayerDraft.percentage_tax_rate == null ? '' : String(taxpayerDraft.percentage_tax_rate)} onChange={e => setTaxpayerDraft(current => current ? { ...current, percentage_tax_rate: e.target.value === '' ? null : Number(e.target.value) } : current)}>
-                  <option value="">Not specified</option><option value="0">0% (Exempt)</option><option value="0.01">1%</option><option value="0.02">2%</option><option value="0.03">3%</option><option value="0.05">5%</option>
-                </select>
-              </label>
-              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Counterparty category
-                <select className="form-input w-full mt-1" value={String(taxpayerDraft.category || 'private')} onChange={e => setTaxpayerDraft(current => current ? { ...current, category: e.target.value } : current)}>
-                  <option value="private">Private Sector</option>
-                  <option value="government">Government (GMP 5% VAT / EWT)</option>
-                </select>
-              </label>
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 pt-5 cursor-pointer">
-                <input type="checkbox" checked={taxpayerDraft.has_employees ?? true} onChange={e => setTaxpayerDraft(current => current ? { ...current, has_employees: e.target.checked } : current)} className="w-4 h-4 rounded accent-violet-600" />
-                With Employees (1601-C / 2316 / Payroll)
-              </label>
-              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 pt-5 cursor-pointer">
-                <input type="checkbox" checked={Boolean(taxpayerDraft.is_top_withholding_agent)} onChange={e => setTaxpayerDraft(current => current ? { ...current, is_top_withholding_agent: e.target.checked } : current)} className="w-4 h-4 rounded accent-violet-600" />
-                Top Withholding Agent (TWA — 1%/2% EWT)
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-              <span className="text-[11px] text-slate-400">Owner: {taxpayerDraft.owner_email || 'Unknown'} · Workspace: {taxpayerDraft.name}</span>
-              <button onClick={saveTaxpayerProfile} disabled={taxpayerSaving} className="px-5 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold disabled:opacity-50">{taxpayerSaving ? 'Saving…' : 'Save taxpayer configuration'}</button>
-            </div>
-          </> : <p className="text-sm text-slate-400 py-4">{taxpayerLoading ? 'Loading workspaces…' : 'No client workspaces found.'}</p>}
-        </section>
+                {taxpayerDraft ? <>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {TAXPAYER_FIELDS.map(field => <label key={field.key} className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      {field.label}
+                      <select className="form-input w-full mt-1" value={String((taxpayerDraft as any)[field.key] || '')} onChange={e => setTaxpayerDraft(current => current ? { ...current, [field.key]: e.target.value } : current)}>
+                        <option value="">Not specified</option>
+                        {field.options.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                      </select>
+                    </label>)}
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Percentage tax rate
+                      <select className="form-input w-full mt-1" value={taxpayerDraft.percentage_tax_rate == null ? '' : String(taxpayerDraft.percentage_tax_rate)} onChange={e => setTaxpayerDraft(current => current ? { ...current, percentage_tax_rate: e.target.value === '' ? null : Number(e.target.value) } : current)}>
+                        <option value="">Not specified</option><option value="0">0% (Exempt)</option><option value="0.01">1%</option><option value="0.02">2%</option><option value="0.03">3%</option><option value="0.05">5%</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Counterparty category
+                      <select className="form-input w-full mt-1" value={String(taxpayerDraft.category || 'private')} onChange={e => setTaxpayerDraft(current => current ? { ...current, category: e.target.value } : current)}>
+                        <option value="private">Private Sector</option>
+                        <option value="government">Government (GMP 5% VAT / EWT)</option>
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 pt-5 cursor-pointer">
+                      <input type="checkbox" checked={taxpayerDraft.has_employees ?? true} onChange={e => setTaxpayerDraft(current => current ? { ...current, has_employees: e.target.checked } : current)} className="w-4 h-4 rounded accent-violet-600" />
+                      With Employees (1601-C / 2316 / Payroll)
+                    </label>
+                    <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 pt-5 cursor-pointer">
+                      <input type="checkbox" checked={Boolean(taxpayerDraft.is_top_withholding_agent)} onChange={e => setTaxpayerDraft(current => current ? { ...current, is_top_withholding_agent: e.target.checked } : current)} className="w-4 h-4 rounded accent-violet-600" />
+                      Top Withholding Agent (TWA — 1%/2% EWT)
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                    <span className="text-[11px] text-slate-400">Owner: {taxpayerDraft.owner_email || 'Unknown'} · Workspace: {taxpayerDraft.name}</span>
+                    <button onClick={saveTaxpayerProfile} disabled={taxpayerSaving} className="px-5 py-2.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold disabled:opacity-50">{taxpayerSaving ? 'Saving…' : 'Save taxpayer configuration'}</button>
+                  </div>
+                </> : <p className="text-sm text-slate-400 py-4">{taxpayerLoading ? 'Loading workspaces…' : 'No client workspaces found.'}</p>}
+              </section>
 
-        <TaxpayerTestBench profile={taxpayerDraft} />
-
-        {/* User List Table */}
-        <div id="user-directory" className="scroll-mt-24 mb-8">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2">
-              <Users className="w-5 h-5 text-slate-500" />
-              <h4 className="font-bold text-slate-700 dark:text-slate-200">Registered Users ({users.length})</h4>
+              <TaxpayerTestBench profile={taxpayerDraft} />
             </div>
-            <button 
-              onClick={fetchUsers}
-              className="p-2 text-slate-400 hover:text-blue-500 transition-colors"
-              title="Refresh"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
+          )}
 
-          <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
-            {/* T023: permissions matrix + audit trail */}
-            <div className="grid md:grid-cols-2 gap-4 mb-6">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Role Permissions Matrix</div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-[10px]">
-                    <thead><tr className="text-slate-400"><th className="text-left py-1">Permission</th>{ROLES.map(r => <th key={r} className="text-center py-1 px-1">{r}</th>)}</tr></thead>
-                    <tbody>
-                      {ALL_PERMISSIONS.map(p => (
-                        <tr key={p.key} className="border-t border-slate-100 dark:border-slate-800">
-                          <td className="py-1 text-slate-600 dark:text-slate-300">{p.label}</td>
-                          {ROLES.map(r => <td key={r} className="text-center py-1">{can(r, p.key) ? <span className="text-emerald-500">✓</span> : <span className="text-slate-300">—</span>}</td>)}
+          {/* 2. USERS, HEALTH & AUDIT (/developertools/systemconfig/users) */}
+          {activeSection === 'users' && (
+            <div className="space-y-6">
+              <section id="user-directory" className="scroll-mt-24">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-5 h-5 text-slate-500" />
+                    <h4 className="font-bold text-slate-700 dark:text-slate-200">Registered Users ({users.length})</h4>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={handleBackup}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold shadow-sm transition-all active:scale-95"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Backup User Directory
+                    </button>
+                    <button
+                      onClick={() => { void fetchUsers(); void fetchTempUnlocks(); }}
+                      className="p-2 text-slate-400 hover:text-blue-500 transition-colors"
+                      title="Refresh"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700">
+                        <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400">User</th>
+                        <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400">Role</th>
+                        <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400 text-right">Last Sync</th>
+                        <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400 text-right">Account Status / Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {users.map((u) => (
+                        <tr key={u.uid} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors">
+                          <td className="px-4 py-3">
+                            <div className="flex flex-col">
+                              <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                                {u.displayName || 'Anonymous'}
+                                {u.email?.toLowerCase() === DEV_ADMIN_EMAIL && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
+                              </span>
+                              <span className="text-xs text-slate-400 flex items-center gap-1">
+                                <Mail className="w-3 h-3" /> {u.email}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 capitalize">
+                            <span className={`px-2 py-0.5 rounded text-xs font-medium ${u.userRole === 'owner' ? 'bg-cyan-100 text-cyan-700' : 'bg-indigo-100 text-indigo-700'}`}>
+                              {u.userRole || 'Not Set'}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">
+                            <div className="flex items-center justify-end gap-1">
+                              <Calendar className="w-3 h-3" />
+                              {u.lastLogin?.toDate ? u.lastLogin.toDate().toLocaleString() : 'N/A'}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            {u.email?.toLowerCase() === DEV_ADMIN_EMAIL ? (
+                              <span className="text-[10px] px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wide">Developer</span>
+                            ) : (
+                              <div className="flex items-center justify-end gap-2 flex-wrap">
+                                {u.blocked ? (
+                                  <span className="text-[10px] px-2 py-1 rounded bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 font-bold uppercase tracking-wide">Blocked</span>
+                                ) : u.approved ? (
+                                  <span className="text-[10px] px-2 py-1 rounded bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-bold uppercase tracking-wide">Approved</span>
+                                ) : (
+                                  <span className="text-[10px] px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wide animate-pulse">Pending</span>
+                                )}
+
+                                {!u.blocked && !u.approved && (
+                                  <button
+                                    onClick={() => handleToggleApproval(u.uid, true)}
+                                    disabled={actionUserId === u.uid}
+                                    className="text-[10px] px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-wait text-white font-bold uppercase tracking-wide transition-colors"
+                                  >
+                                    Approve
+                                  </button>
+                                )}
+
+                                {!u.blocked && u.approved && (
+                                  <button
+                                    onClick={() => handleToggleApproval(u.uid, false)}
+                                    disabled={actionUserId === u.uid}
+                                    className="text-[10px] px-2 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-500 hover:text-red-500 hover:border-red-300 dark:hover:border-red-700 disabled:opacity-50 disabled:cursor-wait font-bold uppercase tracking-wide transition-colors"
+                                  >
+                                    Revoke
+                                  </button>
+                                )}
+
+                                <button
+                                  onClick={() => handleToggleBlocked(u.uid, !u.blocked)}
+                                  disabled={actionUserId === u.uid}
+                                  title={u.blocked ? 'Unblock account' : 'Block account'}
+                                  className={`inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded border font-bold uppercase tracking-wide transition-colors disabled:opacity-50 disabled:cursor-wait ${u.blocked ? 'border-emerald-300 text-emerald-600 hover:bg-emerald-50 dark:border-emerald-700 dark:hover:bg-emerald-900/20' : 'border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-700 dark:hover:bg-rose-900/20'}`}
+                                >
+                                  <Ban className="w-3 h-3" />
+                                  {u.blocked ? 'Unblock' : 'Block'}
+                                </button>
+
+                                {(() => {
+                                  const userTemp = tempUnlocks.filter(t => t.user_id === u.uid);
+                                  const maxExp = userTemp.length
+                                    ? new Date(Math.max(...userTemp.map(t => new Date(t.expires_at).getTime())))
+                                    : null;
+                                  return (
+                                    <>
+                                      {maxExp && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRevokeTempUnlock(u)}
+                                          disabled={actionUserId === u.uid}
+                                          title={`Active temp unlock (${userTemp.length} modules) until ${maxExp.toLocaleString()} — click to revoke`}
+                                          className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300 border border-violet-300 dark:border-violet-700 font-bold uppercase tracking-wide hover:bg-rose-50 hover:text-rose-600 hover:border-rose-300 transition-colors"
+                                        >
+                                          <Clock className="w-3 h-3" />
+                                          Temp ({maxExp.toLocaleDateString()}) · Revoke
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setTempUnlockModalUser(u);
+                                          setTempUnlockHours(24);
+                                          setTempUnlockModules(['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance']);
+                                          setTempUnlockIncludeAnnual(true);
+                                          setTempUnlockNotes('Temporary unlock for customization');
+                                        }}
+                                        disabled={actionUserId === u.uid}
+                                        title="Temporarily unlock modules for customization"
+                                        className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded border border-cyan-300 dark:border-cyan-700 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 font-bold uppercase tracking-wide transition-colors"
+                                      >
+                                        <Unlock className="w-3 h-3" />
+                                        Temp Unlock
+                                      </button>
+                                    </>
+                                  );
+                                })()}
+
+                                <button
+                                  onClick={() => handleDeleteUser(u)}
+                                  disabled={actionUserId === u.uid}
+                                  title="Permanently delete account"
+                                  className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-500 hover:text-rose-600 hover:border-rose-300 dark:hover:border-rose-700 disabled:opacity-50 disabled:cursor-wait font-bold uppercase tracking-wide transition-colors"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Delete
+                                </button>
+                              </div>
+                            )}
+                          </td>
                         </tr>
                       ))}
+                      {users.length === 0 && (
+                        <tr>
+                          <td colSpan={4} className="px-4 py-8 text-center text-slate-400 italic">
+                            No users synchronized with central database yet.
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
-              </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="flex items-center justify-between mb-3">
-                  <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Audit Trail (Supabase Immutable Log)</div>
-                  <button
-                    type="button"
-                    onClick={() => void refreshAuditLogs()}
-                    disabled={auditLoading}
-                    className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
-                    {auditLoading ? 'Syncing…' : 'Refresh'}
-                  </button>
-                </div>
-                <div className="max-h-48 overflow-y-auto space-y-1.5">
-                  {auditEntries.slice(0, 25).length === 0 && <div className="text-[11px] text-slate-400">No audit entries yet. Actions will be logged here.</div>}
-                  {auditEntries.slice(0, 25).map(e => (
-                    <div key={e.id} className="text-[11px] border-l-2 border-cyan-400 pl-2 py-0.5">
-                      <span className="font-bold text-slate-700 dark:text-slate-200">{e.userEmail}</span>
-                      <span className="text-slate-500"> · {e.action} · {e.entity}</span>
-                      {e.details && <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{e.details}</div>}
-                      <div className="text-[9px] text-slate-400">{new Date(e.timestamp).toLocaleString()}</div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-            {/* Account-specific system health audit */}
-            <div className="mb-6">
-              {(() => {
-                const targetHealthUser =
-                  users.find(u => u.uid === healthMonitorUid) ||
-                  users.find(u => u.email?.toLowerCase() === DEV_ADMIN_EMAIL) ||
-                  users[0];
-                if (!targetHealthUser) {
+              </section>
+
+              {/* Account-specific system health audit */}
+              <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                {(() => {
+                  const targetHealthUser =
+                    users.find(u => u.uid === healthMonitorUid) ||
+                    users.find(u => u.email?.toLowerCase() === DEV_ADMIN_EMAIL) ||
+                    users[0];
+                  if (!targetHealthUser) {
+                    return (
+                      <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-4 text-xs text-amber-800 dark:text-amber-300">
+                        Refresh the user directory to inspect account health in Supabase <span className="font-mono">profiles</span>.
+                      </div>
+                    );
+                  }
                   return (
-                    <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-4 text-xs text-amber-800 dark:text-amber-300">
-                      Refresh the user directory to inspect account health in Supabase <span className="font-mono">profiles</span>.
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="text-xs font-bold text-slate-600 dark:text-slate-300">Inspect Account Health:</label>
+                        <select
+                          value={targetHealthUser.uid}
+                          onChange={e => setHealthMonitorUid(e.target.value)}
+                          className="form-input text-xs py-1.5 max-w-xs"
+                        >
+                          {users.map(u => (
+                            <option key={u.uid} value={u.uid}>{u.email || u.displayName || u.uid}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <AccountHealthMonitor userId={targetHealthUser.uid} email={targetHealthUser.email} />
                     </div>
                   );
-                }
-                return (
-                  <div className="space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="text-xs font-bold text-slate-600 dark:text-slate-300">Inspect Account Health:</label>
-                      <select
-                        value={targetHealthUser.uid}
-                        onChange={e => setHealthMonitorUid(e.target.value)}
-                        className="form-input text-xs py-1.5 max-w-xs"
-                      >
-                        {users.map(u => (
-                          <option key={u.uid} value={u.uid}>{u.email || u.displayName || u.uid}</option>
+                })()}
+              </section>
+
+              {/* T023: permissions matrix + audit trail */}
+              <div className="grid md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Role Permissions Matrix</div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[10px]">
+                      <thead><tr className="text-slate-400"><th className="text-left py-1">Permission</th>{ROLES.map(r => <th key={r} className="text-center py-1 px-1">{r}</th>)}</tr></thead>
+                      <tbody>
+                        {ALL_PERMISSIONS.map(p => (
+                          <tr key={p.key} className="border-t border-slate-100 dark:border-slate-800">
+                            <td className="py-1 text-slate-600 dark:text-slate-300">{p.label}</td>
+                            {ROLES.map(r => <td key={r} className="text-center py-1">{can(r, p.key) ? <span className="text-emerald-500">✓</span> : <span className="text-slate-300">—</span>}</td>)}
+                          </tr>
                         ))}
-                      </select>
-                    </div>
-                    <AccountHealthMonitor userId={targetHealthUser.uid} email={targetHealthUser.email} />
+                      </tbody>
+                    </table>
                   </div>
-                );
-              })()}
-            </div>
-
-            {/* Developer-controlled global feature visibility */}
-            <div id="access-controls" className="scroll-mt-24 rounded-xl border border-violet-200 dark:border-violet-900 bg-white dark:bg-slate-900 p-4 mb-6">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <div>
-                  <div className="text-xs font-black uppercase tracking-wider text-violet-700 dark:text-violet-300">User Feature Visibility</div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Choose which pages and functions are visible to regular users. Changes apply across user accounts; the developer can still access hidden pages.</p>
                 </div>
-                <span className="text-[10px] text-slate-400">{featureVisibilitySaving ? 'Saving…' : 'Saved to Supabase'}</span>
-              </div>
-              <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4 mt-4">
-                {[...new Set(FEATURE_VISIBILITY_ITEMS.map(item => item.group))].map(group => (
-                  <div key={group} className="rounded-lg border border-slate-100 dark:border-slate-800 p-3">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-2">{group}</div>
-                    <div className="space-y-2">
-                      {FEATURE_VISIBILITY_ITEMS.filter(item => item.group === group).map(item => (
-                        <label key={item.id} className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                          <span className="text-slate-700 dark:text-slate-200">{item.label}</span>
-                          <input type="checkbox" checked={featureVisibility[item.id] !== false} disabled={featureVisibilitySaving} onChange={() => void toggleVisibleFeature(item.id)} className="w-4 h-4 accent-violet-600 shrink-0" />
-                        </label>
-                      ))}
-                    </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="flex items-center justify-between mb-3">
+                    <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">Audit Trail (Supabase Immutable Log)</div>
+                    <button
+                      type="button"
+                      onClick={() => void refreshAuditLogs()}
+                      disabled={auditLoading}
+                      className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${auditLoading ? 'animate-spin' : ''}`} />
+                      {auditLoading ? 'Syncing…' : 'Refresh'}
+                    </button>
                   </div>
-                ))}
+                  <div className="max-h-72 overflow-y-auto space-y-1.5">
+                    {auditEntries.slice(0, 25).length === 0 && <div className="text-[11px] text-slate-400">No audit entries yet. Actions will be logged here.</div>}
+                    {auditEntries.slice(0, 25).map(e => (
+                      <div key={e.id} className="text-[11px] border-l-2 border-cyan-400 pl-2 py-0.5">
+                        <span className="font-bold text-slate-700 dark:text-slate-200">{e.userEmail}</span>
+                        <span className="text-slate-500"> · {e.action} · {e.entity}</span>
+                        {e.details && <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{e.details}</div>}
+                        <div className="text-[9px] text-slate-400">{new Date(e.timestamp).toLocaleString()}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             </div>
+          )}
 
-            {/* Plan-level and per-user developer feature rules */}
-            <section className="scroll-mt-24 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-white dark:bg-slate-900 p-4 mb-6">
-              <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
-                <div>
-                  <div className="text-xs font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">Targeted Feature Controls</div>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Enable or disable individual pages for a subscription plan or a specific account. User rules override plan rules. A feature hidden globally remains hidden for everyone except the developer.</p>
-                </div>
-                <span className="text-[10px] text-slate-400">{featureAccessRulesLoading ? 'Loading rules…' : featureAccessRulesSaving ? 'Saving rule…' : `${featureAccessRules.length} targeted rules`}</span>
-              </div>
-
-              <div className="grid sm:grid-cols-3 gap-3 mb-4">
-                <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">
-                  Apply rules to
-                  <select className="form-input w-full mt-1" value={featureRuleScope} onChange={event => setFeatureRuleScope(event.target.value as FeatureRuleScope)} disabled={featureAccessRulesSaving}>
-                    <option value="plan">Subscription plan</option>
-                    <option value="user">Specific user</option>
-                  </select>
-                </label>
-                {featureRuleScope === 'plan' ? (
-                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 sm:col-span-2">
-                    Subscription plan
-                    <select className="form-input w-full mt-1" value={selectedFeaturePlan} onChange={event => setSelectedFeaturePlan(event.target.value)} disabled={featureAccessRulesSaving}>
-                      {featurePlanOptions.map(plan => <option key={plan.value} value={plan.value}>{plan.label}</option>)}
-                    </select>
-                  </label>
-                ) : (
-                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 sm:col-span-2">
-                    User account
-                    <select className="form-input w-full mt-1" value={selectedFeatureUser} onChange={event => setSelectedFeatureUser(event.target.value)} disabled={featureAccessRulesSaving || !users.length}>
-                      <option value="">Select a registered user</option>
-                      {users.map(user => <option key={user.uid} value={user.uid}>{user.email} · {user.subscriptionPlan || 'free'}</option>)}
-                    </select>
-                  </label>
-                )}
-              </div>
-
-              {featureRuleScope === 'user' && selectedFeatureUserProfile && (
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 mb-3">Account plan: <strong>{selectedFeatureUserProfile.subscriptionPlan || 'free'}</strong>. Features not overridden for this user inherit the plan rule, then the global setting.</div>
-              )}
-
-              {featureAccessRulesError && <div className="rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-[11px] p-3 mb-3">{featureAccessRulesError}. Run <code>scripts/developer_feature_access_rules.sql</code> in Supabase SQL Editor, then refresh this page.</div>}
-
-              <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
-                {[...new Set(FEATURE_VISIBILITY_ITEMS.map(item => item.group))].map(group => (
-                  <div key={group} className="rounded-lg border border-slate-100 dark:border-slate-800 p-3">
-                    <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-2">{group}</div>
-                    <div className="space-y-2">
-                      {FEATURE_VISIBILITY_ITEMS.filter(item => item.group === group).map(item => {
-                        const directRule = getFeatureRule(featureRuleScope, selectedFeatureTarget, item.id);
-                        const planKey = featureRuleScope === 'user' ? (selectedFeatureUserProfile?.subscriptionPlan || 'free').toLowerCase() : selectedFeaturePlan;
-                        const planRule = featureRuleScope === 'user' ? getFeatureRule('plan', planKey, item.id) : undefined;
-                        const globalAllowed = featureVisibility[item.id] !== false;
-                        const effectiveAllowed = globalAllowed && (directRule?.enabled ?? planRule?.enabled ?? true);
-                        const source = !globalAllowed ? 'Global lock' : directRule ? (featureRuleScope === 'user' ? 'User override' : 'Plan rule') : planRule ? 'Plan rule' : 'Global default';
-                        const selectedValue = directRule ? (directRule.enabled ? 'enabled' : 'disabled') : 'inherit';
-                        return (
-                          <div key={item.id} className="rounded-md border border-slate-100 dark:border-slate-800 px-2 py-2">
-                            <div className="flex items-center justify-between gap-2 mb-1">
-                              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{item.label}</span>
-                              <span className={`text-[9px] font-bold ${effectiveAllowed ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>{effectiveAllowed ? 'ENABLED' : 'DISABLED'}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[9px] text-slate-400">{source}</span>
-                              <select aria-label={`${item.label} targeted access`} className="form-input !py-1 !px-2 !text-[10px] max-w-[150px]" value={selectedValue} onChange={event => void changeTargetedFeatureRule(item.id, event.target.value)} disabled={featureAccessRulesLoading || featureAccessRulesSaving || !selectedFeatureTarget}>
-                                <option value="inherit">Inherit</option>
-                                <option value="enabled">Enable</option>
-                                <option value="disabled">Disable</option>
-                              </select>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
+          {/* 3. ACCESS CONTROLS & UI VARIANTS (/developertools/systemconfig/access-controls) */}
+          {activeSection === 'access-controls' && (
+            <div className="space-y-6">
+              {/* Developer-controlled global feature visibility */}
+              <div id="access-controls" className="scroll-mt-24 rounded-xl border border-violet-200 dark:border-violet-900 bg-white dark:bg-slate-900 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div>
+                    <div className="text-xs font-black uppercase tracking-wider text-violet-700 dark:text-violet-300">User Feature Visibility</div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Choose which pages and functions are visible to regular users. Changes apply across user accounts; the developer can still access hidden pages.</p>
                   </div>
-                ))}
-              </div>
-              <p className="text-[10px] text-slate-400 mt-3">Inherit removes the selected override. For user rules, inheritance resolves as user → subscription plan → global visibility. These settings control app navigation and page access; existing Supabase data policies and transaction permissions remain in force.</p>
-            </section>
-
-            {/* Developer-assigned customized pages/buttons (src/custom/registry.ts) */}
-            <VariantAssignmentsPanel users={users} planOptions={featurePlanOptions} />
-
-            {/* T025: feature flags + full backup */}
-            <div id="developer-tools" className="scroll-mt-24 grid md:grid-cols-2 gap-4 mb-6">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Feature Flags</div>
-                <div className="space-y-2">
-                  {FEATURE_FLAGS.map(f => (
-                    <label key={f.key} className="flex items-center justify-between gap-2 text-xs cursor-pointer">
-                      <span><span className="font-semibold text-slate-700 dark:text-slate-200">{f.label}</span><span className="block text-[10px] text-slate-400">{f.description}</span></span>
-                      <input type="checkbox" checked={!!flags[f.key]} onChange={() => toggleFlag(f.key)} className="w-4 h-4 accent-violet-600 shrink-0" />
-                    </label>
+                  <span className="text-[10px] text-slate-400">{featureVisibilitySaving ? 'Saving…' : 'Saved to Supabase'}</span>
+                </div>
+                <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-4 mt-4">
+                  {[...new Set(FEATURE_VISIBILITY_ITEMS.map(item => item.group))].map(group => (
+                    <div key={group} className="rounded-lg border border-slate-100 dark:border-slate-800 p-3">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-2">{group}</div>
+                      <div className="space-y-2">
+                        {FEATURE_VISIBILITY_ITEMS.filter(item => item.group === group).map(item => (
+                          <label key={item.id} className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                            <span className="text-slate-700 dark:text-slate-200">{item.label}</span>
+                            <input type="checkbox" checked={featureVisibility[item.id] !== false} disabled={featureVisibilitySaving} onChange={() => void toggleVisibleFeature(item.id)} className="w-4 h-4 accent-violet-600 shrink-0" />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
-                <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Data Backup & Restore</div>
-                <button onClick={handleFullBackup} className="w-full mb-2 px-3 py-2 text-xs font-bold rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:opacity-90">Download Full Backup (.json)</button>
-                <label className="block w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 text-center cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
-                  Restore from Backup…
-                  <input type="file" accept=".json" className="hidden" onChange={e => {
-                    const f = e.target.files?.[0]; if (!f) return;
-                    const r = new FileReader(); r.onload = () => {
-                      const d = parseBackup(String(r.result || ''));
-                      if (!d) { toast.error('Invalid backup JSON file.'); return; }
-                      const settings = (d as any).settings || (d as any).localStorage || {};
-                      let restored = 0;
-                      Object.entries(settings).forEach(([k, v]) => {
-                        if (k.startsWith('capot.') && typeof v === 'string') {
-                          try { localStorage.setItem(k, v); restored++; } catch { /* ignore quota */ }
-                        }
-                      });
-                      toast.success(restored > 0 ? `Backup validated — restored ${restored} local capot.* setting(s).` : 'Backup JSON validated (no capot.* settings keys to restore).');
-                    }; r.readAsText(f);
-                  }} />
-                </label>
-                <div className="text-[10px] text-slate-400 mt-2">Backup includes users + all capot.* localStorage settings.</div>
+
+              {/* Plan-level and per-user developer feature rules */}
+              <section className="scroll-mt-24 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-white dark:bg-slate-900 p-4">
+                <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+                  <div>
+                    <div className="text-xs font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">Targeted Feature Controls</div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Enable or disable individual pages for a subscription plan or a specific account. User rules override plan rules. A feature hidden globally remains hidden for everyone except the developer.</p>
+                  </div>
+                  <span className="text-[10px] text-slate-400">{featureAccessRulesLoading ? 'Loading rules…' : featureAccessRulesSaving ? 'Saving rule…' : `${featureAccessRules.length} targeted rules`}</span>
+                </div>
+
+                <div className="grid sm:grid-cols-3 gap-3 mb-4">
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-300">
+                    Apply rules to
+                    <select className="form-input w-full mt-1" value={featureRuleScope} onChange={event => setFeatureRuleScope(event.target.value as FeatureRuleScope)} disabled={featureAccessRulesSaving}>
+                      <option value="plan">Subscription plan</option>
+                      <option value="user">Specific user</option>
+                    </select>
+                  </label>
+                  {featureRuleScope === 'plan' ? (
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 sm:col-span-2">
+                      Subscription plan
+                      <select className="form-input w-full mt-1" value={selectedFeaturePlan} onChange={event => setSelectedFeaturePlan(event.target.value)} disabled={featureAccessRulesSaving}>
+                        {featurePlanOptions.map(plan => <option key={plan.value} value={plan.value}>{plan.label}</option>)}
+                      </select>
+                    </label>
+                  ) : (
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-300 sm:col-span-2">
+                      User account
+                      <select className="form-input w-full mt-1" value={selectedFeatureUser} onChange={event => setSelectedFeatureUser(event.target.value)} disabled={featureAccessRulesSaving || !users.length}>
+                        <option value="">Select a registered user</option>
+                        {users.map(user => <option key={user.uid} value={user.uid}>{user.email} · {user.subscriptionPlan || 'free'}</option>)}
+                      </select>
+                    </label>
+                  )}
+                </div>
+
+                {featureRuleScope === 'user' && selectedFeatureUserProfile && (
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 mb-3">Account plan: <strong>{selectedFeatureUserProfile.subscriptionPlan || 'free'}</strong>. Features not overridden for this user inherit the plan rule, then the global setting.</div>
+                )}
+
+                {featureAccessRulesError && <div className="rounded-lg bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-300 text-[11px] p-3 mb-3">{featureAccessRulesError}. Run <code>scripts/developer_feature_access_rules.sql</code> in Supabase SQL Editor, then refresh this page.</div>}
+
+                <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                  {[...new Set(FEATURE_VISIBILITY_ITEMS.map(item => item.group))].map(group => (
+                    <div key={group} className="rounded-lg border border-slate-100 dark:border-slate-800 p-3">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 mb-2">{group}</div>
+                      <div className="space-y-2">
+                        {FEATURE_VISIBILITY_ITEMS.filter(item => item.group === group).map(item => {
+                          const directRule = getFeatureRule(featureRuleScope, selectedFeatureTarget, item.id);
+                          const planKey = featureRuleScope === 'user' ? (selectedFeatureUserProfile?.subscriptionPlan || 'free').toLowerCase() : selectedFeaturePlan;
+                          const planRule = featureRuleScope === 'user' ? getFeatureRule('plan', planKey, item.id) : undefined;
+                          const globalAllowed = featureVisibility[item.id] !== false;
+                          const effectiveAllowed = globalAllowed && (directRule?.enabled ?? planRule?.enabled ?? true);
+                          const source = !globalAllowed ? 'Global lock' : directRule ? (featureRuleScope === 'user' ? 'User override' : 'Plan rule') : planRule ? 'Plan rule' : 'Global default';
+                          const selectedValue = directRule ? (directRule.enabled ? 'enabled' : 'disabled') : 'inherit';
+                          return (
+                            <div key={item.id} className="rounded-md border border-slate-100 dark:border-slate-800 px-2 py-2">
+                              <div className="flex items-center justify-between gap-2 mb-1">
+                                <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">{item.label}</span>
+                                <span className={`text-[9px] font-bold ${effectiveAllowed ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}`}>{effectiveAllowed ? 'ENABLED' : 'DISABLED'}</span>
+                              </div>
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[9px] text-slate-400">{source}</span>
+                                <select aria-label={`${item.label} targeted access`} className="form-input !py-1 !px-2 !text-[10px] max-w-[150px]" value={selectedValue} onChange={event => void changeTargetedFeatureRule(item.id, event.target.value)} disabled={featureAccessRulesLoading || featureAccessRulesSaving || !selectedFeatureTarget}>
+                                  <option value="inherit">Inherit</option>
+                                  <option value="enabled">Enable</option>
+                                  <option value="disabled">Disable</option>
+                                </select>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-400 mt-3">Inherit removes the selected override. For user rules, inheritance resolves as user → subscription plan → global visibility. These settings control app navigation and page access; existing Supabase data policies and transaction permissions remain in force.</p>
+              </section>
+
+              {/* Developer-assigned customized pages/buttons (src/custom/registry.ts) */}
+              <VariantAssignmentsPanel users={users} planOptions={featurePlanOptions} />
+            </div>
+          )}
+
+          {/* 4. DEVELOPER TOOLS & SYSTEM STATUS (/developertools/systemconfig/tools) */}
+          {activeSection === 'tools' && (
+            <div className="space-y-6">
+              <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                  <p className="text-sm text-emerald-800 dark:text-emerald-300 font-medium">
+                    Authorized Developer: {DEV_ADMIN_EMAIL}
+                  </p>
+                  <button
+                    onClick={handleBackup}
+                    className="flex items-center gap-2 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition-all active:scale-95"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Backup User Directory
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="text-sm font-bold text-emerald-900 dark:text-emerald-100">
+                    Current Active View:
+                  </label>
+                  <select
+                    value={userRole || ''}
+                    onChange={(e) => setUserRole(e.target.value)}
+                    className="bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-700 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  >
+                    <option value="owner">Business Owner</option>
+                    <option value="accounting_firm">Accounting Firm / Bookkeeper</option>
+                    <option value="accountant">Accountant (Legacy Role)</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* T025: feature flags + full backup */}
+              <div id="developer-tools" className="scroll-mt-24 grid md:grid-cols-2 gap-4">
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Feature Flags</div>
+                  <div className="space-y-2">
+                    {FEATURE_FLAGS.map(f => (
+                      <label key={f.key} className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                        <span><span className="font-semibold text-slate-700 dark:text-slate-200">{f.label}</span><span className="block text-[10px] text-slate-400">{f.description}</span></span>
+                        <input type="checkbox" checked={!!flags[f.key]} onChange={() => toggleFlag(f.key)} className="w-4 h-4 accent-violet-600 shrink-0" />
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
+                  <div className="text-xs font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-3">Data Backup & Restore</div>
+                  <button onClick={handleFullBackup} className="w-full mb-2 px-3 py-2 text-xs font-bold rounded-lg bg-slate-900 text-white dark:bg-white dark:text-slate-900 hover:opacity-90">Download Full Backup (.json)</button>
+                  <label className="block w-full px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 text-center cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                    Restore from Backup…
+                    <input type="file" accept=".json" className="hidden" onChange={e => {
+                      const f = e.target.files?.[0]; if (!f) return;
+                      const r = new FileReader(); r.onload = () => {
+                        const d = parseBackup(String(r.result || ''));
+                        if (!d) { toast.error('Invalid backup JSON file.'); return; }
+                        const settings = (d as any).settings || (d as any).localStorage || {};
+                        let restored = 0;
+                        Object.entries(settings).forEach(([k, v]) => {
+                          if (k.startsWith('capot.') && typeof v === 'string') {
+                            try { localStorage.setItem(k, v); restored++; } catch { /* ignore quota */ }
+                          }
+                        });
+                        toast.success(restored > 0 ? `Backup validated — restored ${restored} local capot.* setting(s).` : 'Backup JSON validated (no capot.* settings keys to restore).');
+                      }; r.readAsText(f);
+                    }} />
+                  </label>
+                  <div className="text-[10px] text-slate-400 mt-2">Backup includes users + all capot.* localStorage settings.</div>
+                </div>
+              </div>
+
+              {/* Active Client Context & System Status */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-4 bg-white dark:bg-slate-800">
+                  <h4 className="font-bold text-slate-700 dark:text-slate-200 mb-2">Current Active Client Context</h4>
+                  <p className="text-sm text-slate-500 dark:text-slate-400">
+                    {currentClient ? currentClient.id : 'No client selected'}
+                  </p>
+                  <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
+                    Data is synced live to Supabase Postgres under `clients` (row id = `${currentClient?.id || 'CLIENT_ID'}`). No data is stored in the browser.
+                  </p>
+                </div>
+
+                <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-4 bg-white dark:bg-slate-800">
+                  <h4 className="font-bold text-slate-700 dark:text-slate-200 mb-2">System Status</h4>
+                  <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        dbConnectionOk === null
+                          ? 'bg-slate-400 animate-pulse'
+                          : dbConnectionOk
+                          ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)] animate-pulse'
+                          : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.5)]'
+                      }`}
+                    ></span>
+                    {dbConnectionOk === null
+                      ? 'Checking Database Connection...'
+                      : dbConnectionOk
+                      ? 'Supabase Database Connected'
+                      : 'Supabase Database Unavailable'}
+                  </div>
+                  <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 mt-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]"></span>
+                    Supabase Auth Active
+                  </div>
+                  <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 mt-2">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]"></span>
+                    Supabase Postgres Sync Active
+                  </div>
+                </div>
               </div>
             </div>
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-800/50 border-b border-slate-200 dark:border-slate-700">
-                  <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400">User</th>
-                  <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400">Role</th>
-                  <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400 text-right">Last Sync</th>
-                  <th className="px-4 py-3 font-bold text-slate-600 dark:text-slate-400 text-right">Account Status / Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {users.map((u) => (
-                  <tr key={u.uid} className="hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors">
-                    <td className="px-4 py-3">
-                      <div className="flex flex-col">
-                        <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-                          {u.displayName || 'Anonymous'}
-                          {u.email?.toLowerCase() === DEV_ADMIN_EMAIL && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
-                        </span>
-                        <span className="text-xs text-slate-400 flex items-center gap-1">
-                          <Mail className="w-3 h-3" /> {u.email}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 capitalize">
-                      <span className={`px-2 py-0.5 rounded text-xs font-medium ${u.userRole === 'owner' ? 'bg-cyan-100 text-cyan-700' : 'bg-indigo-100 text-indigo-700'}`}>
-                        {u.userRole || 'Not Set'}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right text-xs text-slate-400 tabular-nums">
-                      <div className="flex items-center justify-end gap-1">
-                        <Calendar className="w-3 h-3" />
-                        {u.lastLogin?.toDate ? u.lastLogin.toDate().toLocaleString() : 'N/A'}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      {u.email?.toLowerCase() === DEV_ADMIN_EMAIL ? (
-                        <span className="text-[10px] px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wide">Developer</span>
-                      ) : (
-                        <div className="flex items-center justify-end gap-2 flex-wrap">
-                          {u.blocked ? (
-                            <span className="text-[10px] px-2 py-1 rounded bg-rose-100 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 font-bold uppercase tracking-wide">Blocked</span>
-                          ) : u.approved ? (
-                            <span className="text-[10px] px-2 py-1 rounded bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-bold uppercase tracking-wide">Approved</span>
-                          ) : (
-                            <span className="text-[10px] px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wide animate-pulse">Pending</span>
-                          )}
+          )}
 
-                          {!u.blocked && !u.approved && (
-                            <button
-                              onClick={() => handleToggleApproval(u.uid, true)}
-                              disabled={actionUserId === u.uid}
-                              className="text-[10px] px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-wait text-white font-bold uppercase tracking-wide transition-colors"
-                            >
-                              Approve
-                            </button>
-                          )}
+          {/* DIAGNOSTICS (/developertools/diagnostics) */}
+          {activeSection === 'diagnostics' && <DiagnosticsTab />}
 
-                          {!u.blocked && u.approved && (
-                            <button
-                              onClick={() => handleToggleApproval(u.uid, false)}
-                              disabled={actionUserId === u.uid}
-                              className="text-[10px] px-2 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-500 hover:text-red-500 hover:border-red-300 dark:hover:border-red-700 disabled:opacity-50 disabled:cursor-wait font-bold uppercase tracking-wide transition-colors"
-                            >
-                              Revoke
-                            </button>
-                          )}
-
-                          <button
-                            onClick={() => handleToggleBlocked(u.uid, !u.blocked)}
-                            disabled={actionUserId === u.uid}
-                            title={u.blocked ? 'Unblock account' : 'Block account'}
-                            className={`inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded border font-bold uppercase tracking-wide transition-colors disabled:opacity-50 disabled:cursor-wait ${u.blocked ? 'border-emerald-300 text-emerald-600 hover:bg-emerald-50 dark:border-emerald-700 dark:hover:bg-emerald-900/20' : 'border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-700 dark:hover:bg-rose-900/20'}`}
-                          >
-                            <Ban className="w-3 h-3" />
-                            {u.blocked ? 'Unblock' : 'Block'}
-                          </button>
-
-                          {(() => {
-                            const userTemp = tempUnlocks.filter(t => t.user_id === u.uid);
-                            const maxExp = userTemp.length
-                              ? new Date(Math.max(...userTemp.map(t => new Date(t.expires_at).getTime())))
-                              : null;
-                            return (
-                              <>
-                                {maxExp && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRevokeTempUnlock(u)}
-                                    disabled={actionUserId === u.uid}
-                                    title={`Active temp unlock (${userTemp.length} modules) until ${maxExp.toLocaleString()} — click to revoke`}
-                                    className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded bg-violet-100 dark:bg-violet-900/40 text-violet-700 dark:text-violet-300 border border-violet-300 dark:border-violet-700 font-bold uppercase tracking-wide hover:bg-rose-50 hover:text-rose-600 hover:border-rose-300 transition-colors"
-                                  >
-                                    <Clock className="w-3 h-3" />
-                                    Temp ({maxExp.toLocaleDateString()}) · Revoke
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setTempUnlockModalUser(u);
-                                    setTempUnlockHours(24);
-                                    setTempUnlockModules(['accounting_books', 'reports', 'billing', 'inventory', 'team', 'compliance']);
-                                    setTempUnlockIncludeAnnual(true);
-                                    setTempUnlockNotes('Temporary unlock for customization');
-                                  }}
-                                  disabled={actionUserId === u.uid}
-                                  title="Temporarily unlock modules for customization"
-                                  className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded border border-cyan-300 dark:border-cyan-700 text-cyan-700 dark:text-cyan-300 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 font-bold uppercase tracking-wide transition-colors"
-                                >
-                                  <Unlock className="w-3 h-3" />
-                                  Temp Unlock
-                                </button>
-                              </>
-                            );
-                          })()}
-
-                          <button
-                            onClick={() => handleDeleteUser(u)}
-                            disabled={actionUserId === u.uid}
-                            title="Permanently delete account"
-                            className="inline-flex items-center gap-1 text-[10px] px-2 py-1 rounded border border-slate-300 dark:border-slate-600 text-slate-500 hover:text-rose-600 hover:border-rose-300 dark:hover:border-rose-700 disabled:opacity-50 disabled:cursor-wait font-bold uppercase tracking-wide transition-colors"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            Delete
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {users.length === 0 && (
-                  <tr>
-                    <td colSpan={4} className="px-4 py-8 text-center text-slate-400 italic">
-                      No users synchronized with central database yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
         </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-4 bg-white dark:bg-slate-800">
-            <h4 className="font-bold text-slate-700 dark:text-slate-200 mb-2">Current Active Client Context</h4>
-            <p className="text-sm text-slate-500 dark:text-slate-400">
-              {currentClient ? currentClient.id : 'No client selected'}
-            </p>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
-              Data is synced live to Supabase Postgres under `clients` (row id = `${currentClient?.id || 'CLIENT_ID'}`). No data is stored in the browser.
-            </p>
-          </div>
-
-          <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-4 bg-white dark:bg-slate-800">
-            <h4 className="font-bold text-slate-700 dark:text-slate-200 mb-2">System Status</h4>
-            <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  dbConnectionOk === null
-                    ? 'bg-slate-400 animate-pulse'
-                    : dbConnectionOk
-                    ? 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)] animate-pulse'
-                    : 'bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.5)]'
-                }`}
-              ></span>
-              {dbConnectionOk === null
-                ? 'Checking Database Connection...'
-                : dbConnectionOk
-                ? 'Supabase Database Connected'
-                : 'Supabase Database Unavailable'}
-            </div>
-            <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 mt-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]"></span>
-              Supabase Auth Active
-            </div>
-            <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-400 mt-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.5)]"></span>
-              Supabase Postgres Sync Active
-            </div>
-          </div>
-        </div>
-        </>
-        )}
       </div>
-          </div>
 
       {tempUnlockModalUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">

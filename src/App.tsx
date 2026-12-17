@@ -396,8 +396,12 @@ function AppLayout() {
             <Route path="/afs-cash-flows" element={<Swappable slot="page.afs-cash-flows" Universal={AfsStatementOfCashFlows} />} />
             <Route path="/afs-notes" element={<Swappable slot="page.afs-notes" Universal={NotesToFinancialStatements} />} />
             <Route path="/afs-ppe" element={<Swappable slot="page.afs-ppe" Universal={AfsScheduleOfPpe} />} />
-            <Route path="/developertools/systemconfig" element={<AdminSettings />} />
-            <Route path="/developertools/diagnostics" element={<AdminSettings />} />
+            <Route path="/developertools/systemconfig" element={<AdminSettings section="overview" />} />
+            <Route path="/developertools/systemconfig/taxpayer-config" element={<AdminSettings section="taxpayer-config" />} />
+            <Route path="/developertools/systemconfig/users" element={<AdminSettings section="users" />} />
+            <Route path="/developertools/systemconfig/access-controls" element={<AdminSettings section="access-controls" />} />
+            <Route path="/developertools/systemconfig/tools" element={<AdminSettings section="tools" />} />
+            <Route path="/developertools/diagnostics" element={<AdminSettings section="diagnostics" />} />
             <Route path="/admin/payments" element={<PaymentApproval />} />
             <Route path="/diagnostics" element={<Diagnostics />} />
             {/* Extras bundles several related pages in one file; each gets

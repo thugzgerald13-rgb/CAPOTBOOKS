@@ -98,6 +98,10 @@ export const ROUTE_PERMISSIONS: Record<string, Permission> = {
 /** Developer/admin-only routes — no regular Permission covers these. */
 export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   '/developertools/systemconfig',
+  '/developertools/systemconfig/taxpayer-config',
+  '/developertools/systemconfig/users',
+  '/developertools/systemconfig/access-controls',
+  '/developertools/systemconfig/tools',
   '/developertools/diagnostics',
   '/diagnostics',
   '/admin/payments',
