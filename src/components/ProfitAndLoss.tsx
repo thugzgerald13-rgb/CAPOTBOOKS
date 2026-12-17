@@ -233,58 +233,8 @@ export function ProfitAndLoss() {
     return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
   };
 
-  const { effectiveTemplate, effectiveAccounts } = useMemo(() => {
-    if (activeTemplate.industry !== 'retail' && activeTemplate.industry !== 'manufacturing') {
-      return { effectiveTemplate: activeTemplate, effectiveAccounts: rawAccounts };
-    }
-    const extraAccounts: IsAccountInput[] = [];
-    const extraAssignments: Record<string, string> = {};
-    const groupIds = activeTemplate.industry === 'retail'
-      ? ['cos_beg_inv', 'cos_end_inv']
-      : ['cogm_rm_beg', 'cogm_rm_end', 'cogm_wip_beg', 'cogm_wip_end', 'cogm_fg_beg', 'cogm_fg_end'];
-
-    for (const gid of groupIds) {
-      const isBeg = BEG_INVENTORY_GROUP_IDS.has(gid);
-      const isEnd = END_INVENTORY_GROUP_IDS.has(gid);
-      if (!isBeg && !isEnd) continue;
-      // Beginning inventory of previous year (year - 1) and Ending inventory of current year (year)
-      const curManual = isEnd ? getManualInvAmount(year, gid) : undefined;
-      const priorManual = isBeg ? getManualInvAmount(year - 1, gid) : undefined;
-      if (curManual === undefined && priorManual === undefined) continue;
-      // Credit-positive convention: Beginning Inventory is a debit cost (-), Ending Inventory is a credit deduction (+)
-      const curSigned = curManual !== undefined ? (isEnd ? curManual : -curManual) : 0;
-      const priorSigned = priorManual !== undefined ? (isEnd ? priorManual : -priorManual) : 0;
-      const synId = `${MANUAL_INV_PREFIX}${gid}`;
-      extraAccounts.push({
-        account_id: synId,
-        account_name: isBeg ? 'Beginning Inventory (Manual)' : 'Ending Inventory (Manual)',
-        account_type: 'Costs',
-        cur: curSigned,
-        prior: priorSigned,
-      });
-      extraAssignments[synId] = gid;
-    }
-
-    if (extraAccounts.length === 0) {
-      return { effectiveTemplate: activeTemplate, effectiveAccounts: rawAccounts };
-    }
-    return {
-      effectiveTemplate: {
-        ...activeTemplate,
-        assignments: { ...activeTemplate.assignments, ...extraAssignments },
-      },
-      effectiveAccounts: [...rawAccounts, ...extraAccounts],
-    };
-  }, [activeTemplate, rawAccounts, savedManualInventory, invDrafts, year]);
-
-  const computation = useMemo(
-    () => computeIncomeStatement(effectiveTemplate, effectiveAccounts, coa),
-    [effectiveTemplate, effectiveAccounts, coa]
-  );
-
   // Balance Sheet Inventory (Asset 114xxx) Beginning & Ending schedule values for
   // Retail/Trading and Manufacturing when no separate Costs-type Beg/End accounts exist.
-  // Displayed as BS Memo figures without double-counting Perpetual COGS or breaking Net Income tie-out.
   const inventoryMemoByGroup = useMemo(() => {
     const map = new Map<string, { cur: number; prior: number; accountId?: string; accountName?: string }>();
     if (!currentClient || (activeTemplate.industry !== 'retail' && activeTemplate.industry !== 'manufacturing')) {
@@ -336,6 +286,85 @@ export function ProfitAndLoss() {
     }
     return map;
   }, [currentClient, activeTemplate.industry, range.start, range.end, range.priorStart, range.priorEnd]);
+
+  // Inject paired Beginning (+cost) and Less: Ending (-cost) inventory values into
+  // Cost of Sales / COGM whenever manual periodic inventory is entered for that year,
+  // so Total Cost of Sales = Beginning Inventory + Purchases/Costs - Ending Inventory
+  // for BOTH the current year and the previous year.
+  const { effectiveTemplate, effectiveAccounts } = useMemo(() => {
+    if (activeTemplate.industry !== 'retail' && activeTemplate.industry !== 'manufacturing') {
+      return { effectiveTemplate: activeTemplate, effectiveAccounts: rawAccounts };
+    }
+    const pairs = activeTemplate.industry === 'retail'
+      ? [{ begId: 'cos_beg_inv', endId: 'cos_end_inv' }]
+      : [
+          { begId: 'cogm_rm_beg', endId: 'cogm_rm_end' },
+          { begId: 'cogm_wip_beg', endId: 'cogm_wip_end' },
+          { begId: 'cogm_fg_beg', endId: 'cogm_fg_end' },
+        ];
+
+    const extraAccounts: IsAccountInput[] = [];
+    const extraAssignments: Record<string, string> = {};
+
+    for (const { begId, endId } of pairs) {
+      const begMemo = inventoryMemoByGroup.get(begId);
+      const endMemo = inventoryMemoByGroup.get(endId);
+      const manualEndCur = getManualInvAmount(year, endId);
+      const manualBegPrior = getManualInvAmount(year - 1, begId);
+      const manualEndPrior = getManualInvAmount(year - 1, endId);
+
+      // Current year periodic formula applies when user entered current-year Ending Inventory
+      const hasCurPeriodic = manualEndCur !== undefined;
+      const curBegSigned = hasCurPeriodic ? -(begMemo ? begMemo.cur : 0) : 0;
+      const curEndSigned = hasCurPeriodic ? manualEndCur : 0;
+
+      // Previous year periodic formula applies when user entered prior-year Beginning (or Ending) Inventory:
+      // Total Cost of Sales (Prior) = Beginning Inventory (Prior) + Purchases/Costs (Prior) - Ending Inventory (Prior)
+      const hasPriorPeriodic = manualBegPrior !== undefined || manualEndPrior !== undefined;
+      const priorBegAmount = manualBegPrior !== undefined ? manualBegPrior : (begMemo ? begMemo.prior : 0);
+      const priorEndAmount = manualEndPrior !== undefined ? manualEndPrior : Math.abs(endMemo ? endMemo.prior : 0);
+      const priorBegSigned = hasPriorPeriodic ? -priorBegAmount : 0;
+      const priorEndSigned = hasPriorPeriodic ? priorEndAmount : 0;
+
+      if (hasCurPeriodic || hasPriorPeriodic) {
+        const synBegId = `${MANUAL_INV_PREFIX}${begId}`;
+        extraAccounts.push({
+          account_id: synBegId,
+          account_name: 'Beginning Inventory (Periodic)',
+          account_type: 'Costs',
+          cur: curBegSigned,
+          prior: priorBegSigned,
+        });
+        extraAssignments[synBegId] = begId;
+
+        const synEndId = `${MANUAL_INV_PREFIX}${endId}`;
+        extraAccounts.push({
+          account_id: synEndId,
+          account_name: 'Ending Inventory (Periodic)',
+          account_type: 'Costs',
+          cur: curEndSigned,
+          prior: priorEndSigned,
+        });
+        extraAssignments[synEndId] = endId;
+      }
+    }
+
+    if (extraAccounts.length === 0) {
+      return { effectiveTemplate: activeTemplate, effectiveAccounts: rawAccounts };
+    }
+    return {
+      effectiveTemplate: {
+        ...activeTemplate,
+        assignments: { ...activeTemplate.assignments, ...extraAssignments },
+      },
+      effectiveAccounts: [...rawAccounts, ...extraAccounts],
+    };
+  }, [activeTemplate, rawAccounts, savedManualInventory, invDrafts, year, inventoryMemoByGroup]);
+
+  const computation = useMemo(
+    () => computeIncomeStatement(effectiveTemplate, effectiveAccounts, coa),
+    [effectiveTemplate, effectiveAccounts, coa]
+  );
 
   useEffect(() => {
     if (!currentClientId) { setReportError(null); return; }
