@@ -166,6 +166,16 @@ export const BUNDLES: BundleDef[] = [
     maxWorkspaces: 1,
     storageGb: 2,
   },
+  {
+    id: 'business_pro',
+    label: 'Business Pro',
+    tagline: 'Unlimited transactions · Full operations + Team & Payroll (1 business)',
+    modules: ['accounting_books', 'reports', 'billing', 'inventory', 'team'],
+    monthly: 1299,
+    audience: 'owner',
+    maxWorkspaces: 1,
+    storageGb: 2,
+  },
 
   // ---- Accounting Firm & Bookkeeper Tiers (All 6 modules + multi-client capacity) ----
   {
@@ -326,6 +336,7 @@ export function recommendedBundleForProfile(
   profile?: TaxpayerFeatureProfile | null,
 ): string {
   if (isAccountantRole(userRole)) return 'practice_pro';
+  if (profile?.hasEmployees === true) return 'business_pro';
   const ind = String(profile?.industry || '').trim().toLowerCase();
   if (
     isModuleApplicableForProfile('inventory', userRole, profile, false).applicable &&
@@ -334,6 +345,19 @@ export function recommendedBundleForProfile(
     return 'retail';
   }
   return 'essentials';
+}
+
+export function cheapestBundleForModule(
+  moduleId: ModuleId,
+  userRole?: string | null,
+  profile?: TaxpayerFeatureProfile | null,
+  isAdmin = false,
+  activePaidModules?: Partial<Record<ModuleId, unknown>>,
+): BundleDef | null {
+  const candidates = bundlesForProfile(userRole, profile, isAdmin, activePaidModules)
+    .filter((b) => b.modules.includes(moduleId))
+    .sort((a, b) => a.monthly - b.monthly);
+  return candidates[0] || null;
 }
 
 // ---------------------------------------------------------------------------

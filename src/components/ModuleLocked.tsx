@@ -1,12 +1,14 @@
 import { Lock, ArrowRight, CheckCircle2, Briefcase } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, hasTrialEnded } from '../lib/subscription';
-import { getModule, isModuleAvailableForRole, peso, type ModuleId } from '../lib/modules';
+import {
+  getModule, isModuleAvailableForRole, cheapestBundleForModule, type ModuleId,
+} from '../lib/modules';
 
 /**
  * Shown in place of a page whose module is not part of the user's trial or
- * paid modules. Data is never hidden or deleted — only new work in this module
- * is blocked, and the user is told exactly how to unlock it.
+ * active plan. Data is never hidden or deleted — only new work in this feature
+ * is blocked, and the user is guided to the matching plan tier.
  */
 export function ModuleLocked({ moduleId, annualOnly = false }: { moduleId: ModuleId; annualOnly?: boolean }) {
   const { isSubuser, userRole, isAdmin } = useAuth();
@@ -14,8 +16,15 @@ export function ModuleLocked({ moduleId, annualOnly = false }: { moduleId: Modul
   const mod = getModule(moduleId);
   const trialEnded = hasTrialEnded(ent, isAdmin);
   const availableForRole = isModuleAvailableForRole(moduleId, userRole, isAdmin);
+  const targetBundle = cheapestBundleForModule(moduleId, userRole, null, isAdmin, ent.paid);
 
-  const goToBilling = () => { window.location.hash = `#/plan-billing?buy=${moduleId}${annualOnly ? '&cycle=annual' : ''}`; };
+  const goToBilling = () => {
+    const params = new URLSearchParams();
+    if (targetBundle) params.set('plan', targetBundle.id);
+    if (annualOnly) params.set('cycle', 'annual');
+    const qs = params.toString();
+    window.location.hash = `#/plan-billing${qs ? `?${qs}` : ''}`;
+  };
   const goHome = () => { window.location.hash = '#/'; };
 
   if (!availableForRole) {
@@ -52,7 +61,9 @@ export function ModuleLocked({ moduleId, annualOnly = false }: { moduleId: Modul
           ? 'Full-year AFS drafts and annual BIR Alphalist / 2316 outputs require an Annual subscription (2 months free) to prevent one-month seasonal filing abuse. Monthly books, journals, and quarterly reports remain available on monthly plans.'
           : trialEnded
           ? 'Your free trial has ended. Free Core (1 workspace, up to 30 transactions/month, COA & History) remains available.'
-          : 'This module is not part of your current plan. Your free Core data remains available.'}
+          : targetBundle
+          ? `Included in ${targetBundle.label} and higher plans. Your Free Core data remains available.`
+          : 'This feature is not part of your current plan. Your Free Core data remains available.'}
       </p>
 
       <ul className="mt-5 inline-flex flex-col gap-1.5 text-left">
@@ -65,7 +76,7 @@ export function ModuleLocked({ moduleId, annualOnly = false }: { moduleId: Modul
 
       {isSubuser ? (
         <p className="mt-6 text-xs text-slate-500 dark:text-slate-400">
-          Modules are managed by the account owner. Ask them to enable <strong>{mod.label}</strong>.
+          Subscription plans are managed by the account owner. Ask them to upgrade to unlock <strong>{mod.label}</strong>.
         </p>
       ) : (
         <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
@@ -74,7 +85,12 @@ export function ModuleLocked({ moduleId, annualOnly = false }: { moduleId: Modul
             onClick={goToBilling}
             className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-bold rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white"
           >
-            {annualOnly ? 'Switch to Annual Plan (2 Months Free)' : `Unlock from ${peso(mod.monthly)}/mo`} <ArrowRight className="w-4 h-4" />
+            {annualOnly
+              ? 'Switch to Annual Plan (2 Months Free)'
+              : targetBundle
+              ? `Upgrade to ${targetBundle.label}`
+              : 'View Plans & Upgrade'}{' '}
+            <ArrowRight className="w-4 h-4" />
           </button>
           <button
             type="button"
