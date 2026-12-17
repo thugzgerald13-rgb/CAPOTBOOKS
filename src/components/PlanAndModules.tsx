@@ -12,7 +12,7 @@ import {
   getProfileAdaptedModule, bundlesForProfile, recommendedBundleForProfile,
   cheapestBundleForModule, taxpayerPriceCategory, matrixPriceMultiplier, normalizeEoptSizeTier,
   EOPT_SIZE_TIER_LABELS, getMatrixVisibleModulesForBundle, scaleMonthlyPrice, TAXPAYER_PRICE_LABELS,
-  type BillingCycle, type PaymentOrder,
+  type BillingCycle, type BundleDef, type EoptSizeTierKey, type PaymentOrder,
 } from '../lib/modules';
 import { resolveTaxpayerComplianceBlueprint } from '../lib/taxpayerComplianceMatrix';
 import { PaymentInstructions } from './PaymentInstructions';
@@ -37,14 +37,38 @@ export function PlanAndModules() {
   }, [clients, businessProfile]);
 
   const isFirm = isAccountantRole(userRole);
-  const priceCategory = taxpayerPriceCategory(primaryClient?.taxpayerClassification, primaryClient?.vatRegistrationType);
-  const sizeTierKey = normalizeEoptSizeTier(primaryClient?.taxpayerTier);
-  const priceMult = matrixPriceMultiplier(primaryClient);
-  const blueprint = useMemo(
-    () => (primaryClient ? resolveTaxpayerComplianceBlueprint(primaryClient, userRole, isAdmin) : null),
-    [primaryClient, userRole, isAdmin],
+
+  // Developer-only preview controls so DEV can inspect Business matrix pricing & tiles across all 4 axes
+  const [devPreviewClass, setDevPreviewClass] = useState<'Individual' | 'Non-Individual'>('Individual');
+  const [devPreviewVat, setDevPreviewVat] = useState<'non-vat' | 'vat'>('non-vat');
+  const [devPreviewTier, setDevPreviewTier] = useState<EoptSizeTierKey>('micro');
+  const [devPreviewIndustry, setDevPreviewIndustry] = useState<'retail' | 'general-services'>('retail');
+  const [devPreviewEmployees, setDevPreviewEmployees] = useState<boolean>(false);
+
+  const effectiveBusinessProfile: any = useMemo(() => {
+    if (!isAdmin) return primaryClient;
+    return {
+      ...(primaryClient || {}),
+      taxpayerClassification: devPreviewClass,
+      taxpayerSubClassification: devPreviewClass === 'Individual' ? 'sole_proprietor' : 'corporation',
+      vatRegistrationType: devPreviewVat,
+      taxpayerTier: devPreviewTier,
+      industry: devPreviewIndustry,
+      hasEmployees: devPreviewEmployees,
+    };
+  }, [isAdmin, primaryClient, devPreviewClass, devPreviewVat, devPreviewTier, devPreviewIndustry, devPreviewEmployees]);
+
+  const priceCategory = taxpayerPriceCategory(
+    effectiveBusinessProfile?.taxpayerClassification,
+    effectiveBusinessProfile?.vatRegistrationType,
   );
-  const activeWorkflow = blueprint?.workflow || null;
+  const sizeTierKey = normalizeEoptSizeTier(effectiveBusinessProfile?.taxpayerTier);
+  const priceMult = matrixPriceMultiplier(effectiveBusinessProfile);
+  const businessBlueprint = useMemo(
+    () => (effectiveBusinessProfile ? resolveTaxpayerComplianceBlueprint(effectiveBusinessProfile, 'owner', false) : null),
+    [effectiveBusinessProfile],
+  );
+  const activeWorkflow = businessBlueprint?.workflow || null;
 
   const [cycle, setCycle] = useState<BillingCycle>('monthly');
   const [highlightedBundleId, setHighlightedBundleId] = useState<string | null>(null);
@@ -52,10 +76,20 @@ export function PlanAndModules() {
   const [pending, setPending] = useState<PendingRequest | null>(null);
 
   const visibleBundles = useMemo(
-    () => bundlesForProfile(userRole, primaryClient, isAdmin, ent.paid),
-    [userRole, primaryClient, isAdmin, ent.paid],
+    () => bundlesForProfile(userRole, effectiveBusinessProfile, isAdmin, ent.paid),
+    [userRole, effectiveBusinessProfile, isAdmin, ent.paid],
   );
-  const recommended = recommendedBundleForProfile(userRole, primaryClient);
+  const businessBundles = useMemo(() => {
+    if (!isAdmin) return visibleBundles.filter((b) => b.audience === 'owner');
+    return bundlesForProfile('owner', effectiveBusinessProfile, false, ent.paid);
+  }, [isAdmin, visibleBundles, effectiveBusinessProfile, ent.paid]);
+  const accountantBundles = useMemo(
+    () => visibleBundles.filter((b) => b.audience === 'accountant'),
+    [visibleBundles],
+  );
+
+  const recommendedBusiness = recommendedBundleForProfile('owner', effectiveBusinessProfile);
+  const recommendedFirm = recommendedBundleForProfile('accounting_firm', primaryClient);
   const trialOn = isTrialActive(ent, isAdmin);
   const trialOver = hasTrialEnded(ent, isAdmin);
   const daysLeft = trialDaysLeft(ent, isAdmin);
@@ -90,7 +124,7 @@ export function PlanAndModules() {
     if (reqPlan && visibleBundles.some((b) => b.id === reqPlan)) {
       targetBundleId = reqPlan;
     } else if (buy && isModuleId(buy)) {
-      const matched = cheapestBundleForModule(buy, userRole, primaryClient, isAdmin, ent.paid);
+      const matched = cheapestBundleForModule(buy, userRole, effectiveBusinessProfile, isAdmin, ent.paid);
       if (matched) targetBundleId = matched.id;
     }
 
@@ -98,7 +132,7 @@ export function PlanAndModules() {
       setHighlightedBundleId(targetBundleId);
       setTimeout(() => document.getElementById('plan-modules')?.scrollIntoView({ behavior: 'smooth' }), 50);
     }
-  }, [userRole, primaryClient, isAdmin, ent.paid, visibleBundles]);
+  }, [userRole, effectiveBusinessProfile, isAdmin, ent.paid, visibleBundles]);
 
   const price = (monthly: number) =>
     cycle === 'annual' ? `${peso(monthly * ANNUAL_MONTHS_CHARGED)}/yr` : `${peso(monthly)}/mo`;
@@ -107,11 +141,82 @@ export function PlanAndModules() {
     ? pending.modules.map((m) => (isModuleId(m) ? getModule(m).label : m)).join(', ')
     : pending?.plan;
 
-  const booksModeLabel = blueprint?.booksMode.recommended === 'cas_cba'
+  const booksModeLabel = businessBlueprint?.booksMode.recommended === 'cas_cba'
     ? 'CAS / CBA Ready'
-    : blueprint?.booksMode.recommended === 'loose_leaf'
+    : businessBlueprint?.booksMode.recommended === 'loose_leaf'
     ? 'Loose-Leaf / CAS Books'
     : 'Manual / Loose-Leaf Books';
+
+  const renderBundleGrid = (bundles: BundleDef[], recId: string) => (
+    <div className={`grid gap-3 ${bundles.length === 1 ? 'md:grid-cols-1 max-w-md' : bundles.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
+      {bundles.map((b) => {
+        const isOwnerBundle = b.audience === 'owner';
+        const bundleMonthly = isOwnerBundle ? scaleMonthlyPrice(b.monthly, priceMult) : b.monthly;
+        const isRec = b.id === recId;
+        const isHighlighted = b.id === highlightedBundleId;
+        const tileModules = isOwnerBundle
+          ? getMatrixVisibleModulesForBundle(b, effectiveBusinessProfile, 'owner', false)
+          : b.modules;
+        const capLabel =
+          b.maxWorkspaces === null
+            ? 'Unlimited client workspaces'
+            : b.maxWorkspaces === 1
+            ? '1 business workspace'
+            : `Up to ${b.maxWorkspaces} client workspaces`;
+        return (
+          <div
+            key={b.id}
+            className={`relative rounded-xl border p-4 flex flex-col justify-between transition-shadow ${
+              isHighlighted
+                ? 'border-cyan-500 ring-2 ring-cyan-400/40 bg-cyan-50 dark:bg-cyan-950/30'
+                : isRec
+                ? 'border-cyan-400 dark:border-cyan-600 bg-cyan-50 dark:bg-cyan-950/20'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
+            }`}
+          >
+            <div>
+              {(isHighlighted || isRec) && (
+                <span className="absolute -top-2 right-3 text-[10px] font-bold bg-cyan-600 text-white px-2 py-0.5 rounded-full">
+                  {isHighlighted ? 'REQUIRED PLAN' : isOwnerBundle && businessBlueprint ? `RECOMMENDED · ${businessBlueprint.profileId}` : 'RECOMMENDED'}
+                </span>
+              )}
+              <div className="text-sm font-black text-slate-800 dark:text-slate-100">{b.label}</div>
+              <div className="text-[11px] text-slate-400">{b.tagline}</div>
+              <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1 font-mono tabular-nums">{price(bundleMonthly)}</div>
+              <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">{capLabel} · {b.storageGb} GB storage</div>
+              {isOwnerBundle && businessBlueprint ? (
+                <div className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 rounded-lg px-2 py-1">
+                  <span className="font-bold text-slate-700 dark:text-slate-200">{businessBlueprint.profileId}</span> · {EOPT_SIZE_TIER_LABELS[sizeTierKey]} ({fmtMult(priceMult)}) · {businessBlueprint.pfrs.label}
+                </div>
+              ) : b.audience === 'accountant' ? (
+                <div className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 rounded-lg px-2 py-1">
+                  All 20 Philippine Taxpayer Matrix profiles &amp; 6 overlays included
+                </div>
+              ) : null}
+              <ul className="space-y-1 mt-2.5">
+                {tileModules.map((m) => (
+                  <li key={m} className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                    {getProfileAdaptedModule(m, isOwnerBundle ? effectiveBusinessProfile : primaryClient, isOwnerBundle ? 'owner' : 'accounting_firm').label}
+                  </li>
+                ))}
+              </ul>
+            </div>
+            <button
+              type="button"
+              disabled={pending !== null}
+              onClick={() => setOrder(orderFromBundle(b, cycle, isOwnerBundle ? priceMult : 1))}
+              className={`mt-3 w-full text-xs font-bold py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                isRec || isHighlighted
+                  ? 'bg-cyan-600 hover:bg-cyan-700 text-white'
+                  : 'border border-slate-300 dark:border-slate-600 hover:bg-white dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+              }`}
+            >{pending !== null ? 'Payment Pending' : 'Subscribe'}</button>
+          </div>
+        );
+      })}
+    </div>
+  );
 
   return (
     <div id="plan-modules" className="space-y-4">
@@ -148,10 +253,14 @@ export function PlanAndModules() {
 
       {canBuy && (
         <>
-          {/* Billing cycle */}
+          {/* Billing cycle bar */}
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              {isFirm ? 'Accounting Firm & Bookkeeper Plans' : 'Business Plans (1 Workspace · Matrix-Priced)'}
+              {isAdmin
+                ? 'Business Plans (1 Workspace · Matrix-Priced)'
+                : isFirm
+                ? 'Accounting Firm & Bookkeeper Plans'
+                : 'Business Plans (1 Workspace · Matrix-Priced)'}
             </div>
             <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden text-xs font-bold">
               {(['monthly', 'annual'] as BillingCycle[]).map((c) => (
@@ -167,19 +276,81 @@ export function PlanAndModules() {
             </div>
           </div>
 
-          {!isFirm && (
-            <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/20 px-3.5 py-2.5 text-[11px] text-indigo-700 dark:text-indigo-300 flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-1.5">
-                <div>
-                  Taxpayer Matrix Pricing:{' '}
-                  <span className="font-black">
-                    {blueprint ? `${blueprint.profileId} · ` : ''}
-                    {TAXPAYER_PRICE_LABELS[priceCategory]} · {EOPT_SIZE_TIER_LABELS[sizeTierKey]} ({fmtMult(priceMult)})
-                  </span>
-                  {priceCategory === 'standard'
-                    ? ' — set your Taxpayer Classification, VAT status, and EOPT Size Tier in Business Profile for matrix-tailored plans.'
-                    : ' — tiles and rates are automatically tailored to your primary workspace matrix.'}
+          {/* Business Owner section (shown for Business Owners and for DEV preview) */}
+          {(isAdmin || !isFirm) && businessBundles.length > 0 && (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/20 px-3.5 py-2.5 text-[11px] text-indigo-700 dark:text-indigo-300 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    Taxpayer Matrix Pricing:{' '}
+                    <span className="font-black">
+                      {businessBlueprint ? `${businessBlueprint.profileId} · ` : ''}
+                      {TAXPAYER_PRICE_LABELS[priceCategory]} · {EOPT_SIZE_TIER_LABELS[sizeTierKey]} ({fmtMult(priceMult)})
+                    </span>
+                    {!isAdmin && (priceCategory === 'standard'
+                      ? ' — set your Taxpayer Classification, VAT status, and EOPT Size Tier in Business Profile for matrix-tailored plans.'
+                      : ' — tiles and rates are automatically tailored to your primary workspace matrix.')}
+                  </div>
+                  {!isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => { window.location.hash = '#/business'; }}
+                      className="shrink-0 px-2.5 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40"
+                    >
+                      Edit Business Profile
+                    </button>
+                  )}
                 </div>
+
+                {isAdmin && (
+                  <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-indigo-200/70 dark:border-indigo-800/70 text-[11px]">
+                    <span className="font-bold text-indigo-800 dark:text-indigo-200">Preview Matrix:</span>
+                    <select
+                      value={devPreviewClass}
+                      onChange={(e) => setDevPreviewClass(e.target.value as 'Individual' | 'Non-Individual')}
+                      className="px-2 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
+                    >
+                      <option value="Individual">Individual</option>
+                      <option value="Non-Individual">Non-Individual</option>
+                    </select>
+                    <select
+                      value={devPreviewVat}
+                      onChange={(e) => setDevPreviewVat(e.target.value as 'non-vat' | 'vat')}
+                      className="px-2 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
+                    >
+                      <option value="non-vat">Non-VAT</option>
+                      <option value="vat">VAT</option>
+                    </select>
+                    <select
+                      value={devPreviewTier}
+                      onChange={(e) => setDevPreviewTier(e.target.value as EoptSizeTierKey)}
+                      className="px-2 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
+                    >
+                      <option value="micro">EOPT Micro (&lt; ₱3M · ×1.00)</option>
+                      <option value="small">EOPT Small (₱3M–₱20M · ×1.15)</option>
+                      <option value="medium">EOPT Medium (₱20M–₱1B · ×1.40)</option>
+                      <option value="large">EOPT Large (≥ ₱1B · ×1.75)</option>
+                    </select>
+                    <select
+                      value={devPreviewIndustry}
+                      onChange={(e) => setDevPreviewIndustry(e.target.value as 'retail' | 'general-services')}
+                      className="px-2 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 font-semibold"
+                    >
+                      <option value="retail">Retail / Inventory</option>
+                      <option value="general-services">General Services (No Inventory)</option>
+                    </select>
+                    <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={devPreviewEmployees}
+                        onChange={(e) => setDevPreviewEmployees(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-cyan-600"
+                      />
+                      With Employees
+                    </label>
+                  </div>
+                )}
+
                 {activeWorkflow && (
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                     <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200">
@@ -191,9 +362,9 @@ export function PlanAndModules() {
                     <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 uppercase">
                       {activeWorkflow.incomeTaxRegime.replace(/_/g, ' ')}
                     </span>
-                    {blueprint && (
+                    {businessBlueprint && (
                       <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-indigo-700 dark:text-indigo-300">
-                        {blueprint.pfrs.label}
+                        {businessBlueprint.pfrs.label}
                       </span>
                     )}
                     <span className="px-2 py-0.5 rounded-full bg-white/80 dark:bg-slate-800 font-bold text-slate-700 dark:text-slate-200 capitalize">
@@ -202,82 +373,22 @@ export function PlanAndModules() {
                   </div>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => { window.location.hash = '#/business'; }}
-                className="shrink-0 px-2.5 py-1 rounded-lg border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/40"
-              >
-                Edit Business Profile
-              </button>
+
+              {renderBundleGrid(businessBundles, recommendedBusiness)}
             </div>
           )}
 
-          {/* Plan Tiers */}
-          <div className={`grid gap-3 ${visibleBundles.length === 1 ? 'md:grid-cols-1 max-w-md' : visibleBundles.length === 2 ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
-            {visibleBundles.map((b) => {
-              const bundleMonthly = b.audience === 'owner' ? scaleMonthlyPrice(b.monthly, priceMult) : b.monthly;
-              const isRec = b.id === recommended;
-              const isHighlighted = b.id === highlightedBundleId;
-              const tileModules = getMatrixVisibleModulesForBundle(b, primaryClient, userRole, isAdmin);
-              const capLabel =
-                b.maxWorkspaces === null
-                  ? 'Unlimited client workspaces'
-                  : b.maxWorkspaces === 1
-                  ? '1 business workspace'
-                  : `Up to ${b.maxWorkspaces} client workspaces`;
-              return (
-                <div
-                  key={b.id}
-                  className={`relative rounded-xl border p-4 flex flex-col justify-between transition-shadow ${
-                    isHighlighted
-                      ? 'border-cyan-500 ring-2 ring-cyan-400/40 bg-cyan-50 dark:bg-cyan-950/30'
-                      : isRec
-                      ? 'border-cyan-400 dark:border-cyan-600 bg-cyan-50 dark:bg-cyan-950/20'
-                      : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900'
-                  }`}
-                >
-                  <div>
-                    {(isHighlighted || isRec) && (
-                      <span className="absolute -top-2 right-3 text-[10px] font-bold bg-cyan-600 text-white px-2 py-0.5 rounded-full">
-                        {isHighlighted ? 'REQUIRED PLAN' : !isFirm && blueprint ? `RECOMMENDED · ${blueprint.profileId}` : 'RECOMMENDED'}
-                      </span>
-                    )}
-                    <div className="text-sm font-black text-slate-800 dark:text-slate-100">{b.label}</div>
-                    <div className="text-[11px] text-slate-400">{b.tagline}</div>
-                    <div className="text-lg font-black text-cyan-600 dark:text-cyan-400 my-1 font-mono tabular-nums">{price(bundleMonthly)}</div>
-                    <div className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">{capLabel} · {b.storageGb} GB storage</div>
-                    {b.audience === 'owner' && blueprint ? (
-                      <div className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 rounded-lg px-2 py-1">
-                        <span className="font-bold text-slate-700 dark:text-slate-200">{blueprint.profileId}</span> · {EOPT_SIZE_TIER_LABELS[sizeTierKey]} ({fmtMult(priceMult)}) · {blueprint.pfrs.label}
-                      </div>
-                    ) : b.audience === 'accountant' ? (
-                      <div className="mt-1.5 text-[10px] text-slate-500 dark:text-slate-400 bg-white/70 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 rounded-lg px-2 py-1">
-                        All 20 Philippine Taxpayer Matrix profiles &amp; 6 overlays included
-                      </div>
-                    ) : null}
-                    <ul className="space-y-1 mt-2.5">
-                      {tileModules.map((m) => (
-                        <li key={m} className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
-                          {getProfileAdaptedModule(m, primaryClient, userRole).label}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={pending !== null}
-                    onClick={() => setOrder(orderFromBundle(b, cycle, priceMult))}
-                    className={`mt-3 w-full text-xs font-bold py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
-                      isRec || isHighlighted
-                        ? 'bg-cyan-600 hover:bg-cyan-700 text-white'
-                        : 'border border-slate-300 dark:border-slate-600 hover:bg-white dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >{pending !== null ? 'Payment Pending' : 'Subscribe'}</button>
+          {/* Accounting Firm & Bookkeeper section */}
+          {(isAdmin || isFirm) && accountantBundles.length > 0 && (
+            <div className="space-y-3 pt-2">
+              {isAdmin && (
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                  Accounting Firm &amp; Bookkeeper Plans (Multi-Client)
                 </div>
-              );
-            })}
-          </div>
+              )}
+              {renderBundleGrid(accountantBundles, recommendedFirm)}
+            </div>
+          )}
         </>
       )}
 
