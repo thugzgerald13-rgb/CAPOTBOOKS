@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Printer, FileDown, SlidersHorizontal, EyeOff, Eye, AlertTriangle } from 'lucide-react';
 import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
+import { useAuth } from '../context/AuthContext';
 import { usePermission } from '../lib/teamPermissions';
+import { useEntitlements, isModuleUnlocked } from '../lib/subscription';
+import { useUiVariants, resolveComponentVariant } from '../lib/uiVariants';
 import {
   formatAccountAmount,
   getAccountBalancesForRange,
@@ -78,9 +81,36 @@ const fmtVarPct = (cur: number, prior: number) => {
   return `${pct > 0 ? '+' : ''}${pct.toFixed(1)}%`;
 };
 
+const BEG_INVENTORY_GROUP_IDS = new Set([
+  'cos_beg_inv',
+  'cogm_rm_beg',
+  'cogm_wip_beg',
+  'cogm_fg_beg',
+]);
+const END_INVENTORY_GROUP_IDS = new Set([
+  'cos_end_inv',
+  'cogm_rm_end',
+  'cogm_wip_end',
+  'cogm_fg_end',
+]);
+const MANUAL_INV_PREFIX = '__manual_inv__:';
+
+type ManualInventoryMap = Record<string, Record<string, number>>;
+
 export function ProfitAndLoss() {
   const canEdit = usePermission('edit_transactions');
+  const { isAdmin, userRole } = useAuth();
+  const ent = useEntitlements();
+  useUiVariants();
   const { currentClient, currentClientId, saveFinancialReportSnapshot } = useAccounting();
+
+  // Beginning inventory (previous year) and Ending inventory (current year) are manually
+  // editable when the user's inventory is the universal variant OR not included in their subscription.
+  const hasInventoryModule = isModuleUnlocked(ent, 'inventory', isAdmin, userRole);
+  const isUniversalInventory = !resolveComponentVariant('page.inventory');
+  const canManualEditInventory = canEdit && (!hasInventoryModule || isUniversalInventory);
+
+  const [invDrafts, setInvDrafts] = useState<Record<string, string>>({});
 
   const glYear = getCurrentYear(currentClient || ({ glAccounts: [] } as any));
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
@@ -105,7 +135,12 @@ export function ProfitAndLoss() {
     setPreset('full_year');
     setIsCustomizing(false);
     setDraftTemplate(null);
+    setInvDrafts({});
   }, [currentClientId]);
+
+  useEffect(() => {
+    setInvDrafts({});
+  }, [year]);
 
   const range = useMemo(
     () => resolveRange(year, preset, customStart, customEnd),
@@ -180,9 +215,71 @@ export function ProfitAndLoss() {
     });
   }, [totals.balances, priorMap, preset, year, glYear, coaById]);
 
+  const savedManualInventory: ManualInventoryMap = useMemo(() => {
+    const raw = (currentClient?.plData as any)?.manualInventory;
+    return raw && typeof raw === 'object' ? (raw as ManualInventoryMap) : {};
+  }, [currentClient?.plData]);
+
+  const getManualInvAmount = (targetYear: number, groupId: string): number | undefined => {
+    const draftKey = `${targetYear}:${groupId}`;
+    if (draftKey in invDrafts) {
+      const trimmed = invDrafts[draftKey].trim();
+      if (trimmed === '') return undefined;
+      const parsed = Number(trimmed);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+    }
+    const yrMap = savedManualInventory[String(targetYear)];
+    const val = yrMap ? yrMap[groupId] : undefined;
+    return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+  };
+
+  const { effectiveTemplate, effectiveAccounts } = useMemo(() => {
+    if (activeTemplate.industry !== 'retail' && activeTemplate.industry !== 'manufacturing') {
+      return { effectiveTemplate: activeTemplate, effectiveAccounts: rawAccounts };
+    }
+    const extraAccounts: IsAccountInput[] = [];
+    const extraAssignments: Record<string, string> = {};
+    const groupIds = activeTemplate.industry === 'retail'
+      ? ['cos_beg_inv', 'cos_end_inv']
+      : ['cogm_rm_beg', 'cogm_rm_end', 'cogm_wip_beg', 'cogm_wip_end', 'cogm_fg_beg', 'cogm_fg_end'];
+
+    for (const gid of groupIds) {
+      const isBeg = BEG_INVENTORY_GROUP_IDS.has(gid);
+      const isEnd = END_INVENTORY_GROUP_IDS.has(gid);
+      if (!isBeg && !isEnd) continue;
+      // Beginning inventory of previous year (year - 1) and Ending inventory of current year (year)
+      const curManual = isEnd ? getManualInvAmount(year, gid) : undefined;
+      const priorManual = isBeg ? getManualInvAmount(year - 1, gid) : undefined;
+      if (curManual === undefined && priorManual === undefined) continue;
+      // Credit-positive convention: Beginning Inventory is a debit cost (-), Ending Inventory is a credit deduction (+)
+      const curSigned = curManual !== undefined ? (isEnd ? curManual : -curManual) : 0;
+      const priorSigned = priorManual !== undefined ? (isEnd ? priorManual : -priorManual) : 0;
+      const synId = `${MANUAL_INV_PREFIX}${gid}`;
+      extraAccounts.push({
+        account_id: synId,
+        account_name: isBeg ? 'Beginning Inventory (Manual)' : 'Ending Inventory (Manual)',
+        account_type: 'Costs',
+        cur: curSigned,
+        prior: priorSigned,
+      });
+      extraAssignments[synId] = gid;
+    }
+
+    if (extraAccounts.length === 0) {
+      return { effectiveTemplate: activeTemplate, effectiveAccounts: rawAccounts };
+    }
+    return {
+      effectiveTemplate: {
+        ...activeTemplate,
+        assignments: { ...activeTemplate.assignments, ...extraAssignments },
+      },
+      effectiveAccounts: [...rawAccounts, ...extraAccounts],
+    };
+  }, [activeTemplate, rawAccounts, savedManualInventory, invDrafts, year]);
+
   const computation = useMemo(
-    () => computeIncomeStatement(activeTemplate, rawAccounts, coa),
-    [activeTemplate, rawAccounts, coa]
+    () => computeIncomeStatement(effectiveTemplate, effectiveAccounts, coa),
+    [effectiveTemplate, effectiveAccounts, coa]
   );
 
   // Balance Sheet Inventory (Asset 114xxx) Beginning & Ending schedule values for
@@ -301,6 +398,38 @@ export function ProfitAndLoss() {
     }
   };
 
+  const commitManualInventory = (targetYear: number, groupId: string, rawValue: string) => {
+    const draftKey = `${targetYear}:${groupId}`;
+    const trimmed = rawValue.trim();
+    const nextManual: ManualInventoryMap = { ...savedManualInventory };
+    const yrKey = String(targetYear);
+    const nextYearMap: Record<string, number> = { ...(nextManual[yrKey] || {}) };
+
+    if (trimmed === '') {
+      delete nextYearMap[groupId];
+    } else {
+      const parsed = Math.max(0, Number(trimmed));
+      if (!Number.isFinite(parsed)) {
+        setInvDrafts(prev => { const n = { ...prev }; delete n[draftKey]; return n; });
+        return;
+      }
+      nextYearMap[groupId] = Math.round(parsed * 100) / 100;
+    }
+
+    if (Object.keys(nextYearMap).length === 0) {
+      delete nextManual[yrKey];
+    } else {
+      nextManual[yrKey] = nextYearMap;
+    }
+
+    setInvDrafts(prev => { const n = { ...prev }; delete n[draftKey]; return n; });
+    void saveFinancialReportSnapshot('P&L', {
+      ...data,
+      manualInventory: nextManual,
+      layout: savedTemplate,
+    } as any);
+  };
+
   const openDrilldown = (accountId: string, accountName: string) =>
     setDrilldown({ accountId: String(accountId), accountName, year, mode: 'ytd' });
 
@@ -380,13 +509,19 @@ export function ProfitAndLoss() {
         continue;
       }
       if (r.kind === 'group') {
-        const visibleAccounts = r.accounts.filter(a => !a.hidden);
+        const realAccounts = r.accounts.filter(a => !String(a.account_id).startsWith(MANUAL_INV_PREFIX));
+        const visibleAccounts = realAccounts.filter(a => !a.hidden);
         if (!r.showDetail || visibleAccounts.length === 0) {
           const invMemo = visibleAccounts.length === 0 ? inventoryMemoByGroup.get(r.id) : undefined;
-          const label = invMemo && (Math.abs(invMemo.cur) >= 0.005 || Math.abs(invMemo.prior) >= 0.005)
-            ? `${r.label} (BS Memo)`
-            : r.label;
-          rows.push(rowOf(currentSection, label, invMemo ? invMemo.cur : r.cur, invMemo ? invMemo.prior : r.prior));
+          const manualCur = END_INVENTORY_GROUP_IDS.has(r.id) ? getManualInvAmount(year, r.id) : undefined;
+          const manualPrior = BEG_INVENTORY_GROUP_IDS.has(r.id) ? getManualInvAmount(year - 1, r.id) : undefined;
+          const hasManual = manualCur !== undefined || manualPrior !== undefined;
+          const cVal = manualCur !== undefined ? -manualCur : (invMemo ? invMemo.cur : r.cur);
+          const pVal = manualPrior !== undefined ? manualPrior : (invMemo ? invMemo.prior : r.prior);
+          const label = hasManual
+            ? `${r.label} (Manual)`
+            : (invMemo && (Math.abs(invMemo.cur) >= 0.005 || Math.abs(invMemo.prior) >= 0.005) ? `${r.label} (BS Memo)` : r.label);
+          rows.push(rowOf(currentSection, label, cVal, pVal));
         } else {
           for (const a of visibleAccounts) {
             rows.push(rowOf(currentSection || r.label, formatLabel(a.account_id, a.account_name), a.cur, a.prior));
@@ -581,7 +716,102 @@ export function ProfitAndLoss() {
                   }
 
                   if (row.kind === 'group') {
-                    const visibleAccounts = row.accounts.filter(a => !a.hidden);
+                    const realAccounts = row.accounts.filter(a => !String(a.account_id).startsWith(MANUAL_INV_PREFIX));
+                    const visibleAccounts = realAccounts.filter(a => !a.hidden);
+                    const isBegInvGroup = BEG_INVENTORY_GROUP_IDS.has(row.id);
+                    const isEndInvGroup = END_INVENTORY_GROUP_IDS.has(row.id);
+                    const isEditableInvGroup = (isBegInvGroup || isEndInvGroup) && visibleAccounts.length === 0;
+
+                    if (isEditableInvGroup) {
+                      const invMemo = inventoryMemoByGroup.get(row.id);
+                      const manualCur = isEndInvGroup ? getManualInvAmount(year, row.id) : undefined;
+                      const manualPrior = isBegInvGroup ? getManualInvAmount(year - 1, row.id) : undefined;
+                      const curVal = manualCur !== undefined ? -manualCur : (invMemo ? invMemo.cur : 0);
+                      const priorVal = manualPrior !== undefined ? manualPrior : (invMemo ? invMemo.prior : 0);
+                      const diff = curVal - priorVal;
+                      const hasMemoBadge = manualCur === undefined && manualPrior === undefined && Boolean(invMemo && (Math.abs(invMemo.cur) >= 0.005 || Math.abs(invMemo.prior) >= 0.005));
+                      const hasManualBadge = manualCur !== undefined || manualPrior !== undefined;
+
+                      const curDraftKey = `${year}:${row.id}`;
+                      const priorDraftKey = `${year - 1}:${row.id}`;
+                      const curInputVal = curDraftKey in invDrafts ? invDrafts[curDraftKey] : (manualCur !== undefined ? String(manualCur) : '');
+                      const priorInputVal = priorDraftKey in invDrafts ? invDrafts[priorDraftKey] : (manualPrior !== undefined ? String(manualPrior) : '');
+
+                      return (
+                        <tr key={row.id} className="hover:bg-blue-50/40 dark:hover:bg-blue-950/15 transition-colors">
+                          <td className="pl-4 py-1.5 font-medium text-slate-700 dark:text-slate-300">
+                            <span>{row.label}</span>
+                            {hasManualBadge && (
+                              <span className="ml-2 inline-block rounded bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                                Manual
+                              </span>
+                            )}
+                            {hasMemoBadge && (
+                              <span className="ml-2 inline-block rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                BS Memo
+                              </span>
+                            )}
+                          </td>
+                          {/* Current Year Column — editable for Ending Inventory when eligible */}
+                          <td className={`${money} font-semibold text-slate-800 dark:text-slate-200`}>
+                            {canManualEditInventory && isEndInvGroup ? (
+                              <>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={curInputVal}
+                                  placeholder={Math.abs(invMemo?.cur || 0) >= 0.005 ? Math.abs(invMemo!.cur).toFixed(2) : '0.00'}
+                                  onChange={e => setInvDrafts(prev => ({ ...prev, [curDraftKey]: e.target.value }))}
+                                  onBlur={e => commitManualInventory(year, row.id, e.target.value)}
+                                  onKeyDown={e => { if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur(); }}
+                                  title="Enter current year ending inventory (deducted from Cost of Sales). Clear to revert to Balance Sheet memo."
+                                  aria-label={`${row.label} (${year})`}
+                                  className="no-print w-28 px-2 py-0.5 text-right font-mono text-xs font-semibold rounded border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                                <span className="hidden print:inline">{formatAccountAmount(curVal)}</span>
+                              </>
+                            ) : (
+                              formatAccountAmount(curVal)
+                            )}
+                          </td>
+                          {showVerticalPct && <td className={pctCls}>{fmtPct(pctOfRev(curVal))}</td>}
+                          {/* Previous Year Column — editable for Beginning Inventory when eligible */}
+                          <td className={`${money} text-slate-500 dark:text-slate-400`}>
+                            {canManualEditInventory && isBegInvGroup ? (
+                              <>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="0.01"
+                                  value={priorInputVal}
+                                  placeholder={Math.abs(invMemo?.prior || 0) >= 0.005 ? Math.abs(invMemo!.prior).toFixed(2) : '0.00'}
+                                  onChange={e => setInvDrafts(prev => ({ ...prev, [priorDraftKey]: e.target.value }))}
+                                  onBlur={e => commitManualInventory(year - 1, row.id, e.target.value)}
+                                  onKeyDown={e => { if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur(); }}
+                                  title="Enter previous year beginning inventory (added to prior year Cost of Sales). Clear to revert to Balance Sheet memo."
+                                  aria-label={`${row.label} (${year - 1})`}
+                                  className="no-print w-28 px-2 py-0.5 text-right font-mono text-xs font-semibold rounded border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                                />
+                                <span className="hidden print:inline">{formatAccountAmount(priorVal)}</span>
+                              </>
+                            ) : (
+                              formatAccountAmount(priorVal)
+                            )}
+                          </td>
+                          {showVariance && (
+                            <>
+                              <td className={`${money} text-xs ${diff > 0.004 ? 'text-emerald-600 dark:text-emerald-400' : diff < -0.004 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
+                                {formatAccountAmount(diff)}
+                              </td>
+                              <td className={`${pctCls} ${diff > 0.004 ? 'text-emerald-600 dark:text-emerald-400' : diff < -0.004 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-400'}`}>
+                                {fmtVarPct(curVal, priorVal)}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      );
+                    }
 
                     // Summarized single-line group (e.g. Provision for Income Tax or user-collapsed group)
                     if (!row.showDetail) {
