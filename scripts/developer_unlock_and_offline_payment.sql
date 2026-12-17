@@ -117,7 +117,7 @@ begin
           updated_at = now();
   end loop;
 
-  if v_plan in ('essentials','retail','practice_starter','practice','practice_pro','firm_unlimited') then
+  if v_plan in ('essentials','retail','business_pro','practice_starter','practice','practice_pro','firm_unlimited') then
     v_ws_limit := case v_plan
       when 'firm_unlimited'   then null
       when 'practice_pro'     then 30
@@ -296,6 +296,7 @@ begin
     v_bundle_mods := case v_plan
       when 'essentials'       then array['accounting_books','reports','billing']
       when 'retail'           then array['accounting_books','reports','billing','inventory']
+      when 'business_pro'     then array['accounting_books','reports','billing','inventory','team']
       when 'practice_starter' then array['accounting_books','reports','billing','inventory','team','compliance']
       when 'practice'         then array['accounting_books','reports','billing','inventory','team','compliance']
       when 'practice_pro'     then array['accounting_books','reports','billing','inventory','team','compliance']
@@ -418,11 +419,11 @@ begin
 
     update public.profiles
        set active_bundle = case
-             when v_plan in ('essentials','retail','practice_starter','practice','practice_pro','firm_unlimited') then v_plan
+             when v_plan in ('essentials','retail','business_pro','practice_starter','practice','practice_pro','firm_unlimited') then v_plan
              else active_bundle
            end,
            workspace_limit = case
-             when v_plan in ('essentials','retail','practice_starter','practice','practice_pro','firm_unlimited') then v_ws_limit
+             when v_plan in ('essentials','retail','business_pro','practice_starter','practice','practice_pro','firm_unlimited') then v_ws_limit
              else coalesce(workspace_limit, 1)
            end
      where id = p_target_user_id;

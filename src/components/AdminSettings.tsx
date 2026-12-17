@@ -2,6 +2,10 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { ShieldAlert, Download, Users, RefreshCw, Mail, Calendar, LineChart, CheckCircle2, XCircle, Copy, Check, Ban, Trash2, FlaskConical, Play, AlertTriangle, Unlock, Clock, X } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
+import { Modal } from './ui/Modal';
+import { toast } from './ui/Toast';
+import { getLocalTodayIso } from '../lib/utils';
+import { resolveTaxpayerComplianceBlueprint } from '../lib/taxpayerComplianceMatrix';
 import { useAccounting } from '../context/AccountingContext';
 import { getEgressMetrics } from '../db/localDb';
 import { Client } from '../types';
@@ -28,11 +32,14 @@ interface UserProfile {
   subscriptionPlan?: string;
 }
 
+const DEV_ADMIN_EMAIL = (import.meta.env.VITE_ADMIN_EMAIL || 'thugz.gerald13@gmail.com').trim().toLowerCase();
+
 type TaxpayerProfile = {
   id: string; user_id: string; owner_email: string | null; owner_name: string | null; name: string;
   taxpayer_classification: string; taxpayer_sub_classification: string | null;
   vat_registration_type: string; income_tax_regime: string | null; deduction_method: string | null;
   percentage_tax_rate: number | null; taxpayer_tier: string; industry: string;
+  category?: string | null; has_employees?: boolean | null; is_top_withholding_agent?: boolean | null;
 };
 
 const TAXPAYER_FIELDS = [
@@ -733,7 +740,7 @@ export function AdminSettings() {
     const next = { ...featureVisibility, [id]: featureVisibility[id] === false };
     setFeatureVisibilitySaving(true);
     try { await saveFeatureVisibility(next); setFeatureVisibility(next); }
-    catch (error) { alert(`Could not save feature visibility: ${error instanceof Error ? error.message : String(error)}`); }
+    catch (error) { toast.error(`Could not save feature visibility: ${error instanceof Error ? error.message : String(error)}`); }
     finally { setFeatureVisibilitySaving(false); }
   };
   useEffect(() => {
@@ -749,10 +756,19 @@ export function AdminSettings() {
 
   const featurePlanOptions = useMemo(() => {
     const labels: Record<string, string> = {
-      free: 'Free / Trial', starter: 'Starter', pro: 'Pro', enterprise: 'Enterprise',
-      essentials: 'Business Essentials', retail: 'Retail & Trading', practice: 'Accountant Practice',
+      free: 'Free / Trial',
+      essentials: 'Business Essentials',
+      retail: 'Retail & Trading',
+      business_pro: 'Business Pro',
+      practice_starter: 'Practice Starter (10 Clients)',
+      practice_pro: 'Practice Pro (30 Clients)',
+      firm_unlimited: 'Firm Unlimited',
+      practice: 'Accountant Practice (Legacy)',
+      starter: 'Starter (Legacy)',
+      pro: 'Pro (Legacy)',
+      enterprise: 'Enterprise (Legacy)',
     };
-    const keys = new Set(['free', 'starter', 'pro', 'enterprise']);
+    const keys = new Set(['free', 'essentials', 'retail', 'business_pro', 'practice_starter', 'practice_pro', 'firm_unlimited']);
     users.forEach(user => { if (user.subscriptionPlan) keys.add(user.subscriptionPlan.trim().toLowerCase()); });
     return [...keys].filter(Boolean).sort((a, b) => a === 'free' ? -1 : b === 'free' ? 1 : a.localeCompare(b)).map(value => ({
       value,
@@ -781,7 +797,7 @@ export function AdminSettings() {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       setFeatureAccessRulesError(message);
-      alert(`Could not save targeted feature access: ${message}`);
+      toast.error(`Could not save targeted feature access: ${message}`);
     } finally {
       setFeatureAccessRulesSaving(false);
     }
@@ -807,7 +823,7 @@ export function AdminSettings() {
   const handleFullBackup = () => {
     const blob = new Blob([buildBackup({ users, localStorage: Object.fromEntries(Object.entries(localStorage).filter(([k]) => k.startsWith('capot.'))) })], { type: 'application/json' });
     const url = URL.createObjectURL(blob); const a = document.createElement('a');
-    a.href = url; a.download = `capot-backup-${new Date().toISOString().split('T')[0]}.json`; a.click(); URL.revokeObjectURL(url);
+    a.href = url; a.download = `capot-backup-${getLocalTodayIso()}.json`; a.click(); URL.revokeObjectURL(url);
   };
   const [loading, setLoading] = useState(false);
   const [actionUserId, setActionUserId] = useState<string | null>(null);
@@ -818,6 +834,8 @@ export function AdminSettings() {
   const [tempUnlockIncludeAnnual, setTempUnlockIncludeAnnual] = useState<boolean>(true);
   const [tempUnlockNotes, setTempUnlockNotes] = useState<string>('Temporary unlock for customization');
   const [tempUnlockSaving, setTempUnlockSaving] = useState<boolean>(false);
+  const [confirmAction, setConfirmAction] = useState<{ kind: 'revoke_unlock' | 'delete_user'; user: UserProfile } | null>(null);
+  const [healthMonitorUid, setHealthMonitorUid] = useState<string>('');
   const [dbConnectionOk, setDbConnectionOk] = useState<boolean | null>(null);
 
   // The Developer Tools dropdown in the sidebar is the only navigation
@@ -886,7 +904,7 @@ export function AdminSettings() {
       });
     } catch (err) {
       console.error('Unable to load taxpayer profiles:', err);
-      alert(`Unable to load taxpayer profiles. Apply scripts/developer_taxpayer_controls.sql first. ${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`Unable to load taxpayer profiles. Apply scripts/developer_taxpayer_controls.sql first. ${err instanceof Error ? err.message : String(err)}`);
     } finally { setTaxpayerLoading(false); }
   };
 
@@ -905,9 +923,28 @@ export function AdminSettings() {
 
   const saveTaxpayerProfile = async () => {
     if (!taxpayerDraft) return;
+    const blueprint = resolveTaxpayerComplianceBlueprint({
+      taxpayerClassification: taxpayerDraft.taxpayer_classification as any,
+      taxpayerSubClassification: (taxpayerDraft.taxpayer_sub_classification || undefined) as any,
+      vatRegistrationType: taxpayerDraft.vat_registration_type as any,
+      incomeTaxRegime: (taxpayerDraft.income_tax_regime || undefined) as any,
+      deductionMethod: (taxpayerDraft.deduction_method || undefined) as any,
+      percentageTaxRate: taxpayerDraft.percentage_tax_rate ?? undefined,
+      taxpayerTier: taxpayerDraft.taxpayer_tier as any,
+      industry: taxpayerDraft.industry as any,
+      category: (taxpayerDraft.category || 'private') as any,
+      hasEmployees: taxpayerDraft.has_employees ?? true,
+      isTopWithholdingAgent: taxpayerDraft.is_top_withholding_agent ?? false,
+    });
+    const blockingError = blueprint.guardrails.find((g) => g.severity === 'error');
+    if (blockingError) {
+      toast.error(`${blockingError.title}: ${blockingError.detail}`);
+      return;
+    }
+
     setTaxpayerSaving(true);
     try {
-      const { error } = await supabase.rpc('developer_update_taxpayer_profile', {
+      const baseArgs = {
         p_client_id: taxpayerDraft.id,
         p_taxpayer_classification: taxpayerDraft.taxpayer_classification,
         p_taxpayer_sub_classification: taxpayerDraft.taxpayer_sub_classification || '',
@@ -917,13 +954,23 @@ export function AdminSettings() {
         p_percentage_tax_rate: taxpayerDraft.percentage_tax_rate,
         p_taxpayer_tier: taxpayerDraft.taxpayer_tier,
         p_industry: taxpayerDraft.industry,
+      };
+      let { error } = await supabase.rpc('developer_update_taxpayer_profile', {
+        ...baseArgs,
+        p_category: taxpayerDraft.category || 'private',
+        p_has_employees: taxpayerDraft.has_employees ?? true,
+        p_is_top_withholding_agent: taxpayerDraft.is_top_withholding_agent ?? false,
       });
+      if (error && /could not find the function|function.*does not exist/i.test(String(error.message || ''))) {
+        const retry = await supabase.rpc('developer_update_taxpayer_profile', baseArgs);
+        error = retry.error;
+      }
       if (error) throw error;
-      alert('Taxpayer profile updated successfully.');
+      toast.success('Taxpayer profile updated successfully.');
       await fetchTaxpayerProfiles();
     } catch (err) {
       console.error('Taxpayer profile update failed:', err);
-      alert(`Failed to update taxpayer profile: ${err instanceof Error ? err.message : String(err)}`);
+      toast.error(`Failed to update taxpayer profile: ${err instanceof Error ? err.message : String(err)}`);
     } finally { setTaxpayerSaving(false); }
   };
 
@@ -933,10 +980,11 @@ export function AdminSettings() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `capotbooks_users_backup_${new Date().toISOString().split('T')[0]}.json`;
+    link.download = `capotbooks_users_backup_${getLocalTodayIso()}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
   
   const getErrorMessage = (err: unknown): string => {
@@ -967,7 +1015,7 @@ export function AdminSettings() {
     } catch (err) {
       console.error('Approval toggle failed:', err);
       const message = getErrorMessage(err);
-      alert(`Failed to ${approve ? 'approve' : 'revoke'} user: ${message}`);
+      toast.error(`Failed to ${approve ? 'approve' : 'revoke'} user: ${message}`);
     } finally {
       setActionUserId(null);
     }
@@ -985,7 +1033,7 @@ export function AdminSettings() {
     } catch (err) {
       console.error('Block toggle failed:', err);
       const message = getErrorMessage(err);
-      alert(`Failed to ${blocked ? 'block' : 'unblock'} user: ${message}`);
+      toast.error(`Failed to ${blocked ? 'block' : 'unblock'} user: ${message}`);
     } finally {
       setActionUserId(null);
     }
@@ -994,7 +1042,7 @@ export function AdminSettings() {
   const handleGrantTempUnlock = async () => {
     if (!tempUnlockModalUser) return;
     if (tempUnlockModules.length === 0) {
-      alert('Select at least one module to temporarily unlock.');
+      toast.warning('Select at least one module to temporarily unlock.');
       return;
     }
     setTempUnlockSaving(true);
@@ -1010,55 +1058,54 @@ export function AdminSettings() {
       if (error) throw error;
       await fetchTempUnlocks();
       setTempUnlockModalUser(null);
-      alert(`Temporarily unlocked ${tempUnlockModules.length} module(s) for ${tempUnlockModalUser.email} (${tempUnlockHours}h).`);
+      toast.success(`Temporarily unlocked ${tempUnlockModules.length} module(s) for ${tempUnlockModalUser.email} (${tempUnlockHours}h).`);
     } catch (err) {
       console.error('Temp unlock failed:', err);
-      alert(`Temp unlock failed. Apply scripts/developer_unlock_and_offline_payment.sql first. ${((err as any)?.message || (err as any)?.details || String(err))}`);
+      toast.error(`Temp unlock failed. Apply scripts/developer_unlock_and_offline_payment.sql first. ${((err as any)?.message || (err as any)?.details || String(err))}`);
     } finally {
       setTempUnlockSaving(false);
     }
   };
 
-  const handleRevokeTempUnlock = async (target: UserProfile) => {
-    if (!confirm(`Revoke temporary customization unlock for ${target.email}? Paid subscriptions will not be affected.`)) return;
-    setActionUserId(target.uid);
-    try {
-      const { error } = await supabase.rpc('developer_revoke_temp_unlock', {
-        p_target_user_id: target.uid,
-        p_modules: null,
-      });
-      if (error) throw error;
-      await fetchTempUnlocks();
-    } catch (err) {
-      alert(`Revoke failed: ${((err as any)?.message || (err as any)?.details || String(err))}`);
-    } finally {
-      setActionUserId(null);
-    }
+  const handleRevokeTempUnlock = (target: UserProfile) => {
+    setConfirmAction({ kind: 'revoke_unlock', user: target });
   };
 
-  const handleDeleteUser = async (user: UserProfile) => {
-    const confirmed = window.confirm(
-      `Delete ${user.email}?\n\nThis permanently deletes the webapp account and its associated CAPOT data. This cannot be undone.`
-    );
-    if (!confirmed) return;
+  const handleDeleteUser = (target: UserProfile) => {
+    setConfirmAction({ kind: 'delete_user', user: target });
+  };
 
-    setActionUserId(user.uid);
+  const executeConfirmedAction = async () => {
+    if (!confirmAction) return;
+    const { kind, user: target } = confirmAction;
+    setConfirmAction(null);
+    setActionUserId(target.uid);
     try {
-      const { error } = await supabase.rpc('delete_user_account', {
-        p_target_user_id: user.uid,
-      });
-      if (error) {
-        const msg = getErrorMessage(error);
-        if (/function.*does not exist|could not find/i.test(msg)) {
-          throw new Error('The delete_user_account server migration is not applied yet. Run scripts/fix_permanent_account_deletion.sql in your Supabase SQL Editor first.');
+      if (kind === 'revoke_unlock') {
+        const { error } = await supabase.rpc('developer_revoke_temp_unlock', {
+          p_target_user_id: target.uid,
+          p_modules: null,
+        });
+        if (error) throw error;
+        await fetchTempUnlocks();
+        toast.success(`Revoked temporary unlock for ${target.email}.`);
+      } else {
+        const { error } = await supabase.rpc('delete_user_account', {
+          p_target_user_id: target.uid,
+        });
+        if (error) {
+          const msg = getErrorMessage(error);
+          if (/function.*does not exist|could not find/i.test(msg)) {
+            throw new Error('The delete_user_account server migration is not applied yet. Run scripts/fix_permanent_account_deletion.sql in your Supabase SQL Editor first.');
+          }
+          throw new Error(msg);
         }
-        throw new Error(msg);
+        await Promise.all([fetchUsers(), fetchTaxpayerProfiles()]);
+        toast.success(`Deleted user account ${target.email}.`);
       }
-      await Promise.all([fetchUsers(), fetchTaxpayerProfiles()]);
     } catch (err) {
-      console.error('User deletion failed:', err);
-      const message = getErrorMessage(err);
-      alert(`Failed to delete user: ${message}`);
+      console.error(`${kind} failed:`, err);
+      toast.error(`${kind === 'revoke_unlock' ? 'Revoke failed' : 'Failed to delete user'}: ${getErrorMessage(err)}`);
     } finally {
       setActionUserId(null);
     }
@@ -1129,7 +1176,7 @@ export function AdminSettings() {
         
         <div className="bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-xl p-4 mb-8">
           <p className="text-sm text-emerald-800 dark:text-emerald-300 font-medium mb-4">
-            Authorized Developer: thugz.gerald13@gmail.com
+            Authorized Developer: {DEV_ADMIN_EMAIL}
           </p>
           
           <div className="flex items-center gap-4">
@@ -1142,7 +1189,8 @@ export function AdminSettings() {
               className="bg-white dark:bg-slate-800 border border-emerald-200 dark:border-emerald-700 text-sm rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2 focus:ring-emerald-500"
             >
               <option value="owner">Business Owner</option>
-              <option value="accountant">Accountant / Bookkeeper</option>
+              <option value="accounting_firm">Accounting Firm / Bookkeeper</option>
+              <option value="accountant">Accountant (Legacy Role)</option>
             </select>
           </div>
         </div>
@@ -1175,6 +1223,20 @@ export function AdminSettings() {
                 <select className="form-input w-full mt-1" value={taxpayerDraft.percentage_tax_rate == null ? '' : String(taxpayerDraft.percentage_tax_rate)} onChange={e => setTaxpayerDraft(current => current ? { ...current, percentage_tax_rate: e.target.value === '' ? null : Number(e.target.value) } : current)}>
                   <option value="">Not specified</option><option value="0">0% (Exempt)</option><option value="0.01">1%</option><option value="0.02">2%</option><option value="0.03">3%</option><option value="0.05">5%</option>
                 </select>
+              </label>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">Counterparty category
+                <select className="form-input w-full mt-1" value={String(taxpayerDraft.category || 'private')} onChange={e => setTaxpayerDraft(current => current ? { ...current, category: e.target.value } : current)}>
+                  <option value="private">Private Sector</option>
+                  <option value="government">Government (GMP 5% VAT / EWT)</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 pt-5 cursor-pointer">
+                <input type="checkbox" checked={taxpayerDraft.has_employees ?? true} onChange={e => setTaxpayerDraft(current => current ? { ...current, has_employees: e.target.checked } : current)} className="w-4 h-4 rounded accent-violet-600" />
+                With Employees (1601-C / 2316 / Payroll)
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 pt-5 cursor-pointer">
+                <input type="checkbox" checked={Boolean(taxpayerDraft.is_top_withholding_agent)} onChange={e => setTaxpayerDraft(current => current ? { ...current, is_top_withholding_agent: e.target.checked } : current)} className="w-4 h-4 rounded accent-violet-600" />
+                Top Withholding Agent (TWA — 1%/2% EWT)
               </label>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
@@ -1249,16 +1311,36 @@ export function AdminSettings() {
             </div>
             {/* Account-specific system health audit */}
             <div className="mb-6">
-              {users.find(u => u.email?.toLowerCase() === 'thugz.gerald13@gmail.com') ? (
-                <AccountHealthMonitor
-                  userId={users.find(u => u.email?.toLowerCase() === 'thugz.gerald13@gmail.com')!.uid}
-                  email="thugz.gerald13@gmail.com"
-                />
-              ) : (
-                <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-4 text-xs text-amber-800 dark:text-amber-300">
-                  Account Health Monitor is configured for thugz.gerald13@gmail.com. Refresh the user directory and confirm that the profile is available to enable account-scoped checks.
-                </div>
-              )}
+              {(() => {
+                const targetHealthUser =
+                  users.find(u => u.uid === healthMonitorUid) ||
+                  users.find(u => u.email?.toLowerCase() === DEV_ADMIN_EMAIL) ||
+                  users[0];
+                if (!targetHealthUser) {
+                  return (
+                    <div className="rounded-xl border border-amber-200 dark:border-amber-900 bg-amber-50 dark:bg-amber-950/20 p-4 text-xs text-amber-800 dark:text-amber-300">
+                      Refresh the user directory to inspect account health in Supabase <span className="font-mono">profiles</span>.
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-slate-600 dark:text-slate-300">Inspect Account Health:</label>
+                      <select
+                        value={targetHealthUser.uid}
+                        onChange={e => setHealthMonitorUid(e.target.value)}
+                        className="form-input text-xs py-1.5 max-w-xs"
+                      >
+                        {users.map(u => (
+                          <option key={u.uid} value={u.uid}>{u.email || u.displayName || u.uid}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <AccountHealthMonitor userId={targetHealthUser.uid} email={targetHealthUser.email} />
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Developer-controlled global feature visibility */}
@@ -1389,7 +1471,18 @@ export function AdminSettings() {
                   Restore from Backup…
                   <input type="file" accept=".json" className="hidden" onChange={e => {
                     const f = e.target.files?.[0]; if (!f) return;
-                    const r = new FileReader(); r.onload = () => { const d = parseBackup(String(r.result || '')); if (d) alert('Backup parsed — restore logic pending review.'); else alert('Invalid backup file.'); }; r.readAsText(f);
+                    const r = new FileReader(); r.onload = () => {
+                      const d = parseBackup(String(r.result || ''));
+                      if (!d) { toast.error('Invalid backup JSON file.'); return; }
+                      const settings = (d as any).settings || (d as any).localStorage || {};
+                      let restored = 0;
+                      Object.entries(settings).forEach(([k, v]) => {
+                        if (k.startsWith('capot.') && typeof v === 'string') {
+                          try { localStorage.setItem(k, v); restored++; } catch { /* ignore quota */ }
+                        }
+                      });
+                      toast.success(restored > 0 ? `Backup validated — restored ${restored} local capot.* setting(s).` : 'Backup JSON validated (no capot.* settings keys to restore).');
+                    }; r.readAsText(f);
                   }} />
                 </label>
                 <div className="text-[10px] text-slate-400 mt-2">Backup includes users + all capot.* localStorage settings.</div>
@@ -1411,7 +1504,7 @@ export function AdminSettings() {
                       <div className="flex flex-col">
                         <span className="font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
                           {u.displayName || 'Anonymous'}
-                          {u.email === 'thugz.gerald13@gmail.com' && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
+                          {u.email?.toLowerCase() === DEV_ADMIN_EMAIL && <span className="bg-amber-100 dark:bg-amber-900/30 text-amber-600 text-[10px] px-1 rounded border border-amber-200">DEV</span>}
                         </span>
                         <span className="text-xs text-slate-400 flex items-center gap-1">
                           <Mail className="w-3 h-3" /> {u.email}
@@ -1430,7 +1523,7 @@ export function AdminSettings() {
                       </div>
                     </td>
                     <td className="px-4 py-3 text-right">
-                      {u.email?.toLowerCase() === 'thugz.gerald13@gmail.com' ? (
+                      {u.email?.toLowerCase() === DEV_ADMIN_EMAIL ? (
                         <span className="text-[10px] px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 font-bold uppercase tracking-wide">Developer</span>
                       ) : (
                         <div className="flex items-center justify-end gap-2 flex-wrap">
@@ -1710,6 +1803,39 @@ export function AdminSettings() {
           </div>
         </div>
       )}
+
+      <Modal
+        open={confirmAction !== null}
+        onClose={() => setConfirmAction(null)}
+        title={confirmAction?.kind === 'delete_user' ? 'Permanently Delete User Account' : 'Revoke Temporary Unlock'}
+        maxWidth="max-w-md"
+      >
+        {confirmAction && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {confirmAction.kind === 'delete_user'
+                ? `Delete ${confirmAction.user.email}? This permanently deletes the webapp account and its associated CAPOT data. This cannot be undone.`
+                : `Revoke temporary customization unlock for ${confirmAction.user.email}? Paid subscriptions will not be affected.`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-300 dark:border-slate-600 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void executeConfirmedAction()}
+                className={`px-4 py-2 text-xs font-bold rounded-xl text-white ${confirmAction.kind === 'delete_user' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-amber-600 hover:bg-amber-700'}`}
+              >
+                {confirmAction.kind === 'delete_user' ? 'Permanently Delete' : 'Revoke Unlock'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
