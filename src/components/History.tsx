@@ -625,7 +625,7 @@ export function History() {
     showToast(`Refreshed data for ${MONTHS[selectedMonth - 1]} ${selectedYear}`);
   };
 
-  const activeTab = historyTab as HistoryTab;
+  const activeTab: HistoryTab = historyTab === 'income' ? 'income' : 'expenses';
   const isSwitchedClient = isStrictSwitchedClientMode(currentClientId, ownerClientId);
   const profileTarget = resolveActiveMatrixClient(currentClient, businessProfile, currentClientId, ownerClientId);
   const slspApplicable = isFeatureVisibleForClient(isReliefAndSlspApplicable(profileTarget), {
@@ -634,11 +634,10 @@ export function History() {
     isSwitchedClient,
     isSubuser,
   });
+  void slspApplicable;
   const canViewHistoryTab = (tab: HistoryTab) => {
     if (tab === 'expenses' || tab === 'income') return canHistoryDropdown('history_type', tab);
-    if (!slspApplicable) return false;
-    if (tab === 'slp') return canPurchaseJournalAction('view');
-    return canSalesJournalAction('view');
+    return false;
   };
   const setActiveTab = (tab: HistoryTab, preserveSearch = false) => {
     if (!canViewHistoryTab(tab)) { showToast('You do not have permission to open this history section.'); return; }
@@ -664,8 +663,14 @@ export function History() {
     setShowIncomeExport(false);
   }, [activeTab]);
   useEffect(() => {
+    if ((historyTab as string) === 'slp' || (historyTab as string) === 'sls') {
+      const fallback: HistoryTab[] = ['expenses', 'income'];
+      const next = fallback.find(canViewHistoryTab) || 'expenses';
+      setHistoryTab(next);
+      return;
+    }
     if (canViewHistoryTab(activeTab)) return;
-    const fallback: HistoryTab[] = ['expenses', 'income', 'slp', 'sls'];
+    const fallback: HistoryTab[] = ['expenses', 'income'];
     const next = fallback.find(canViewHistoryTab);
     if (next) setHistoryTab(next);
   }, [
@@ -1391,7 +1396,7 @@ export function History() {
   const devStatusMark = (st: string | undefined) =>
     st === 'balanced' ? '✓ ' : st === 'unbalanced' || st === 'suspense' ? '⚠ ' : '';
 
-  const visibleTabs = (['expenses', 'income', 'slp', 'sls'] as HistoryTab[]).filter(canViewHistoryTab);
+  const visibleTabs = (['expenses', 'income'] as HistoryTab[]).filter(canViewHistoryTab);
   const periodExpenseNetTotal = purchases.reduce((sum, p) => sum + computeSlpBreakdown(p).netBase, 0);
   const periodIncomeGrossReceipts = slsSales.reduce((sum, s) => sum + getSaleVatBreakdown(s).grossTotal, 0);
   const periodClientAdvances = sales.reduce((sum, s) => sum + getSaleVatBreakdown(s).advanceVal, 0);
@@ -1444,7 +1449,7 @@ export function History() {
         )}
       />
 
-      {/* In-Page Section Switcher (Expense History / Income History / SLP / SLS) */}
+      {/* In-Page Section Switcher (Expense History / Income History) */}
       {visibleTabs.length > 1 && (
         <div className="px-4 pt-2.5 pb-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 flex flex-wrap items-center gap-1.5">
           {visibleTabs.map((tabKey) => {
