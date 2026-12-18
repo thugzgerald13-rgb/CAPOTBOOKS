@@ -389,3 +389,120 @@ export function blankTemplate(docType: TemplateDocType, name: string): InvoiceTe
     createdAt: now(), updatedAt: now(),
   };
 }
+
+
+// ---------------------------------------------------------------------------
+// Dev-Only Template Upgrader & Migration Pack (web equivalent of Forms backup/upgrade)
+// ---------------------------------------------------------------------------
+const BACKUP_KEY = (clientId: string) => `capot.templates.backup.${clientId}`;
+
+export interface TemplatePackPayload {
+  schemaVersion: 2;
+  exportedAt: string;
+  sourceClientId: string;
+  templates: InvoiceTemplate[];
+}
+
+export function listCustomTemplates(clientId: string): InvoiceTemplate[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY(clientId)) || '[]');
+    return Array.isArray(raw) ? raw.filter(t => t && typeof t === 'object' && !t.builtin) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeAndUpgradeTemplate(raw: Partial<InvoiceTemplate>, fallbackDocType: TemplateDocType = 'billing'): InvoiceTemplate {
+  const docType: TemplateDocType = raw.docType === 'soa' || raw.docType === 'einvoice' || raw.docType === 'billing'
+    ? raw.docType
+    : fallbackDocType;
+  const base = defaultTemplateFor(docType);
+  return {
+    ...base,
+    ...raw,
+    id: String(raw.id || `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`),
+    name: String(raw.name || 'Imported Template').trim() || 'Imported Template',
+    docType,
+    builtin: false,
+    primaryColor: raw.primaryColor || base.primaryColor,
+    secondaryColor: raw.secondaryColor || base.secondaryColor,
+    fontFamily: raw.fontFamily === 'times' || raw.fontFamily === 'courier' ? raw.fontFamily : 'helvetica',
+    layoutStyle: raw.layoutStyle || 'modern',
+    backgroundOpacity: raw.backgroundOpacity !== undefined ? Math.max(0.05, Math.min(1, Number(raw.backgroundOpacity) || 1)) : 1,
+    printOffsetTopMm: Number.isFinite(Number(raw.printOffsetTopMm)) ? Number(raw.printOffsetTopMm) : 0,
+    printOffsetLeftMm: Number.isFinite(Number(raw.printOffsetLeftMm)) ? Number(raw.printOffsetLeftMm) : 0,
+    dataOnlyPrint: Boolean(raw.dataOnlyPrint),
+    createdAt: raw.createdAt || now(),
+    updatedAt: now(),
+  };
+}
+
+export function backupCustomTemplates(clientId: string): { count: number; backedUpAt: string } {
+  const custom = listCustomTemplates(clientId);
+  const backedUpAt = now();
+  localStorage.setItem(BACKUP_KEY(clientId), JSON.stringify({ backedUpAt, templates: custom }));
+  return { count: custom.length, backedUpAt };
+}
+
+export function hasTemplateBackup(clientId: string): boolean {
+  return Boolean(localStorage.getItem(BACKUP_KEY(clientId)));
+}
+
+export function restoreTemplateBackup(clientId: string): { restored: number; backedUpAt?: string } {
+  const raw = localStorage.getItem(BACKUP_KEY(clientId));
+  if (!raw) return { restored: 0 };
+  try {
+    const parsed = JSON.parse(raw);
+    const list: InvoiceTemplate[] = Array.isArray(parsed?.templates) ? parsed.templates : [];
+    localStorage.setItem(STORAGE_KEY(clientId), JSON.stringify(list));
+    return { restored: list.length, backedUpAt: parsed?.backedUpAt };
+  } catch {
+    return { restored: 0 };
+  }
+}
+
+export function upgradeCustomTemplates(clientId: string): { upgraded: number; backedUp: number } {
+  const backup = backupCustomTemplates(clientId);
+  const current = listCustomTemplates(clientId);
+  const upgraded = current.map(t => normalizeAndUpgradeTemplate(t, t.docType));
+  localStorage.setItem(STORAGE_KEY(clientId), JSON.stringify(upgraded));
+  return { upgraded: upgraded.length, backedUp: backup.count };
+}
+
+export function exportTemplatePackJson(clientId: string): string {
+  const payload: TemplatePackPayload = {
+    schemaVersion: 2,
+    exportedAt: now(),
+    sourceClientId: clientId,
+    templates: listCustomTemplates(clientId),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function importTemplatePackJson(
+  clientId: string,
+  jsonText: string,
+  fallbackDocType: TemplateDocType = 'billing',
+): { imported: number; backedUp: number } {
+  const parsed = JSON.parse(jsonText);
+  const rawList: Partial<InvoiceTemplate>[] = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.templates)
+      ? parsed.templates
+      : [];
+  if (rawList.length === 0) {
+    throw new Error('No templates found in the selected JSON file.');
+  }
+  const backup = backupCustomTemplates(clientId);
+  const existing = listCustomTemplates(clientId);
+  const byId = new Map<string, InvoiceTemplate>(existing.map(t => [t.id, t]));
+  let imported = 0;
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const upgraded = normalizeAndUpgradeTemplate(item, fallbackDocType);
+    byId.set(upgraded.id, upgraded);
+    imported++;
+  }
+  localStorage.setItem(STORAGE_KEY(clientId), JSON.stringify(Array.from(byId.values())));
+  return { imported, backedUp: backup.count };
+}

@@ -5,9 +5,17 @@
 import React, { useEffect, useState } from 'react';
 import { Modal, Field, Input, Select, Textarea, Button } from './ui';
 import { toast } from './ui/Toast';
-import { Trash2, Upload, Eye, QrCode, PenTool } from 'lucide-react';
+import { Trash2, Upload, Eye, QrCode, PenTool, Download, RefreshCw, RotateCcw, ShieldAlert } from 'lucide-react';
 import type { InvoiceTemplate, TemplateDocType } from '../types';
-import { blankTemplate } from '../lib/invoiceTemplates';
+import { useAuth } from '../context/AuthContext';
+import {
+  blankTemplate,
+  exportTemplatePackJson,
+  importTemplatePackJson,
+  upgradeCustomTemplates,
+  restoreTemplateBackup,
+  hasTemplateBackup,
+} from '../lib/invoiceTemplates';
 
 interface Props {
   open: boolean;
@@ -25,8 +33,14 @@ const FONT_CSS: Record<string, string> = {
   courier: '"Courier New", monospace',
 };
 
-export function TemplateEditor({ open, onClose, docType, editing, onSave, onDelete }: Props) {
+export function TemplateEditor({ open, onClose, clientId, docType, editing, onSave, onDelete }: Props) {
+  const { isAdmin } = useAuth();
   const [tpl, setTpl] = useState<InvoiceTemplate>(() => editing || blankTemplate(docType, 'My Template'));
+  const [hasBackup, setHasBackup] = useState(false);
+
+  useEffect(() => {
+    if (open && isAdmin && clientId) setHasBackup(hasTemplateBackup(clientId));
+  }, [open, isAdmin, clientId]);
 
   useEffect(() => {
     if (open) setTpl(editing || blankTemplate(docType, 'My Template'));
@@ -213,6 +227,92 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
               <Input value={tpl.footerNote || ''} onChange={e => set({ footerNote: e.target.value })} />
             </Field>
           </div>
+
+          {/* Dev-Only Variant: Template Upgrader & Migration Pack (visible strictly to Developer) */}
+          {isAdmin && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>Template Upgrader &amp; Pack (Dev Only)</span>
+                </div>
+                <span className="text-[10px] font-mono text-emerald-700/80 dark:text-emerald-400/80">schema v2</span>
+              </div>
+              <p className="text-[10px] text-slate-600 dark:text-slate-400">
+                Web equivalent of Forms backup/upgrade: export or import custom Invoice &amp; SOA template packs across workspaces, auto-upgrade legacy templates (saving a backup first), or restore from backup.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      const json = exportTemplatePackJson(clientId);
+                      const blob = new Blob([json], { type: 'application/json' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `capotbooks-templates-${clientId || 'workspace'}.json`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      toast.success('Custom template pack exported.');
+                    } catch (err) {
+                      toast.error(`Export failed: ${err instanceof Error ? err.message : String(err)}`);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/30"
+                >
+                  <Download className="w-3.5 h-3.5" /> Export Pack
+                </button>
+                <label className="cursor-pointer inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/30">
+                  <Upload className="w-3.5 h-3.5" /> Import Pack
+                  <input
+                    type="file"
+                    accept=".json,application/json"
+                    className="hidden"
+                    onChange={e => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        try {
+                          const res = importTemplatePackJson(clientId, String(reader.result || ''), docType);
+                          setHasBackup(true);
+                          toast.success(`Imported & upgraded ${res.imported} template(s) (backed up ${res.backedUp} existing).`);
+                        } catch (err) {
+                          toast.error(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+                        }
+                      };
+                      reader.readAsText(file);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const res = upgradeCustomTemplates(clientId);
+                    setHasBackup(true);
+                    toast.success(`Backed up ${res.backedUp} and upgraded ${res.upgraded} custom template(s) to schema v2.`);
+                  }}
+                  className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Backup &amp; Upgrade
+                </button>
+                {hasBackup && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const res = restoreTemplateBackup(clientId);
+                      toast.success(`Restored ${res.restored} template(s) from backup.`);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Restore Backup
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Custom Letterhead / Pre-Printed BIR Form Overlay */}
           <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 space-y-2.5">
