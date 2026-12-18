@@ -7,6 +7,7 @@ export const FEATURE_VISIBILITY_ITEMS = [
   { id: 'sales', label: 'Sales', group: 'Transactions' },
   { id: 'purchases', label: 'Purchases', group: 'Transactions' },
   { id: 'bulk-upload', label: 'Bulk Upload (Excel / CSV Template)', group: 'Transactions' },
+  { id: 'soa-excel-import', label: 'SOA Excel Importer (Multi-Row)', group: 'Transactions' },
   { id: 'journal-voucher', label: 'Journal Voucher', group: 'Transactions' },
   { id: 'history', label: 'Income & Expense History', group: 'Transactions' },
   { id: 'files', label: 'Upload Files', group: 'Core & Setup' },

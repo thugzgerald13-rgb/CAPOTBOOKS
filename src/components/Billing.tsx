@@ -13,6 +13,10 @@ import { BillingInvoice, BillingInvoiceLineItem, DebitCreditMemo, JournalEntry }
 import { copyPaymentMessage, openPaymentReminderEmail, downloadTemplatedInvoicePdf, printTemplatedInvoice, downloadCreditDebitMemoPdf, printCreditDebitMemo } from '../lib/invoicePdf';
 import { toast } from './ui/Toast';
 import { SoaTab } from './SoaTab';
+import { SoaExcelImportModal } from './SoaExcelImportModal';
+import { useAuth } from '../context/AuthContext';
+import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
+import { FileSpreadsheet } from 'lucide-react';
 import { TemplateEditor } from './TemplateEditor';
 import { listTemplatesFor, getTemplate } from '../lib/invoiceTemplates';
 import { useMemo } from 'react';
@@ -166,6 +170,10 @@ export function Billing() {
   const [payingId, setPayingId] = useState<string | null>(null);
   const [payPaymentType, setPayPaymentType] = useState('Cash');
   // The E-Invoice tab is intentionally hidden; EIS actions remain available where permitted.
+  const { isAdmin } = useAuth();
+  useFeatureVisibility();
+  const canUseSoaExcelImport = isAdmin || isFeatureVisible('soa-excel-import');
+  const [soaExcelImportOpen, setSoaExcelImportOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'billing' | 'soa' | 'memos'>('billing');
   const [memoType, setMemoType] = useState<'credit' | 'debit'>('credit');
   const [memoNo, setMemoNo] = useState('');
@@ -892,6 +900,7 @@ export function Billing() {
       <div className="p-4 md:p-6 flex-1">
       {/* Billing and SOA tabs */}
       <div className="flex items-center justify-between gap-3 flex-wrap mb-5">
+        <div className="flex items-center gap-2 flex-wrap">
         <div className="flex gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
           {([
             ['billing', 'Billing Invoice', canInvoiceTab],
@@ -902,6 +911,18 @@ export function Billing() {
               {label}
             </button>
           ))}
+        </div>
+        {canUseSoaExcelImport && canInvoiceTab && (
+          <button
+            type="button"
+            onClick={() => setSoaExcelImportOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-cyan-300 dark:border-cyan-700 bg-cyan-50 hover:bg-cyan-100 dark:bg-cyan-950/30 dark:hover:bg-cyan-950/50 text-cyan-800 dark:text-cyan-200 shadow-sm transition-colors cursor-pointer"
+            title="Import multi-row Statement of Account Excel workbook (Bill To, Address, RF/SF/OS/OI/AR/MS/PD)"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400" />
+            <span>Import SOA Excel</span>
+          </button>
+        )}
         </div>
         {activeTab === 'billing' && canInvoiceTab && (
           <div className="flex items-center gap-2">
@@ -1497,6 +1518,9 @@ export function Billing() {
         onSave={(tpl) => { if (!canBillingAction('edit')) { showToast('Your profile does not have permission to edit billing templates.'); return; } import('../lib/invoiceTemplates').then(m => { m.saveTemplate(currentClientId!, tpl); setTemplateId(tpl.id); showToast('Template saved'); }); }}
         onDelete={(id) => { if (!canBillingAction('delete')) { showToast('Your profile does not have permission to delete billing templates.'); return; } import('../lib/invoiceTemplates').then(m => { m.deleteTemplate(currentClientId!, id); setTemplateId('builtin-standard-blue'); }); }} />
           </div>
+      {canUseSoaExcelImport && (
+        <SoaExcelImportModal open={soaExcelImportOpen} onClose={() => setSoaExcelImportOpen(false)} />
+      )}
     </div>
   );
 }
