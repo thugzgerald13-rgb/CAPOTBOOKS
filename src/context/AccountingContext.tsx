@@ -110,6 +110,7 @@ interface AccountingContextType {
   deleteInventoryItem: (itemId: string) => Promise<void>;
   saveInventoryMovement: (movement: any) => Promise<void>;
   saveTinEntry: (entry: any, partyType: 'customer' | 'supplier') => Promise<void>;
+  saveTinEntriesBatch: (entries: any[], partyType: 'customer' | 'supplier') => Promise<void>;
   deleteTinEntry: (id: string, partyType: 'customer' | 'supplier') => Promise<void>;
   saveBillingInvoice: (id: string, invoice: any) => Promise<void>;
   deleteBillingInvoice: (id: string, reason?: string) => Promise<void>;
@@ -402,7 +403,8 @@ const INVENTORY_ITEMS_COLUMNS = 'id,code,name,sku,description,category,unit_of_m
 const INVENTORY_MOVEMENTS_COLUMNS = 'id,item_id,item_name,item_code,date,type,qty,unit_cost,total_value,reference,notes';
 const APP_FOLDERS_COLUMNS = 'id,name,is_default,type';
 const APP_FILES_COLUMNS = 'id,name,type,size,uploaded_at,folder_id,storage_path,description';
-const TIN_ENTRIES_COLUMNS = 'id,party_type,tin,name,address';
+const TIN_ENTRIES_BASE_COLUMNS = 'id,party_type,tin,name,address';
+const TIN_ENTRIES_COLUMNS = TIN_ENTRIES_BASE_COLUMNS + ',client_code,trade_name';
 const TAX_DEADLINES_COLUMNS = 'id,form_type,title,period,due_date,status,tax_status,amount_due,date_filed,date_paid,reference_no,confirmation_no,notes';
 const BANK_ACCOUNTS_COLUMNS = 'id,bank_name,account_number,balance';
 const ASSET_LAPSING_COLUMNS = 'id,date_purchased,invoice_no,description,cost,useful_life_years,salvage_value';
@@ -979,7 +981,11 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     cachedFullFetch('inventory_movements', INVENTORY_MOVEMENTS_COLUMNS),
     cachedFullFetch('app_folders', APP_FOLDERS_COLUMNS),
     cachedFullFetch('app_files', APP_FILES_COLUMNS),
-    cachedFullFetch('tin_entries', TIN_ENTRIES_COLUMNS),
+    (async () => {
+      const res: any = await cachedFullFetch('tin_entries', TIN_ENTRIES_COLUMNS);
+      if (res.error && isMissingOptionalTableOrColumn(res.error)) return fetchAllRows('tin_entries', TIN_ENTRIES_BASE_COLUMNS);
+      return res;
+    })(),
     cachedFullFetch('tax_deadlines', TAX_DEADLINES_COLUMNS),
     cachedFullFetch('bank_accounts', BANK_ACCOUNTS_COLUMNS),
     cachedFullFetch('asset_lapsing_schedule', ASSET_LAPSING_COLUMNS),
@@ -1105,7 +1111,7 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
     inventoryMovements: imRows.map((r:any)=>({id:strId(r.id),itemId:r.item_id||'',itemName:r.item_name||'',itemCode:r.item_code||'',date:rowDate(r.date),type:r.type,qty:Number(r.qty||0),unitCost:Number(r.unit_cost||0),totalValue:Number(r.total_value||0),reference:r.reference||'',notes:r.notes})),
     folders: fRows.map((r:any)=>({id:strId(r.id),name:r.name,isDefault:!!r.is_default,type:r.type||undefined})),
     files: fileRows.map((r:any)=>({id:strId(r.id),name:r.name,type:r.type,size:Number(r.size||0),uploadedAt:r.uploaded_at,folderId:r.folder_id||'',storagePath:r.storage_path,description:r.description||undefined})),
-    tinLibrary: { customers:tinRows.filter((r:any)=>r.party_type==='customer').map((r:any)=>({id:Number(r.id)||r.id,tin:r.tin,name:r.name,address:r.address})), suppliers:tinRows.filter((r:any)=>r.party_type==='supplier').map((r:any)=>({id:Number(r.id)||r.id,tin:r.tin,name:r.name,address:r.address})) },
+    tinLibrary: { customers:tinRows.filter((r:any)=>r.party_type==='customer').map((r:any)=>({id:Number(r.id)||r.id,tin:r.tin||'',name:r.name||'',tradeName:r.trade_name||undefined,clientId:r.client_code||undefined,address:r.address||undefined})), suppliers:tinRows.filter((r:any)=>r.party_type==='supplier').map((r:any)=>({id:Number(r.id)||r.id,tin:r.tin||'',name:r.name||'',tradeName:r.trade_name||undefined,clientId:r.client_code||undefined,address:r.address||undefined})) },
     taxDeadlines: tdRows.map((r:any)=>({id:strId(r.id),formType:r.form_type,title:r.title,period:r.period,dueDate:rowDate(r.due_date),status:r.status,taxStatus:r.tax_status||undefined,amountDue:r.amount_due==null?undefined:Number(r.amount_due),dateFiled:rowDate(r.date_filed)||undefined,datePaid:rowDate(r.date_paid)||undefined,referenceNo:r.reference_no||undefined,confirmationNo:r.confirmation_no||undefined,notes:r.notes||undefined})),
     bankAccounts: baRows.map((r:any)=>({id:strId(r.id),bankName:r.bank_name,accountNumber:r.account_number,balance:Number(r.balance||0)})),
     assetLapsingSchedule: alsRows.map((r:any)=>({id:strId(r.id),datePurchased:rowDate(r.date_purchased),invoiceNo:r.invoice_no||'',description:r.description,cost:Number(r.cost||0),usefulLifeYears:Number(r.useful_life_years||0),salvageValue:Number(r.salvage_value||0)})),
@@ -1237,20 +1243,36 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
     ...(client.tinLibrary?.customers||[]).map((x:any)=>({...x,partyType:'customer'})),
     ...(client.tinLibrary?.suppliers||[]).map((x:any)=>({...x,partyType:'supplier'}))
   ];
-  await syncMany('tin_entries', tins.map((x:any)=>{
+  const tinBaseRows = tins.map((x:any)=>{
     const normalizedTin=String(x.tin||'').replace(/\D/g,'');
-    const stableId=`tin_${x.partyType}_${normalizedTin || String(x.name||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_')}`;
+    const normalizedCid=String(x.clientId||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_');
+    const stableId=normalizedCid
+      ? `tin_${x.partyType}_cid_${normalizedCid}`
+      : `tin_${x.partyType}_${normalizedTin || String(x.name||'').trim().toLowerCase().replace(/[^a-z0-9]+/g,'_')}`;
     return {
-      // TIN + party type is the logical identity of a library entry. Prefer
-      // the stable identity for UI-created entries so the 4th supplier can
-      // never reuse/overwrite the 3rd supplier's primary key.
+      // Prefer Client ID when present (supports branches sharing a TIN or blank TINs),
+      // otherwise TIN + party type is the logical identity of a library entry.
       id: strId(x.id || stableId),
       tin:String(x.tin||''),
       name:String(x.name||'').trim(),
       address:x.address||null,
       party_type:x.partyType
     };
+  });
+  const tinFullRows = tins.map((x:any, idx:number)=>({
+    ...tinBaseRows[idx],
+    client_code: x.clientId ? String(x.clientId).trim() : null,
+    trade_name: x.tradeName ? String(x.tradeName).trim() : null,
   }));
+  try {
+    await syncMany('tin_entries', tinFullRows);
+  } catch (tinErr: any) {
+    if (isMissingOptionalTableOrColumn(tinErr)) {
+      await syncMany('tin_entries', tinBaseRows);
+    } else {
+      throw tinErr;
+    }
+  }
   await syncMany('tax_deadlines',(client.taxDeadlines||[]).map((t:any)=>({id:strId(t.id),form_type:t.formType,title:t.title,period:t.period,due_date:t.dueDate,status:t.status,tax_status:t.taxStatus||null,amount_due:t.amountDue??null,date_filed:t.dateFiled||null,date_paid:t.datePaid||null,reference_no:t.referenceNo||null,confirmation_no:t.confirmationNo||null,notes:t.notes||null})));
   await syncMany('bank_accounts',(client.bankAccounts||[]).map((b:any)=>({id:strId(b.id),bank_name:b.bankName,account_number:b.accountNumber,balance:Number(b.balance||0)})));
   await syncMany('asset_lapsing_schedule',(client.assetLapsingSchedule||[]).map((a:any)=>({id:strId(a.id),date_purchased:a.datePurchased,invoice_no:a.invoiceNo||null,description:a.description,cost:Number(a.cost||0),useful_life_years:Number(a.usefulLifeYears||0),salvage_value:Number(a.salvageValue||0)})));
@@ -3037,13 +3059,61 @@ export function AccountingProvider({
 
   const saveTinEntry = async (entry: any, partyType: 'customer' | 'supplier') => {
     if (!user || !currentClientId) return;
-    const row = { id: String(entry.id), client_id: currentClientId, tin: String(entry.tin || ''), name: String(entry.name || '').trim(), address: entry.address || null, party_type: partyType };
-    const { error } = await supabase.from('tin_entries').upsert(row, { onConflict: 'id' });
+    const baseRow = {
+      id: String(entry.id),
+      client_id: currentClientId,
+      tin: String(entry.tin || ''),
+      name: String(entry.name || '').trim(),
+      address: entry.address || null,
+      party_type: partyType,
+    };
+    const fullRow = {
+      ...baseRow,
+      client_code: entry.clientId ? String(entry.clientId).trim() : null,
+      trade_name: entry.tradeName ? String(entry.tradeName).trim() : null,
+    };
+    let { error } = await supabase.from('tin_entries').upsert(fullRow, { onConflict: 'id' });
+    if (error && isMissingOptionalTableOrColumn(error)) {
+      ({ error } = await supabase.from('tin_entries').upsert(baseRow, { onConflict: 'id' }));
+    }
     if (error) throw error;
     const key = partyType === 'customer' ? 'customers' : 'suppliers';
     const lib = clients[currentClientId]?.tinLibrary || { customers: [], suppliers: [] };
     const next = { ...lib, [key]: [...((lib as any)[key] || []).filter((x: any) => String(x.id) !== String(entry.id)), entry] };
     updateClientState(currentClientId, { tinLibrary: next as any });
+  };
+
+  const saveTinEntriesBatch = async (entries: any[], partyType: 'customer' | 'supplier') => {
+    if (!user || !currentClientId || !entries.length) return;
+    const baseRows = entries.map((entry) => ({
+      id: String(entry.id),
+      client_id: currentClientId,
+      tin: String(entry.tin || ''),
+      name: String(entry.name || '').trim(),
+      address: entry.address || null,
+      party_type: partyType,
+    }));
+    const fullRows = entries.map((entry, idx) => ({
+      ...baseRows[idx],
+      client_code: entry.clientId ? String(entry.clientId).trim() : null,
+      trade_name: entry.tradeName ? String(entry.tradeName).trim() : null,
+    }));
+    let useBaseOnly = false;
+    const BATCH_SIZE = 100;
+    for (let i = 0; i < fullRows.length; i += BATCH_SIZE) {
+      const slice = useBaseOnly ? baseRows.slice(i, i + BATCH_SIZE) : fullRows.slice(i, i + BATCH_SIZE);
+      let { error } = await supabase.from('tin_entries').upsert(slice, { onConflict: 'id' });
+      if (!useBaseOnly && error && isMissingOptionalTableOrColumn(error)) {
+        useBaseOnly = true;
+        ({ error } = await supabase.from('tin_entries').upsert(baseRows.slice(i, i + BATCH_SIZE), { onConflict: 'id' }));
+      }
+      if (error) throw error;
+    }
+    const key = partyType === 'customer' ? 'customers' : 'suppliers';
+    const lib = clients[currentClientId]?.tinLibrary || { customers: [], suppliers: [] };
+    const incomingIds = new Set(entries.map((e) => String(e.id)));
+    const existingKept = ((lib as any)[key] || []).filter((x: any) => !incomingIds.has(String(x.id)));
+    updateClientState(currentClientId, { tinLibrary: { ...lib, [key]: [...existingKept, ...entries] } as any });
   };
 
   const deleteTinEntry = async (id: string, partyType: 'customer' | 'supplier') => {
@@ -4297,6 +4367,7 @@ export function AccountingProvider({
         deleteInventoryItem,
         saveInventoryMovement,
         saveTinEntry,
+        saveTinEntriesBatch,
         deleteTinEntry,
         saveBillingInvoice,
         deleteBillingInvoice,

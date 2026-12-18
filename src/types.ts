@@ -1,7 +1,9 @@
 export interface TinEntry {
-  id: number;
+  id: number | string;
   tin: string;
   name: string;
+  tradeName?: string;
+  clientId?: string;
   address?: string;
 }
 
