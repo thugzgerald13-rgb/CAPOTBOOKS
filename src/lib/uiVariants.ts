@@ -60,12 +60,13 @@ export const SWAPPABLE_SLOTS: readonly SlotDef[] = [
   // Accounting books
   page('journal', 'General Journal', 'Accounting Books'),
   page('ledger', 'General Ledger', 'Accounting Books'),
-  page('subsidiary-ledger', 'Subsidiary General Ledger', 'Accounting Books'),
+  page('ar-ledger', 'Accounts Receivable Ledger', 'Accounting Books'),
+  page('ap-ledger', 'Accounts Payable Ledger', 'Accounting Books'),
   page('aging-reports', 'A/R & A/P Aging Reports', 'Accounting Books'),
   page('sales-journal', 'Sales Journal', 'Accounting Books'),
   page('purchase-journal', 'Purchase Journal', 'Accounting Books'),
   page('cash-receipt', 'Cash Receipt Journal', 'Accounting Books'),
-  page('cash-disbursement', 'Cash Disbursement Journal', 'Accounting Books'),
+  page('cash-disbursement', 'Cash Disbursement Book', 'Accounting Books'),
   page('books', 'Books landing page', 'Accounting Books'),
   page('bank-reconciliation', 'Bank Reconciliation', 'Accounting Books'),
   // Reports
@@ -78,6 +79,8 @@ export const SWAPPABLE_SLOTS: readonly SlotDef[] = [
   page('afs-financial-position', 'AFS Financial Position', 'Reports'),
   page('afs-income-statements', 'AFS Income Statements', 'Reports'),
   page('afs-equity-retained-earnings', 'AFS Equity & Retained Earnings', 'Reports'),
+  page('afs-cash-flows', 'AFS Cash Flows', 'Reports'),
+  page('afs-notes', 'AFS Notes to Financial Statements', 'Reports'),
   page('afs-ppe', 'AFS Property, Plant & Equipment', 'Reports'),
   // Tax & compliance
   page('bir-forms', 'BIR Forms', 'Tax & Compliance'),

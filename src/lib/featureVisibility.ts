@@ -19,29 +19,35 @@ export const FEATURE_VISIBILITY_ITEMS = [
   { id: 'payroll', label: 'Payroll', group: 'Transactions' },
   { id: 'journal', label: 'General Journal', group: 'Accounting Books' },
   { id: 'ledger', label: 'General Ledger', group: 'Accounting Books' },
-  { id: 'subsidiary-ledger', label: 'Subsidiary General Ledger', group: 'Accounting Books' },
+  { id: 'ar-ledger', label: 'Accounts Receivable Ledger', group: 'Accounting Books' },
+  { id: 'ap-ledger', label: 'Accounts Payable Ledger', group: 'Accounting Books' },
   { id: 'aging-reports', label: 'A/R & A/P Aging Reports', group: 'Accounting Books' },
   { id: 'bank-reconciliation', label: 'Bank Reconciliation', group: 'Accounting Books' },
-  { id: 'trialbalance', label: 'Trial Balance', group: 'Reports' },
   { id: 'sales-journal', label: 'Sales Journal', group: 'Accounting Books' },
   { id: 'purchase-journal', label: 'Purchase Journal', group: 'Accounting Books' },
   { id: 'cash-receipt', label: 'Cash Receipt Journal', group: 'Accounting Books' },
-  { id: 'cash-disbursement', label: 'Cash Disbursement Journal', group: 'Accounting Books' },
+  { id: 'cash-disbursement', label: 'Cash Disbursement Book', group: 'Accounting Books' },
+  { id: 'specialized-books', label: 'Specialized & Auxiliary Books (Dev)', group: 'Accounting Books' },
+  { id: 'trialbalance', label: 'Trial Balance', group: 'Reports' },
   { id: 'pl', label: 'Profit & Loss', group: 'Reports' },
   { id: 'balancesheet', label: 'Balance Sheet', group: 'Reports' },
   { id: 'cashflow', label: 'Cash Flow', group: 'Reports' },
   { id: 'assetlapsing', label: 'Asset Lapsing', group: 'Reports' },
-  { id: 'reports', label: 'AFS Reports', group: 'Reports' },
-  { id: 'bir-forms', label: 'BIR Forms', group: 'Tax & Compliance' },
-  { id: 'relief', label: 'Relief', group: 'Tax & Compliance' },
-  { id: 'compliance-tracker', label: 'Compliance Tracker', group: 'Tax & Compliance' },
-  { id: 'alphalist', label: 'Alphalist', group: 'Tax & Compliance' },
-  { id: 'eis-center', label: 'BIR E-Invoicing (EIS)', group: 'Tax & Compliance' },
-  { id: 'taxnotes', label: 'Tax Notes', group: 'Tax & Compliance' },
+  { id: 'financial-forecasting', label: 'FS Forecasting 3-Yr (Dev)', group: 'Reports' },
+  { id: 'reports', label: 'Report Center (Dev)', group: 'Reports' },
   { id: 'afs-financial-position', label: 'AFS Financial Position', group: 'Reports' },
   { id: 'afs-income-statements', label: 'AFS Income Statements', group: 'Reports' },
   { id: 'afs-equity-retained-earnings', label: 'AFS Equity & Retained Earnings', group: 'Reports' },
+  { id: 'afs-cash-flows', label: 'AFS Cash Flows', group: 'Reports' },
+  { id: 'afs-notes', label: 'AFS Notes to Financial Statements', group: 'Reports' },
   { id: 'afs-ppe', label: 'AFS Property, Plant & Equipment', group: 'Reports' },
+  { id: 'bir-forms', label: 'BIR Forms', group: 'Tax & Compliance' },
+  { id: 'relief', label: 'RELIEF (SLSP)', group: 'Tax & Compliance' },
+  { id: 'compliance-tracker', label: 'Compliance Tracker', group: 'Tax & Compliance' },
+  { id: 'alphalist', label: 'Alphalist', group: 'Tax & Compliance' },
+  { id: 'eis-center', label: 'BIR E-Invoicing (EIS)', group: 'Tax & Compliance' },
+  { id: 'bir-inventory-compliance', label: 'BIR Inventory Compliance (Dev)', group: 'Tax & Compliance' },
+  { id: 'taxnotes', label: 'Tax Notes', group: 'Tax & Compliance' },
 ] as const;
 
 export type FeatureRuleScope = 'user' | 'plan';
@@ -68,7 +74,8 @@ function publish(next: Record<string, boolean>) {
 /** Effective visibility for the signed-in account, including its plan/user rules. */
 export function isFeatureVisible(pageId: string | null): boolean {
   if (!pageId) return true;
-  return visibility[pageId] !== false;
+  const resolvedId = pageId === 'subsidiary-ledger' ? 'ar-ledger' : pageId;
+  return visibility[resolvedId] !== false;
 }
 
 export async function loadFeatureVisibility(force = false): Promise<void> {
