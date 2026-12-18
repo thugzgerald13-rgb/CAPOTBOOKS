@@ -971,6 +971,16 @@ export interface InvoiceTemplate {
   showNotValidInputTaxStamp?: boolean;
   /** Optional BIR ATP / PTU / Serial range footer line for registered invoices. */
   birFooterNote?: string;
+  /** Optional uploaded letterhead / pre-printed BIR form background image (data URL). */
+  backgroundDataUrl?: string;
+  /** Opacity of the background image (0.05 to 1.0, default 1.0). */
+  backgroundOpacity?: number;
+  /** Top offset in millimeters for aligning printed content onto a pre-printed form or letterhead. */
+  printOffsetTopMm?: number;
+  /** Left offset in millimeters for aligning printed content onto a pre-printed form or letterhead. */
+  printOffsetLeftMm?: number;
+  /** When true, hides background image and decorative header bands during print (for physical pre-printed BIR forms). */
+  dataOnlyPrint?: boolean;
   createdAt: string;
   updatedAt: string;
 }

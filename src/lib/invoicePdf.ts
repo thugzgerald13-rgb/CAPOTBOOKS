@@ -624,8 +624,22 @@ export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProf
     ? `border-left:6px solid ${tpl.primaryColor};background:#f8fafc;padding:14px 16px;border-bottom:1px solid #e2e8f0;border-radius:0 6px 6px 0;`
     : `border-top:4px solid ${tpl.primaryColor};border-bottom:1px solid #e2e8f0;padding:14px 0;`;
 
+  const bgOffsetTop = Number(tpl.printOffsetTopMm || 0);
+  const bgOffsetLeft = Number(tpl.printOffsetLeftMm || 0);
+  const bgOpacity = Math.max(0.05, Math.min(1, Number(tpl.backgroundOpacity ?? 1)));
+  const isDataOnly = Boolean(tpl.dataOnlyPrint);
+  const bgImgHtml = !isDataOnly && tpl.backgroundDataUrl
+    ? `<img class="bg-letterhead" src="${tpl.backgroundDataUrl}" alt="" style="opacity:${bgOpacity}">`
+    : '';
+  const dataOnlyCss = isDataOnly
+    ? `@media print{.bg-letterhead{display:none!important}header{background:transparent!important;border:0!important;color:#0f172a!important}th,.totals{background:transparent!important}}`
+    : '';
+
   win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${htmlEscape(tpl.documentTitle || 'INVOICE')} ${htmlEscape(inv.invoiceNo)}</title><style>
+    .bg-letterhead{position:fixed;inset:0;width:100%;height:100%;object-fit:fill;z-index:-1;pointer-events:none}
+    .page-content{position:relative;z-index:1;margin-top:${bgOffsetTop}mm;margin-left:${bgOffsetLeft}mm}
     body{font:12px ${fontCss};color:#1f2937;margin:28px;background:#fff;${layout === 'left-accent' ? `border-left:8px solid ${tpl.primaryColor};padding-left:20px;` : ''}}
+    ${dataOnlyCss}
     header{${headerStyle}margin-bottom:18px;display:flex;justify-content:space-between;align-items:flex-start;gap:20px}
     .brand{display:flex;align-items:center;gap:12px}
     .brand img{max-height:48px;max-width:90px;object-fit:contain;${layout === 'modern' ? 'background:#fff;padding:3px;border-radius:4px;' : ''}}
@@ -651,6 +665,8 @@ export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProf
     .terms{margin-top:16px;color:#64748b;font-size:10px}
     @media print{@page{margin:0}body{margin:12mm}}
   </style></head><body>
+    ${bgImgHtml}
+    <div class="page-content">
     <header>
       <div class="brand">
         ${tpl.showLogo && tpl.logoDataUrl ? `<img src="${tpl.logoDataUrl}" alt="Logo">` : ''}
@@ -687,6 +703,7 @@ export function printTemplatedInvoice(inv: BillingInvoice, profile: BusinessProf
     ${tpl.birFooterNote ? `<div class="terms" style="font-weight:bold;color:#334155">${htmlEscape(tpl.birFooterNote)}</div>` : ''}
     ${tpl.footerNote ? `<div class="terms">${htmlEscape(tpl.footerNote)}</div>` : ''}
     <script>window.onload=function(){window.focus();window.print();};</script>
+    </div>
   </body></html>`);
   win.document.close();
 }

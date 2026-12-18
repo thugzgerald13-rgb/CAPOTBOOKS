@@ -214,6 +214,70 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
             </Field>
           </div>
 
+          {/* Custom Letterhead / Pre-Printed BIR Form Overlay */}
+          <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-black uppercase tracking-wider text-indigo-800 dark:text-indigo-200">
+                  Own Letterhead / Pre-Printed BIR Form Overlay
+                </div>
+                <p className="text-[10px] text-slate-500 dark:text-slate-400">
+                  Upload a blank PNG/JPG/WEBP letterhead or scan of your pre-printed invoice/SOA, then nudge offsets to align.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="cursor-pointer text-[11px] font-bold border border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 rounded-lg px-2.5 py-1.5 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5" /> {tpl.backgroundDataUrl ? 'Replace' : 'Upload Letterhead'}
+                  <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={e => readImageFile(e, url => set({ backgroundDataUrl: url, backgroundOpacity: tpl.backgroundOpacity ?? 1 }))} />
+                </label>
+                {tpl.backgroundDataUrl && (
+                  <button type="button" onClick={() => set({ backgroundDataUrl: undefined, dataOnlyPrint: false })} className="text-rose-500 p-1" title="Remove letterhead background">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-[11px]">
+              <Field label="Top Offset (mm)">
+                <Input
+                  type="number"
+                  step="1"
+                  value={tpl.printOffsetTopMm ?? 0}
+                  onChange={e => set({ printOffsetTopMm: Number(e.target.value) || 0 })}
+                />
+              </Field>
+              <Field label="Left Offset (mm)">
+                <Input
+                  type="number"
+                  step="1"
+                  value={tpl.printOffsetLeftMm ?? 0}
+                  onChange={e => set({ printOffsetLeftMm: Number(e.target.value) || 0 })}
+                />
+              </Field>
+              <Field label={`Bg Opacity (${Math.round((tpl.backgroundOpacity ?? 1) * 100)}%)`}>
+                <input
+                  type="range"
+                  min="0.1"
+                  max="1"
+                  step="0.05"
+                  value={tpl.backgroundOpacity ?? 1}
+                  disabled={!tpl.backgroundDataUrl}
+                  onChange={e => set({ backgroundOpacity: Number(e.target.value) })}
+                  className="w-full mt-2 accent-indigo-600 disabled:opacity-40"
+                />
+              </Field>
+              <label className="flex items-center gap-2 cursor-pointer p-2 mt-4 rounded border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900">
+                <input
+                  type="checkbox"
+                  checked={!!tpl.dataOnlyPrint}
+                  onChange={e => set({ dataOnlyPrint: e.target.checked })}
+                  className="w-3.5 h-3.5 shrink-0 accent-indigo-600"
+                />
+                <span className="font-semibold text-[10px] text-slate-700 dark:text-slate-200 leading-tight">Data-only print</span>
+              </label>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
             {([
               ['showSellerTin', 'Seller TIN'],
@@ -255,8 +319,23 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
               fontFamily: fontStack,
               ...(layout === 'left-accent' ? { borderLeftWidth: '6px', borderLeftColor: tpl.primaryColor } : {}),
             }}
-            className="bg-white text-slate-900 rounded-xl border border-slate-300 shadow-md overflow-hidden text-[10px] leading-snug flex-1 flex flex-col justify-between"
+            className="relative bg-white text-slate-900 rounded-xl border border-slate-300 shadow-md overflow-hidden text-[10px] leading-snug flex-1 flex flex-col justify-between"
           >
+            {tpl.backgroundDataUrl && (
+              <img
+                src={tpl.backgroundDataUrl}
+                alt="Letterhead background"
+                style={{ opacity: tpl.backgroundOpacity ?? 1 }}
+                className="pointer-events-none absolute inset-0 w-full h-full object-fill z-0"
+              />
+            )}
+            <div
+              className="relative z-10 flex-1 flex flex-col justify-between"
+              style={{
+                paddingTop: tpl.printOffsetTopMm ? `${Math.max(0, tpl.printOffsetTopMm) * 1.2}px` : undefined,
+                paddingLeft: tpl.printOffsetLeftMm ? `${Math.max(0, tpl.printOffsetLeftMm) * 1.2}px` : undefined,
+              }}
+            >
             <div>
               {/* Preview Header adapts to layoutStyle */}
               {layout === 'modern' && (
@@ -438,6 +517,7 @@ export function TemplateEditor({ open, onClose, docType, editing, onSave, onDele
             <div className="px-4 py-2 bg-slate-50 border-t border-slate-200 text-[8px] text-slate-400 space-y-0.5">
               {tpl.birFooterNote && <div className="font-semibold text-slate-500">{tpl.birFooterNote}</div>}
               {tpl.footerNote && <div>{tpl.footerNote}</div>}
+            </div>
             </div>
           </div>
         </div>
