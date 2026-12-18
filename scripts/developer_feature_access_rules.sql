@@ -25,7 +25,9 @@ create policy app_feature_access_rules_no_direct_access
   using (false) with check (false);
 
 -- Resolve current account visibility. Order of precedence:
--- global OFF is a master restriction; otherwise user override > plan override > ON.
+-- user override > plan override > global visibility > ON.
+-- Explicitly enabled targeted rules are also returned under "__targeted_enabled"
+-- so the frontend can unlock globally-hidden or dev-pilot features for targeted users/plans.
 -- Team members inherit their account owner's subscription plan.
 create or replace function public.get_my_feature_visibility()
 returns jsonb
@@ -40,8 +42,9 @@ declare
   v_plan text;
   v_global jsonb;
   v_result jsonb;
+  v_targeted jsonb := '{}'::jsonb;
+  v_targeted_enabled jsonb := '[]'::jsonb;
   v_rule record;
-  v_global_enabled boolean;
 begin
   if v_uid is null then
     raise exception 'Not authenticated';
@@ -64,8 +67,8 @@ begin
     from public.app_feature_access_rules
     where scope_type = 'plan' and scope_key = v_plan
   loop
-    v_global_enabled := coalesce((v_global ->> v_rule.feature_id)::boolean, true);
-    v_result := jsonb_set(v_result, array[v_rule.feature_id], to_jsonb(v_global_enabled and v_rule.enabled), true);
+    v_result := jsonb_set(v_result, array[v_rule.feature_id], to_jsonb(v_rule.enabled), true);
+    v_targeted := jsonb_set(v_targeted, array[v_rule.feature_id], to_jsonb(v_rule.enabled), true);
   end loop;
 
   for v_rule in
@@ -73,10 +76,16 @@ begin
     from public.app_feature_access_rules
     where scope_type = 'user' and scope_key = v_uid::text
   loop
-    v_global_enabled := coalesce((v_global ->> v_rule.feature_id)::boolean, true);
-    v_result := jsonb_set(v_result, array[v_rule.feature_id], to_jsonb(v_global_enabled and v_rule.enabled), true);
+    v_result := jsonb_set(v_result, array[v_rule.feature_id], to_jsonb(v_rule.enabled), true);
+    v_targeted := jsonb_set(v_targeted, array[v_rule.feature_id], to_jsonb(v_rule.enabled), true);
   end loop;
 
+  select coalesce(jsonb_agg(key order by key), '[]'::jsonb)
+    into v_targeted_enabled
+  from jsonb_each(v_targeted)
+  where value = 'true'::jsonb;
+
+  v_result := jsonb_set(v_result, array['__targeted_enabled'], v_targeted_enabled, true);
   return v_result;
 end;
 $$;

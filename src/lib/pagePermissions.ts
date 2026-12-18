@@ -1,4 +1,4 @@
-import { isFeatureVisible } from './featureVisibility';
+import { isFeatureVisible, isFeatureExplicitlyEnabled } from './featureVisibility';
 /**
  * pagePermissions.ts — Route-level access control (Goal A).
  *
@@ -95,8 +95,8 @@ export const ROUTE_PERMISSIONS: Record<string, Permission> = {
   '/afs-ppe': 'view_reports',
 };
 
-/** Developer/admin-only routes — no regular Permission covers these. */
-export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
+/** Strict developer/system routes that can NEVER be granted to regular users via feature rules. */
+export const STRICT_ADMIN_ROUTES: ReadonlySet<string> = new Set([
   '/developertools/systemconfig',
   '/developertools/systemconfig/taxpayer-config',
   '/developertools/systemconfig/users',
@@ -105,24 +105,37 @@ export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
   '/developertools/diagnostics',
   '/diagnostics',
   '/admin/payments',
-  // Legacy generic Reports route: developer-only (replaced by specific FS/BIR pages).
+]);
+
+/** Pilot / dev-gated feature routes: blocked by default for non-admins, but grantable via Targeted Feature Controls. */
+export const PILOT_ADMIN_ROUTES: ReadonlySet<string> = new Set([
   '/reports',
-  // Pharmacy POS pilot: developer account only until it is enabled for users
-  // through the feature-access rules (never added to FEATURE_ALLOWED_PAGE_IDS).
   '/pos',
-  // BIR Inventory Compliance (RMC 8-2023 / RMC 57-2015): developer account only first
-  // for both Business and Accounting Firm / Bookkeeper editions.
   '/bir-inventory-compliance',
-  // Financial Statements Forecasting (up to 3-Year 3-Statement Model): developer account only first
   '/financial-forecasting',
-  // Specialized & Auxiliary Accounting Books (Sales/Purchase Returns, Cash Book, Petty Cash, Check/Voucher Register, Project Ledger, Loan & Equity): developer account only
   '/specialized-books',
 ]);
 
-/** Canonical page IDs restricted to the developer account (shared by Sidebar & CommandPalette). */
+/** Developer/admin-only routes — no regular Permission covers these by default. */
+export const ADMIN_ONLY_ROUTES: ReadonlySet<string> = new Set([
+  ...STRICT_ADMIN_ROUTES,
+  ...PILOT_ADMIN_ROUTES,
+]);
+
+/** Canonical page IDs restricted to the developer account by default (shared by Sidebar & CommandPalette). */
 export const ADMIN_ONLY_PAGE_IDS: ReadonlySet<string> = new Set(
   Array.from(ADMIN_ONLY_ROUTES, (route) => route.replace(/^\/+/, '')),
 );
+
+/** True if the user can access a route/pageId considering strict admin routes and targeted pilot overrides. */
+export function canAccessAdminOrPilotPage(pageIdOrPath: string | null, isAdmin: boolean): boolean {
+  if (isAdmin) return true;
+  if (!pageIdOrPath) return true;
+  const norm = normalizeRoutePath(pageIdOrPath);
+  if (STRICT_ADMIN_ROUTES.has(norm)) return false;
+  if (PILOT_ADMIN_ROUTES.has(norm)) return isFeatureExplicitlyEnabled(norm);
+  return true;
+}
 
 /** Normalize a route pathname by stripping query/hash and trailing slashes. */
 function normalizeRoutePath(pathname: string): string {
@@ -146,9 +159,12 @@ export function routeRequiresPermission(pathname: string): Permission | null {
   return 'manage_users';
 }
 
-/** True if `pathname` is restricted to the developer account. */
+/** True if `pathname` is currently restricted to the developer account (respects targeted pilot grants). */
 export function routeIsAdminOnly(pathname: string): boolean {
-  return ADMIN_ONLY_ROUTES.has(normalizeRoutePath(pathname));
+  const norm = normalizeRoutePath(pathname);
+  if (STRICT_ADMIN_ROUTES.has(norm)) return true;
+  if (PILOT_ADMIN_ROUTES.has(norm)) return !isFeatureExplicitlyEnabled(norm);
+  return false;
 }
 
 
@@ -239,7 +255,7 @@ export function featureAllows(pageIdOrPath: string | null): boolean {
     .replace(/^\/+/, '')
     .replace(/\/+$/, '');
   if (norm === '') return true; // dashboard
-  if (ADMIN_ONLY_ROUTES.has(`/${norm}`)) return false;
+  if (STRICT_ADMIN_ROUTES.has(`/${norm}`)) return false;
   const featureId = norm === 'purchases' || norm.startsWith('purchases/') || norm === 'ap-workspace'
     ? 'purchases'
     : norm === 'files' || norm.startsWith('files/')
@@ -247,6 +263,8 @@ export function featureAllows(pageIdOrPath: string | null): boolean {
       : norm === 'payroll/settings'
         ? 'payroll'
         : norm;
+  if (isFeatureExplicitlyEnabled(featureId)) return true;
+  if (ADMIN_ONLY_ROUTES.has(`/${norm}`)) return false;
   return FEATURE_ALLOWED_PAGE_IDS.has(featureId) && isFeatureVisible(featureId);
 }
 

@@ -59,14 +59,28 @@ export interface FeatureAccessRule {
 }
 
 let visibility: Record<string, boolean> = {};
+let targetedEnabled = new Set<string>();
 let loaded = false;
 let loading: { id: number; promise: Promise<void> } | null = null;
 let requestId = 0;
 const listeners = new Set<() => void>();
 let authListenerInstalled = false;
 const emit = () => listeners.forEach((listener) => listener());
-function publish(next: Record<string, boolean>) {
-  visibility = { ...next };
+function publish(raw: Record<string, unknown>) {
+  const next: Record<string, boolean> = {};
+  const nextTargeted = new Set<string>();
+  const targetedList = raw.__targeted_enabled;
+  if (Array.isArray(targetedList)) {
+    targetedList.forEach((entry) => {
+      if (typeof entry === 'string' && entry.trim()) nextTargeted.add(entry.trim());
+    });
+  }
+  Object.entries(raw).forEach(([k, v]) => {
+    if (k === '__targeted_enabled') return;
+    if (typeof v === 'boolean') next[k] = v;
+  });
+  visibility = next;
+  targetedEnabled = nextTargeted;
   loaded = true;
   emit();
 }
@@ -76,6 +90,19 @@ export function isFeatureVisible(pageId: string | null): boolean {
   if (!pageId) return true;
   const resolvedId = pageId === 'subsidiary-ledger' ? 'ar-ledger' : pageId;
   return visibility[resolvedId] !== false;
+}
+
+/** True when a developer targeted rule (user or plan) explicitly enabled this feature for the signed-in account. */
+export function isFeatureExplicitlyEnabled(pageId: string | null): boolean {
+  if (!pageId) return false;
+  const norm = String(pageId)
+    .trim()
+    .replace(/^#/, '')
+    .split(/[?#]/)[0]
+    .replace(/^\/+/, '')
+    .replace(/\/+$/, '');
+  const resolvedId = norm === 'subsidiary-ledger' ? 'ar-ledger' : norm;
+  return targetedEnabled.has(resolvedId);
 }
 
 export async function loadFeatureVisibility(force = false): Promise<void> {
@@ -159,6 +186,7 @@ function installFeatureVisibilityAuthListener() {
       requestId += 1; // Ignore a response started under the previous login.
       loading = null;
       visibility = {};
+      targetedEnabled = new Set();
       loaded = event === 'SIGNED_OUT';
       emit();
       if (event !== 'SIGNED_OUT') {

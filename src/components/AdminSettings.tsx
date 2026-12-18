@@ -1736,7 +1736,7 @@ export function AdminSettings({ section }: { section?: AdminConfigSection } = {}
                 <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
                   <div>
                     <div className="text-xs font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300">Targeted Feature Controls</div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Enable or disable individual pages for a subscription plan or a specific account. User rules override plan rules. A feature hidden globally remains hidden for everyone except the developer.</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">Enable or disable individual pages for a subscription plan or a specific account. Precedence: User override → Subscription plan rule → Global visibility (an explicit user or plan Enable unlocks globally-hidden or dev-pilot pages for that target).</p>
                   </div>
                   <span className="text-[10px] text-slate-400">{featureAccessRulesLoading ? 'Loading rules…' : featureAccessRulesSaving ? 'Saving rule…' : `${featureAccessRules.length} targeted rules`}</span>
                 </div>
@@ -1783,8 +1783,8 @@ export function AdminSettings({ section }: { section?: AdminConfigSection } = {}
                           const planKey = featureRuleScope === 'user' ? (selectedFeatureUserProfile?.subscriptionPlan || 'free').toLowerCase() : selectedFeaturePlan;
                           const planRule = featureRuleScope === 'user' ? getFeatureRule('plan', planKey, item.id) : undefined;
                           const globalAllowed = featureVisibility[item.id] !== false;
-                          const effectiveAllowed = globalAllowed && (directRule?.enabled ?? planRule?.enabled ?? true);
-                          const source = !globalAllowed ? 'Global lock' : directRule ? (featureRuleScope === 'user' ? 'User override' : 'Plan rule') : planRule ? 'Plan rule' : 'Global default';
+                          const effectiveAllowed = directRule ? directRule.enabled : planRule ? planRule.enabled : globalAllowed;
+                          const source = directRule ? (featureRuleScope === 'user' ? 'User override' : 'Plan rule') : planRule ? 'Plan rule' : (globalAllowed ? 'Global default' : 'Global lock');
                           const selectedValue = directRule ? (directRule.enabled ? 'enabled' : 'disabled') : 'inherit';
                           return (
                             <div key={item.id} className="rounded-md border border-slate-100 dark:border-slate-800 px-2 py-2">

@@ -3,7 +3,7 @@ import { Search, CornerDownLeft, FileText, Receipt, ShoppingCart, FileSignature,
 import { cn } from '@/lib/utils';
 import { useAccounting } from '@/context/AccountingContext';
 import { useAuth } from '@/context/AuthContext';
-import { ADMIN_ONLY_PAGE_IDS, routeRequiresPermission, featureAllows } from '@/lib/pagePermissions';
+import { canAccessAdminOrPilotPage, routeRequiresPermission, featureAllows } from '@/lib/pagePermissions';
 import { moduleIdsForRoute, modulePermissionKey, actionPermissionKey } from '@/lib/granularPermissions';
 import {
   isPageApplicableForWorkspace,
@@ -49,7 +49,6 @@ const COMMAND_ROUTE: Record<string, string> = {
 };
 
 /** Commands visible only to the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_COMMANDS = ADMIN_ONLY_PAGE_IDS;
 
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const { navigateToPage, setHistoryTab, currentClient, currentClientId, ownerClientId, clients, businessProfile } = useAccounting();
@@ -124,7 +123,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       ));
       return (!mustEnforceClientPerms || !required || hasPermission(required))
         && uiModuleAllowed
-        && (!ADMIN_ONLY_COMMANDS.has(item.id) || isAdmin)
+        && canAccessAdminOrPilotPage(item.id, isAdmin)
         && (isAdmin || featureAllows(featureKey))
         && isPageApplicableForWorkspace(route || (item.id === 'dashboard' ? null : item.id), visibilityCtx).visible;
     });

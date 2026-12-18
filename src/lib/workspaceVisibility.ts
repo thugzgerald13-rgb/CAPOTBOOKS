@@ -1,3 +1,4 @@
+import { isFeatureExplicitlyEnabled } from './featureVisibility';
 // workspaceVisibility.ts — Pure role, Philippine BIR taxpayer-type, EOPT size,
 // income-tax regime, and industry/counterparty navigation & feature policy.
 //
@@ -334,6 +335,8 @@ export function isPageApplicableForWorkspace(
   const norm = normalizeWorkspacePageId(pageId);
   if (!norm) return { visible: true };
   if (ALWAYS_OPEN_WORKSPACE_PAGES.has(norm)) return { visible: true };
+  // Explicit developer targeted user/plan enable overrides default role/matrix hiding on the user's own workspace.
+  if (!ctx.isSwitchedClient && isFeatureExplicitlyEnabled(norm)) return { visible: true };
 
   const strictSwitchedClient = Boolean(ctx.isSwitchedClient);
 

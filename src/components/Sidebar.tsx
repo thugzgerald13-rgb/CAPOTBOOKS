@@ -7,7 +7,7 @@ import { useAccounting } from '../context/AccountingContext';
 import { useAuth } from '../context/AuthContext';
 import { useEntitlements, isTrialActive, trialDaysLeft, hasTrialEnded } from '../lib/subscription';
 import type { Permission } from '../lib/accessControl';
-import { ADMIN_ONLY_PAGE_IDS, featureAllows, routeRequiresPermission } from '../lib/pagePermissions';
+import { canAccessAdminOrPilotPage, featureAllows, routeRequiresPermission } from '../lib/pagePermissions';
 import { useFeatureVisibility } from '../lib/featureVisibility';
 import {
   isFeatureVisibleForClient,
@@ -36,7 +36,6 @@ interface SidebarProps {
 }
 
 /** Pages hidden from everyone except the developer account (isAdmin) until built out. */
-const ADMIN_ONLY_PAGES = ADMIN_ONLY_PAGE_IDS;
 
 export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
   useFeatureVisibility();
@@ -322,7 +321,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           return false;
         }
         return canUsePage(i.pageId);
-      }).filter(i => !ADMIN_ONLY_PAGES.has(String(i.pageId)) || isAdmin)
+      }).filter(i => canAccessAdminOrPilotPage(i.pageId, isAdmin))
         .filter(i => isAdmin || featureAllows(i.pageId))
     : [];
 
@@ -553,7 +552,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                     </button>
                   )}
                   {/* Pharmacy POS — developer account only for now; hidden on non-retail switched clients. */}
-                  {isAdmin && canUsePage('pos') && (
+                  {canAccessAdminOrPilotPage('pos', isAdmin) && canUsePage('pos') && (
                     <button
                       disabled={!canUse('edit_transactions')}
                       onClick={() => {
@@ -680,7 +679,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   </button>
                 )}
                 {/* BIR — nested collapsible; Forms lives under it */}
-                {(['bir-forms','eis-center','alphalist','relief'].some(canUsePage) || (isAdmin && canUsePage('bir-inventory-compliance'))) && (
+                {(['bir-forms','eis-center','alphalist','relief'].some(canUsePage) || (canAccessAdminOrPilotPage('bir-inventory-compliance', isAdmin) && canUsePage('bir-inventory-compliance'))) && (
                 <div className="flex flex-col">
                   <button
                     onClick={() => setIsBirOpen(!isBirOpen)}
@@ -754,7 +753,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                           </button>
                         )}
                         {/* BIR Inventory Compliance (RMC 8-2023) — developer-only first (Business + Firm editions) */}
-                        {isAdmin && canUsePage('bir-inventory-compliance') && (
+                        {canAccessAdminOrPilotPage('bir-inventory-compliance', isAdmin) && canUsePage('bir-inventory-compliance') && (
                           <button
                             onClick={() => {
                               navigateToPage('bir-inventory-compliance');
@@ -866,7 +865,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           </div>
           )}
 
-          {navItems.filter((i) => i.id !== 'files' && (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id) && canUse(i.permission)).map((item) => {
+          {navItems.filter((i) => i.id !== 'files' && canAccessAdminOrPilotPage(i.id, isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id) && canUse(i.permission)).map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -920,7 +919,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
           </div>
           )}
           {/* Reports Collapsible Dropdown */}
-          {canUse('view_reports') && reportItems.some((i) => (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)) && (
+          {canUse('view_reports') && reportItems.some((i) => canAccessAdminOrPilotPage(i.id, isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)) && (
           <div className="flex flex-col">
             <button
               onClick={() => toggleDropdown('reports')}
@@ -947,7 +946,7 @@ export function Sidebar({ isOpen, setIsOpen }: SidebarProps) {
                   transition={{ duration: 0.2 }}
                   className="overflow-hidden flex flex-col gap-1 mt-1 pl-4 pb-1 shrink-0"
                 >
-                  {reportItems.filter((i) => (!ADMIN_ONLY_PAGES.has(i.id) || isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)).map((subItem) => {
+                  {reportItems.filter((i) => canAccessAdminOrPilotPage(i.id, isAdmin) && (isAdmin || featureAllows(i.id)) && canUsePage(i.id)).map((subItem) => {
                     const SubIcon = subItem.icon;
                     return (
                       <button
