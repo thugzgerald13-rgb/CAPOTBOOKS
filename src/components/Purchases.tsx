@@ -10,6 +10,7 @@ import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as Im
 import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
 import { useEntitlements, isFreeTierOnly, hasPaidOnlyFeature } from '../lib/subscription';
 import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
+import { isFeatureExplicitlyEnabled, isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, inferNormalSide } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
 import { AtcSelect } from './AtcSelect';
@@ -165,7 +166,9 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const { hasPermission, isAdmin } = useAuth();
   const entitlements = useEntitlements();
   const freeTierOnly = isFreeTierOnly(entitlements, isAdmin);
-  const canBulkTemplateImport = hasPaidOnlyFeature(entitlements, isAdmin);
+  useFeatureVisibility();
+  const bulkUploadVisible = isAdmin || isFeatureVisible('bulk-upload');
+  const canBulkTemplateImport = bulkUploadVisible && (hasPaidOnlyFeature(entitlements, isAdmin) || isFeatureExplicitlyEnabled('bulk-upload'));
   const [templateImportOpen, setTemplateImportOpen] = useState(false);
   const canViewInvoiced = hasPermission(modulePermissionKey('purchases')) && hasPermission(actionPermissionKey('purchases', 'view'));
   const canViewOtherPayments = hasPermission(modulePermissionKey('purchases')) && hasPermission(modulePermissionKey('purchases_other_payments')) && hasPermission(actionPermissionKey('purchases_other_payments', 'view'));
@@ -1106,7 +1109,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
           icon={<ShoppingCart className="w-5 h-5 text-amber-500" />}
           actions={
             <div className="flex flex-wrap items-center gap-2">
-              {canPurchaseAction('add') && (
+              {bulkUploadVisible && canPurchaseAction('add') && (
                 <button
                   type="button"
                   onClick={() => setTemplateImportOpen(true)}
@@ -1968,7 +1971,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
           </div>
         )}
       </div>
-      {!embedded && (
+      {!embedded && bulkUploadVisible && (
         <PaidBulkTemplateImportModal
           open={templateImportOpen}
           mode="purchases"

@@ -6,6 +6,7 @@ export const FEATURE_VISIBILITY_ITEMS = [
   { id: 'coa', label: 'Chart of Accounts', group: 'Core & Setup' },
   { id: 'sales', label: 'Sales', group: 'Transactions' },
   { id: 'purchases', label: 'Purchases', group: 'Transactions' },
+  { id: 'bulk-upload', label: 'Bulk Upload (Excel / CSV Template)', group: 'Transactions' },
   { id: 'journal-voucher', label: 'Journal Voucher', group: 'Transactions' },
   { id: 'history', label: 'Income & Expense History', group: 'Transactions' },
   { id: 'files', label: 'Upload Files', group: 'Core & Setup' },

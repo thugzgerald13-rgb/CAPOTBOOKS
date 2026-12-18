@@ -14,6 +14,7 @@ import { Modal } from './ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useAccounting } from '../context/AccountingContext';
 import { useEntitlements, hasPaidOnlyFeature } from '../lib/subscription';
+import { isFeatureExplicitlyEnabled, isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { supabase } from '../lib/supabase';
 import { MONTHS, getMonthName } from '../lib/utils';
 import {
@@ -181,7 +182,9 @@ export function PaidBulkTemplateImportModal({
 }: PaidBulkTemplateImportModalProps) {
   const { isAdmin } = useAuth();
   const entitlements = useEntitlements();
-  const canUsePaidImport = hasPaidOnlyFeature(entitlements, isAdmin);
+  useFeatureVisibility();
+  const bulkUploadVisible = isAdmin || isFeatureVisible('bulk-upload');
+  const canUsePaidImport = bulkUploadVisible && (hasPaidOnlyFeature(entitlements, isAdmin) || isFeatureExplicitlyEnabled('bulk-upload'));
   const { currentClient, currentClientId, saveSalesBatch, savePurchase, showToast } = useAccounting();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);

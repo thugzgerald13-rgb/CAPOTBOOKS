@@ -14,6 +14,7 @@ import { AtcSelect } from './AtcSelect';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
 import { SalesExcelImportModal } from './SalesExcelImportModal';
 import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
+import { isFeatureExplicitlyEnabled, isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { getRevenueCoaAccounts, findVatSeparatedRevenueAccounts, resolveVatAwareRevenueAccount } from '../lib/glPosting';
 
 type SaleAttachment = {
@@ -265,7 +266,9 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
   const [saving, setSaving] = useState(false);
   const [excelImportOpen, setExcelImportOpen] = useState(false);
   const [templateImportOpen, setTemplateImportOpen] = useState(false);
-  const canBulkTemplateImport = hasPaidOnlyFeature(entitlements, isAdmin);
+  useFeatureVisibility();
+  const bulkUploadVisible = isAdmin || isFeatureVisible('bulk-upload');
+  const canBulkTemplateImport = bulkUploadVisible && (hasPaidOnlyFeature(entitlements, isAdmin) || isFeatureExplicitlyEnabled('bulk-upload'));
   const [autoCorrectingCoa, setAutoCorrectingCoa] = useState(false);
 
   const handleAutoCorrectCoa = async () => {
@@ -602,7 +605,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
                 <Sparkles className={`w-3.5 h-3.5 text-emerald-500 ${autoCorrectingCoa ? 'animate-spin' : ''}`} />
                 <span>{autoCorrectingCoa ? 'Auto-Correcting...' : 'Auto-Correct to COA'}</span>
               </button>
-              {canSalesAction('add') && (
+              {bulkUploadVisible && canSalesAction('add') && (
                 <button
                   type="button"
                   disabled={!currentClientId}
@@ -867,7 +870,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
           onImported={() => setSalesRefresh(v => v + 1)}
         />
       )}
-      {!embedded && (
+      {!embedded && bulkUploadVisible && (
         <PaidBulkTemplateImportModal
           open={templateImportOpen}
           mode="sales"
