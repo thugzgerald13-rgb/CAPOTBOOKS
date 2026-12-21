@@ -3185,12 +3185,22 @@ export function AccountingProvider({
       sc_pwd_name: invoice.scPwdName || null,
       sc_pwd_discount: Number(invoice.scPwdDiscount || 0),
     };
-    let { error } = await supabase.from('billing_invoices').upsert(fullRow, { onConflict: 'id' });
+    const isStatusCheckError = (err: any) =>
+      err?.code === '23514' || /billing_invoices_status_check/i.test(String(err?.message || err?.details || ''));
+    const upsertWithStatusFallback = async (payload: Record<string, any>) => {
+      let res = await supabase.from('billing_invoices').upsert(payload, { onConflict: 'id' });
+      if (res.error && isStatusCheckError(res.error) && payload.status === 'Partial') {
+        writeBillingPartialCache(String(id), invoice);
+        res = await supabase.from('billing_invoices').upsert({ ...payload, status: 'Outstanding' }, { onConflict: 'id' });
+      }
+      return res;
+    };
+    let { error } = await upsertWithStatusFallback(fullRow);
     if (error && (isMissingBillingPartialColumn(error) || isMissingOptionalTableOrColumn(error))) {
       writeBillingPartialCache(String(id), invoice);
-      ({ error } = await supabase.from('billing_invoices').upsert(row, { onConflict: 'id' }));
+      ({ error } = await upsertWithStatusFallback(row));
       if (error && isMissingOptionalTableOrColumn(error)) {
-        ({ error } = await supabase.from('billing_invoices').upsert(coreRow, { onConflict: 'id' }));
+        ({ error } = await upsertWithStatusFallback(coreRow));
       }
     }
     if (error) throw error;
