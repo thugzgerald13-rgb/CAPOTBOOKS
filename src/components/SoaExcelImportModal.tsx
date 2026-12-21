@@ -4,7 +4,7 @@ import { Upload, FileSpreadsheet, CheckCircle2, AlertTriangle, Info, X } from 'l
 import { Modal } from './ui/Modal';
 import { useAccounting } from '../context/AccountingContext';
 import { getLocalTodayIso } from '../lib/utils';
-import type { BillingInvoice, BillingInvoiceLineItem } from '../types';
+import type { BillingInvoice, BillingInvoiceLineItem, TinEntry } from '../types';
 
 export interface SoaExcelImportModalProps {
   open: boolean;
@@ -17,8 +17,10 @@ type SoaLegendCode = 'RF' | 'SF' | 'OS' | 'OI' | 'AR' | 'MS' | 'PD' | string;
 interface ParsedSoaSheetMeta {
   sheetName: string;
   customerName: string;
+  customerTin: string;
   customerAddress: string;
   clientCode: string;
+  matchedLibraryEntry: boolean;
   statementDate: string;
   balanceDue: number;
 }
@@ -27,6 +29,7 @@ interface ParsedSoaInvoice {
   key: string;
   sheetName: string;
   customerName: string;
+  customerTin: string;
   customerAddress: string;
   clientCode: string;
   invoiceNo: string;
@@ -98,9 +101,33 @@ function isVatLine(desc: string): boolean {
   return d === 'vat' || d === 'output vat' || d === '12% vat' || d === 'vat (12%)' || /^vat\b/.test(d);
 }
 
+const normalizeMatchKey = (val?: string | null): string =>
+  String(val || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+function findMatchingTinCustomer(
+  customers: TinEntry[],
+  clientCode: string,
+  customerName: string,
+): TinEntry | undefined {
+  const codeKey = normalizeMatchKey(clientCode);
+  const nameKey = normalizeMatchKey(customerName);
+  if (codeKey) {
+    const byId = customers.find((c) => normalizeMatchKey(c.clientId) === codeKey);
+    if (byId) return byId;
+  }
+  if (nameKey) {
+    const byName = customers.find((c) => normalizeMatchKey(c.name) === nameKey);
+    if (byName) return byName;
+    const byTrade = customers.find((c) => normalizeMatchKey(c.tradeName) === nameKey);
+    if (byTrade) return byTrade;
+  }
+  return undefined;
+}
+
 function parseSoaWorkbook(
   workbook: XLSX.WorkBook,
   existingInvoiceNos: Set<string>,
+  customerLibrary: TinEntry[],
 ): { sheets: ParsedSoaSheetMeta[]; invoices: ParsedSoaInvoice[]; legend: Record<string, string> } {
   const sheets: ParsedSoaSheetMeta[] = [];
   const invoices: ParsedSoaInvoice[] = [];
@@ -184,11 +211,16 @@ function parseSoaWorkbook(
 
     if (headerRowIdx < 0) continue;
     const resolvedCustomer = customerName || sheetName;
+    const matchedCustomer = findMatchingTinCustomer(customerLibrary, clientCode, resolvedCustomer);
+    const resolvedTin = matchedCustomer?.tin || '';
+    const resolvedAddress = customerAddress || matchedCustomer?.address || '';
     sheets.push({
       sheetName,
       customerName: resolvedCustomer,
-      customerAddress,
+      customerTin: resolvedTin,
+      customerAddress: resolvedAddress,
       clientCode,
+      matchedLibraryEntry: !!matchedCustomer,
       statementDate,
       balanceDue,
     });
@@ -235,7 +267,8 @@ function parseSoaWorkbook(
           key: invKey,
           sheetName,
           customerName: resolvedCustomer,
-          customerAddress,
+          customerTin: resolvedTin,
+          customerAddress: resolvedAddress,
           clientCode,
           invoiceNo,
           date: dt || statementDate || today,
@@ -366,7 +399,7 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array', cellDates: true });
-      const parsed = parseSoaWorkbook(wb, existingInvoiceNos);
+      const parsed = parseSoaWorkbook(wb, existingInvoiceNos, currentClient?.tinLibrary?.customers || []);
       if (parsed.invoices.length === 0) {
         setError('No invoice or account activity rows found. Check that the sheet contains DATE, TYPE, INVOICE, DESCRIPTION, and AMOUNT columns.');
         setSheets([]);
@@ -397,17 +430,22 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
     setImporting(true);
     setError('');
     try {
-      // 1. Save unique Bill To customers & addresses to TIN Library when enabled
+      // 1. Save unique unmatched Bill To customers & addresses (with Client ID) to TIN Library when enabled
       if (saveCustomerToLibrary && typeof saveTinEntry === 'function') {
         const seen = new Set<string>();
         for (const meta of sheets) {
-          const key = meta.customerName.trim().toLowerCase();
+          if (meta.matchedLibraryEntry) continue;
+          const key = normalizeMatchKey(meta.customerName);
           if (!key || seen.has(key)) continue;
           seen.add(key);
           try {
+            const cidSlug = meta.clientCode ? meta.clientCode.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') : '';
+            const nameSlug = meta.customerName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
             await saveTinEntry(
               {
-                tin: meta.clientCode ? '' : '',
+                id: cidSlug ? `tin_customer_cid_${cidSlug}` : `tin_customer_${nameSlug || Date.now()}`,
+                ...(meta.clientCode ? { clientId: meta.clientCode.trim() } : {}),
+                tin: meta.customerTin || '',
                 name: meta.customerName,
                 address: meta.customerAddress,
               },
@@ -428,7 +466,7 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
           date: item.date,
           dueDate: item.date,
           invoiceNo: item.invoiceNo,
-          customerTin: '',
+          customerTin: item.customerTin || '',
           customerName: item.customerName,
           customerAddress: item.customerAddress,
           vatType: item.vatType,
@@ -520,7 +558,14 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
               <div key={s.sheetName} className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/50 p-3 text-xs">
                 <div className="font-bold text-slate-800 dark:text-slate-100 flex items-center justify-between gap-2">
                   <span>{s.customerName}</span>
-                  {s.clientCode && <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">ID: {s.clientCode}</span>}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {s.clientCode && <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800">ID: {s.clientCode}</span>}
+                    {s.customerTin ? (
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300">TIN: {s.customerTin}</span>
+                    ) : s.matchedLibraryEntry ? (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-900/40 text-sky-700 dark:text-sky-300">In Library</span>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{s.customerAddress || 'No address detected'}</div>
                 <div className="text-[10px] text-slate-400 mt-1">
