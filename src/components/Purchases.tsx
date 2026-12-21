@@ -241,6 +241,11 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     ? (basePurchaseVatOptions.find((o) => o.value === 'non-vat')?.value || basePurchaseVatOptions[0]?.value || 'non-vat')
     : (basePurchaseVatOptions[0]?.value || 'vat');
   const [vatType, setVatType] = useState(defaultPurchaseVatType);
+  const isMixedOrEcozone =
+    currentClient?.taxpayerSubClassification === 'non_profit_mixed' ||
+    currentClient?.taxpayerSubClassification === 'ecozone' ||
+    currentClient?.incomeTaxRegime === 'corp_special_5';
+  const [taxRegimeBucket, setTaxRegimeBucket] = useState<'' | 'regular' | 'exempt' | 'special_gie'>('');
   const vatTypeOptions = allPurchaseVatOptions.filter((option) =>
     !isNonVatOrExemptBuyer ||
     (option.value !== 'vat' && option.value !== 'vat-nonvat') ||
@@ -424,6 +429,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
 
     const storedVatType = p.vatType || 'vat';
     setVatType(storedVatType);
+    setTaxRegimeBucket((editPurchase.taxRegimeBucket as any) || '');
     const baseAmount = Number(p.amount ?? 0);
     const exempt = Number(p.exemptAmount ?? 0);
     const zeroRated = Number(p.zeroRatedAmount ?? 0);
@@ -920,6 +926,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       supplierAddress: trimmedAddress,
       amount: isOtherPayments ? 0 : ((vatType === 'vat-nonvat' || vatType === 'vat') ? netAmount : 0),
       vatType: isOtherPayments ? 'non-vat' : vatType,
+      ...(taxRegimeBucket ? { taxRegimeBucket } : {}),
       exemptAmount: isOtherPayments ? otherPaymentTotal : (vatType === 'non-vat' || vatType === 'vat-nonvat' ? parsedExemptAmount : 0),
       zeroRatedAmount: isOtherPayments ? 0 : (vatType === 'zero-rated' ? parsedZeroRatedAmount : 0),
       withholdingOption,
@@ -1345,6 +1352,24 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                           {opt.label}{isNonVatOrExemptBuyer && (opt.value === 'vat' || opt.value === 'vat-nonvat') ? ' (VAT-Reg Only)' : ''}
                         </option>
                       ))}
+                    </select>
+                  </div>
+                )}
+
+                {isMixedOrEcozone && (
+                  <div>
+                    <label className="form-label text-slate-700 dark:text-slate-200">
+                      1702-MX Tax Regime
+                    </label>
+                    <select
+                      value={taxRegimeBucket}
+                      onChange={e => setTaxRegimeBucket(e.target.value as any)}
+                      className="form-input bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700"
+                    >
+                      <option value="">Auto (from VAT Type)</option>
+                      <option value="regular">Regular Taxable Deduction</option>
+                      <option value="exempt">Exempt / Non-Profit / ITH Cost</option>
+                      <option value="special_gie">Special 5% GIE Direct Cost</option>
                     </select>
                   </div>
                 )}

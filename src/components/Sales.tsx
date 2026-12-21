@@ -217,6 +217,11 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
     return 'VATable';
   })();
   const [vatType, setVatType] = useState(defaultSaleVatType);
+  const isMixedOrEcozone =
+    currentClient?.taxpayerSubClassification === 'non_profit_mixed' ||
+    currentClient?.taxpayerSubClassification === 'ecozone' ||
+    currentClient?.incomeTaxRegime === 'corp_special_5';
+  const [taxRegimeBucket, setTaxRegimeBucket] = useState<'' | 'regular' | 'exempt' | 'special_gie'>('');
 
   // Sync default VAT type whenever the active client's VAT registration changes
   useEffect(() => {
@@ -296,6 +301,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       setBuyerName(s.buyerName || '');
       setBuyerAddress(s.buyerAddress || '');
       setVatType(s.vatType || 'VATable');
+      setTaxRegimeBucket((s.taxRegimeBucket as any) || '');
       setAmount(s.amount != null ? String(Math.abs(Number(s.amount) || 0)) : '');
       setIncomeType(s.incomeType || '');
       setDesc(s.desc || '');
@@ -467,6 +473,7 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
       buyerName,
       buyerAddress,
       vatType,
+      ...(taxRegimeBucket ? { taxRegimeBucket } : {}),
       amount: creditNote ? -grossAmount : grossAmount,
       netOfVat: creditNote ? -netOfVat : netOfVat,
       outputTax: creditNote ? -outputTax : outputTax,
@@ -684,6 +691,17 @@ export function Sales({ embedded = false, editSale = null, onSaved, onClose }: S
             {vatTypeOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select>
         </div>
+        {isMixedOrEcozone && (
+          <div>
+            <label className="form-label">1702-MX Tax Regime</label>
+            <select value={taxRegimeBucket} onChange={e => setTaxRegimeBucket(e.target.value as any)} className="form-input">
+              <option value="">Auto (from VAT Type)</option>
+              <option value="regular">Regular Taxable (20% / 25% CIT)</option>
+              <option value="exempt">Exempt / Non-Profit / ITH (0%)</option>
+              <option value="special_gie">Special 5% GIE (PEZA / SBMA)</option>
+            </select>
+          </div>
+        )}
         <div>
           <label className="form-label">Amount (₱)</label>
           <input type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" className="form-input" />

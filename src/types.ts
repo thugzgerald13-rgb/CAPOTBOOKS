@@ -30,6 +30,7 @@ export interface Purchase {
   entrySource?: 'invoiced' | 'other-payments' | 'ap';
   exemptAmount?: number;
   zeroRatedAmount?: number;
+  taxRegimeBucket?: TaxRegimeBucket;
   accountTitle: string;
   transactionDetails?: string;
   /** Amount per account title when a purchase is split across several "Payment for" accounts (main account first). */
@@ -72,6 +73,7 @@ export interface Sale {
   outputTax: number;
   exemptAmount?: number;
   zeroRatedAmount?: number;
+  taxRegimeBucket?: TaxRegimeBucket;
   withholdingOption?: 'w/o' | 'with';
   atcCode?: string | null;
   whtRate?: number | null;
@@ -227,6 +229,7 @@ export type ClientIndustry = 'retail' | 'general-services' | 'manufacturing' | '
 // only for VAT-registered and zero-rated taxpayers; Non-VAT and Exempt entities
 // do not file RELIEF, so the RELIEF menu is hidden & locked for those types.
 export type VatRegistrationType = 'vat' | 'non-vat' | 'exempt' | 'zero-rated';
+export type TaxRegimeBucket = 'regular' | 'exempt' | 'special_gie';
 
 export type TaxpayerClassificationType = 'Individual' | 'Non-Individual' | string;
 

@@ -14,6 +14,7 @@ import type {
   VatRegistrationType,
   TaxpayerClassificationType,
   TaxpayerSubClassification,
+  TaxRegimeBucket,
   TaxpayerSizeTier,
   IncomeTaxRegime,
   DeductionMethod,
@@ -329,6 +330,8 @@ export interface IncomeTaxComputationResult {
   totalIncomeTaxDue: number;
   taxCreditsApplied: number;
   netIncomeTaxPayable: number;
+  specialNationalTaxDue?: number;
+  specialLguTaxDue?: number;
   isExemptFromPercentageTax: boolean;
   applicableQuarterlyForm: '1701Q' | '1702Q';
   applicableAnnualForm: '1701' | '1701A' | '1702-RT' | '1702-EX' | '1702-MX';
@@ -582,6 +585,8 @@ export function computeIncomeTaxByRegime(
       netTaxableIncome: totalGrossIncome,
       effectiveTaxRate: 0.05,
       regularIncomeTaxDue: specialTaxDue,
+      specialNationalTaxDue: totalGrossIncome * 0.03,
+      specialLguTaxDue: totalGrossIncome * 0.02,
       mcitDue: 0,
       mcitApplied: false,
       compensationTaxDue: 0,
@@ -1209,3 +1214,140 @@ export const TAX_PERIODS = {
   monthlyEwt: '0619-E',
   compensationWht: '1601-C',
 };
+
+export interface MixedCorporateTaxSchedule {
+  exemptGross: number;
+  exemptExpenses: number;
+  exemptNet: number;
+  specialGross: number;
+  specialDirectCosts: number;
+  specialGie: number;
+  specialTaxDue: number;
+  specialNationalShare: number; // 3% National (BIR)
+  specialLguShare: number;      // 2% Local (LGU)
+  regularGross: number;
+  regularDeductions: number;
+  regularNet: number;
+  regularTaxRate: number;
+  regularTaxDue: number;
+  mcitDue: number;
+  mcitApplied: boolean;
+  totalIncomeTaxDue: number;
+  birPayableShare: number;
+  lguPayableShare: number;
+}
+
+export function resolveTransactionTaxBucket(
+  tx: { taxRegimeBucket?: TaxRegimeBucket | string | null; vatType?: string | null },
+  subClassification?: TaxpayerSubClassification,
+  incomeTaxRegime?: IncomeTaxRegime,
+): TaxRegimeBucket {
+  const explicit = String(tx?.taxRegimeBucket || '').trim().toLowerCase();
+  if (explicit === 'regular' || explicit === 'exempt' || explicit === 'special_gie') {
+    return explicit;
+  }
+  const vt = String(tx?.vatType || '').trim().toLowerCase();
+  if (subClassification === 'ecozone' || incomeTaxRegime === 'corp_special_5') {
+    if (vt === 'vatable' || vt === 'vat') return 'regular';
+    return 'special_gie';
+  }
+  if (subClassification === 'non_profit_mixed') {
+    if (vt.includes('exempt')) return 'exempt';
+    return 'regular';
+  }
+  return 'regular';
+}
+
+export function computeMixedCorporateTax1702MX(params: {
+  sales: Array<{ date?: string; amount?: number; netOfVat?: number; vatType?: string; taxRegimeBucket?: TaxRegimeBucket; isVoided?: boolean; is_voided?: boolean }>;
+  purchases: Array<{ date?: string; amount?: number; exemptAmount?: number; zeroRatedAmount?: number; vatType?: string; taxRegimeBucket?: TaxRegimeBucket; isVoided?: boolean; is_voided?: boolean }>;
+  startDate?: string;
+  endDate?: string;
+  subClassification?: TaxpayerSubClassification;
+  incomeTaxRegime?: IncomeTaxRegime;
+  deductionMethod?: DeductionMethod;
+  totalAssetsExcludingLand?: number;
+  yearsOfOperation?: number;
+}): MixedCorporateTaxSchedule {
+  const inRange = (d?: string) => {
+    const iso = String(d || '').slice(0, 10);
+    if (!iso) return true;
+    if (params.startDate && iso < params.startDate) return false;
+    if (params.endDate && iso > params.endDate) return false;
+    return true;
+  };
+
+  let exemptGross = 0;
+  let exemptExpenses = 0;
+  let specialGross = 0;
+  let specialDirectCosts = 0;
+  let regularGross = 0;
+  let regularExpenses = 0;
+
+  for (const s of params.sales || []) {
+    if (s.isVoided || s.is_voided || !inRange(s.date)) continue;
+    const net = Number(s.netOfVat || 0) || Number(s.amount || 0);
+    const bucket = resolveTransactionTaxBucket(s, params.subClassification, params.incomeTaxRegime);
+    if (bucket === 'exempt') exemptGross += net;
+    else if (bucket === 'special_gie') specialGross += net;
+    else regularGross += net;
+  }
+
+  for (const p of params.purchases || []) {
+    if (p.isVoided || p.is_voided || !inRange(p.date)) continue;
+    const amt = Number(p.amount || 0) + Number(p.exemptAmount || 0) + Number(p.zeroRatedAmount || 0);
+    const bucket = resolveTransactionTaxBucket(p, params.subClassification, params.incomeTaxRegime);
+    if (bucket === 'exempt') exemptExpenses += amt;
+    else if (bucket === 'special_gie') specialDirectCosts += amt;
+    else regularExpenses += amt;
+  }
+
+  const exemptNet = Math.max(0, exemptGross - exemptExpenses);
+  const specialGie = Math.max(0, specialGross - specialDirectCosts);
+  const specialTaxDue = specialGie * 0.05;
+  const specialNationalShare = specialGie * 0.03;
+  const specialLguShare = specialGie * 0.02;
+
+  const usesOsd =
+    params.deductionMethod === 'osd_40' ||
+    params.incomeTaxRegime === 'corp_20_osd' ||
+    params.incomeTaxRegime === 'corp_25_osd';
+  const regularDeductions = usesOsd ? regularGross * OSD_RATE : regularExpenses;
+  const regularNet = Math.max(0, regularGross - regularDeductions);
+
+  const assets = Number(params.totalAssetsExcludingLand ?? 0);
+  const isRegular25 =
+    params.incomeTaxRegime === 'corp_25_regular' ||
+    params.incomeTaxRegime === 'corp_25_osd' ||
+    regularNet > CORP_MSME_NET_INCOME_LIMIT ||
+    assets > CORP_MSME_ASSETS_LIMIT;
+  const regularTaxRate = isRegular25 ? CORP_REGULAR_RATE : CORP_MSME_RATE;
+  const regularTaxDue = regularNet * regularTaxRate;
+
+  const years = Number(params.yearsOfOperation ?? 1);
+  const mcitDue = years >= 4 && regularGross > 0 ? regularGross * MCIT_REGULAR_RATE : 0;
+  const mcitApplied = mcitDue > regularTaxDue;
+  const regularEffectiveDue = Math.max(regularTaxDue, mcitDue);
+
+  return {
+    exemptGross,
+    exemptExpenses,
+    exemptNet,
+    specialGross,
+    specialDirectCosts,
+    specialGie,
+    specialTaxDue,
+    specialNationalShare,
+    specialLguShare,
+    regularGross,
+    regularDeductions,
+    regularNet,
+    regularTaxRate,
+    regularTaxDue,
+    mcitDue,
+    mcitApplied,
+    totalIncomeTaxDue: specialTaxDue + regularEffectiveDue,
+    birPayableShare: specialNationalShare + regularEffectiveDue,
+    lguPayableShare: specialLguShare,
+  };
+}

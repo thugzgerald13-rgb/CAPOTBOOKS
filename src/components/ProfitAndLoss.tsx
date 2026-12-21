@@ -27,6 +27,7 @@ import {
 } from '../lib/incomeStatementTemplates';
 import { generateCSV } from '../lib/utils';
 import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
+import { computeMixedCorporateTax1702MX } from '../lib/taxEngine';
 import { IncomeStatementFormatEditor } from './IncomeStatementFormatEditor';
 
 type PeriodPreset = 'full_year' | 'q1' | 'q2' | 'q3' | 'q4' | 'this_month' | 'ytd' | 'custom';
@@ -935,7 +936,9 @@ export function ProfitAndLoss() {
                   return (
                     <tr key={row.id} className={rowCls}>
                       <td className={`${isFinal ? 'py-3' : 'py-2'} ${isRunning ? '' : 'pl-3'} uppercase text-slate-900 dark:text-slate-100`}>
-                        {row.label}
+                        {isFinal && (currentClient?.taxpayerSubClassification === 'non_profit_mixed' || currentClient?.taxpayerSubClassification === 'cooperative')
+                          ? 'Excess of Revenues over Expenses (Surplus / Deficit)'
+                          : row.label}
                       </td>
                       {renderMetricCells(row.cur, row.prior, isStrong)}
                     </tr>
@@ -944,6 +947,67 @@ export function ProfitAndLoss() {
               </tbody>
             </table>
           </div>
+          {(currentClient?.taxpayerSubClassification === 'non_profit_mixed' ||
+            currentClient?.taxpayerSubClassification === 'ecozone' ||
+            currentClient?.incomeTaxRegime === 'corp_special_5') && (() => {
+            const mx = computeMixedCorporateTax1702MX({
+              sales: currentClient?.sales || [],
+              purchases: currentClient?.purchases || [],
+              startDate: range.start,
+              endDate: range.end,
+              subClassification: currentClient?.taxpayerSubClassification,
+              incomeTaxRegime: currentClient?.incomeTaxRegime,
+              deductionMethod: currentClient?.deductionMethod,
+              totalAssetsExcludingLand: currentClient?.totalAssetsExcludingLand,
+              yearsOfOperation: currentClient?.yearsOfOperation,
+            });
+            const fmtPeso = (n: number) => `₱${(Number(n) || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+            return (
+              <div className="mt-6 rounded-xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/40 dark:bg-indigo-950/20 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-indigo-950 dark:text-indigo-200">
+                      BIR Form 1702-MX Regime Breakdown ({range.start} to {range.end})
+                    </h4>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Splits transactions by 1702-MX Tax Regime tag (or VAT Type fallback) into Exempt, Special 5% GIE, and Regular Taxable columns.
+                    </p>
+                  </div>
+                  <div className="text-right font-mono text-xs">
+                    <div className="font-bold text-indigo-900 dark:text-indigo-200">Est. Total Tax Due: {fmtPeso(mx.totalIncomeTaxDue)}</div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-400">
+                      BIR Share: <strong>{fmtPeso(mx.birPayableShare)}</strong> · LGU (2% GIE): <strong>{fmtPeso(mx.lguPayableShare)}</strong>
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                  <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                    <div className="font-bold text-emerald-700 dark:text-emerald-400 mb-1">Exempt / Non-Profit / ITH (0%)</div>
+                    <div className="flex justify-between"><span>Gross Receipts:</span><span className="font-mono">{fmtPeso(mx.exemptGross)}</span></div>
+                    <div className="flex justify-between"><span>Costs / Expenses:</span><span className="font-mono">{fmtPeso(mx.exemptExpenses)}</span></div>
+                    <div className="flex justify-between font-bold border-t border-slate-100 dark:border-slate-800 mt-1 pt-1"><span>Net Exempt:</span><span className="font-mono">{fmtPeso(mx.exemptNet)}</span></div>
+                  </div>
+                  <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                    <div className="font-bold text-indigo-700 dark:text-indigo-400 mb-1">Special 5% GIE (PEZA / SBMA)</div>
+                    <div className="flex justify-between"><span>Gross Income Earned:</span><span className="font-mono">{fmtPeso(mx.specialGie)}</span></div>
+                    <div className="flex justify-between"><span>3% National (BIR):</span><span className="font-mono">{fmtPeso(mx.specialNationalShare)}</span></div>
+                    <div className="flex justify-between"><span>2% Local (LGU):</span><span className="font-mono">{fmtPeso(mx.specialLguShare)}</span></div>
+                    <div className="flex justify-between font-bold border-t border-slate-100 dark:border-slate-800 mt-1 pt-1"><span>Total 5% GIE Tax:</span><span className="font-mono">{fmtPeso(mx.specialTaxDue)}</span></div>
+                  </div>
+                  <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+                    <div className="font-bold text-amber-700 dark:text-amber-400 mb-1">Regular Taxable ({Math.round(mx.regularTaxRate * 100)}% CIT)</div>
+                    <div className="flex justify-between"><span>Taxable Gross:</span><span className="font-mono">{fmtPeso(mx.regularGross)}</span></div>
+                    <div className="flex justify-between"><span>Allowable Deductions:</span><span className="font-mono">{fmtPeso(mx.regularDeductions)}</span></div>
+                    <div className="flex justify-between"><span>Net Taxable Income:</span><span className="font-mono">{fmtPeso(mx.regularNet)}</span></div>
+                    <div className="flex justify-between font-bold border-t border-slate-100 dark:border-slate-800 mt-1 pt-1">
+                      <span>{mx.mcitApplied ? 'MCIT Due (2%):' : 'Regular CIT Due:'}</span>
+                      <span className="font-mono">{fmtPeso(mx.mcitApplied ? mx.mcitDue : mx.regularTaxDue)}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       </div>
 

@@ -337,8 +337,8 @@ const purchasesToExpenses = (purchases: any[] = []) => purchases.map((p:any) => 
 // egress. Each list below is exactly the set of columns actually consumed
 // further down in this function.
 const PURCHASES_BASE_COLUMNS = 'id,dat_month_year,date,payment_method,check_number,bank_name,invoice_no,supplier_name,supplier_address,supplier_tin,amount,vat_type,account_title,transaction_details,input_tax,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,entry_source,payment_entries,created_at,is_voided';
-const PURCHASES_COLUMNS = `${PURCHASES_BASE_COLUMNS},is_recurring,recurrence_frequency,next_date,parent_purchase_id`;
-const SALES_COLUMNS = 'id,dat_month_year,date,ref,payment_type,buyer_tin,buyer_name,buyer_address,vat_type,amount,net_of_vat,output_tax,income_type,description,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,is_voided';
+const PURCHASES_COLUMNS = `${PURCHASES_BASE_COLUMNS},is_recurring,recurrence_frequency,next_date,parent_purchase_id,tax_regime_bucket`;
+const SALES_COLUMNS = 'id,dat_month_year,date,ref,payment_type,buyer_tin,buyer_name,buyer_address,vat_type,amount,net_of_vat,output_tax,income_type,description,exempt_amount,zero_rated_amount,attachment_name,attachment_type,attachment_original_type,attachment_size,attachment_original_size,attachment_compression,attachment_storage_path,withholding_option,atc_code,wht_rate,wht_amount,is_voided,tax_regime_bucket';
 const COA_COLUMNS_COLUMNS = 'id,name,is_system';
 const COA_ACCOUNTS_COLUMNS = 'id,name,type,normal_side,parent_id,hidden,opening_balance,custom_values';
 const JOURNAL_COLUMNS_COLUMNS = 'id,journal_type,name,type,category,is_system';
@@ -770,6 +770,7 @@ const mapPurchaseRow = (r: any, fallbackCreatedAt?: string, clientId?: string) =
   exemptAmount: Number(r.exempt_amount || 0),
   zeroRatedAmount: Number(r.zero_rated_amount || 0),
   entrySource: r.entry_source || undefined,
+  taxRegimeBucket: r.tax_regime_bucket || undefined,
   attachment: r.attachment_name ? {
     name: r.attachment_name,
     type: r.attachment_type || '',
@@ -809,6 +810,7 @@ const mapSaleRow = (r: any) => ({
   zeroRatedAmount: Number(r.zero_rated_amount || 0),
   incomeType: r.income_type || '',
   desc: r.description || '',
+  taxRegimeBucket: r.tax_regime_bucket || undefined,
   attachment: r.attachment_name ? {
     name: r.attachment_name,
     type: r.attachment_type || '',
@@ -936,6 +938,10 @@ const loadNormalizedClient = async (clientId: string): Promise<Partial<Client>> 
       if (sinceCursor) query = query.gte('updated_at', sinceCursor);
       const { data, error } = await query;
       if (error) {
+        if (offset === 0 && activeColumns.includes('tax_regime_bucket') && isMissingOptionalTableOrColumn(error)) {
+          activeColumns = activeColumns.split(',').filter(c => c.trim() !== 'tax_regime_bucket').join(',');
+          continue;
+        }
         if (offset === 0 && activeColumns.includes('is_voided') && isMissingVoidColError(error)) {
           activeColumns = stripVoidCols(activeColumns);
           continue;
@@ -2243,9 +2249,14 @@ export function AccountingProvider({
       attachment_original_size: sale.attachment?.originalSize || sale.attachment?.size || null,
       attachment_compression: sale.attachment?.encoding === 'gzip' ? 'gzip' : (sale.attachment?.compression || null),
       attachment_storage_path: storagePath,
-    };
+      ...(sale.taxRegimeBucket ? { tax_regime_bucket: sale.taxRegimeBucket } : {}),
+    } as Record<string, any>;
     await withOfflineQueue('sales', currentClientId, 'put', row, async () => {
-      const { error } = await supabase.from('sales').upsert(row, { onConflict: 'id' });
+      let { error } = await supabase.from('sales').upsert(row, { onConflict: 'id' });
+      if (error && row.tax_regime_bucket !== undefined && isMissingOptionalTableOrColumn(error)) {
+        const { tax_regime_bucket: _omit, ...fallbackRow } = row;
+        ({ error } = await supabase.from('sales').upsert(fallbackRow, { onConflict: 'id' }));
+      }
       if (error) throw error;
     });
     invalidateQueries('sales', currentClientId).catch(() => {});
@@ -3487,6 +3498,10 @@ export function AccountingProvider({
       attachment_storage_path: storagePath, withholding_option: purchase.withholdingOption || null,
       atc_code: purchase.atcCode || null, wht_rate: purchase.whtRate ?? null, wht_amount: purchase.whtAmount ?? null,
     } as Record<string, any>;
+    const resolvedTaxBucket = purchase.taxRegimeBucket ?? existingPurchase?.taxRegimeBucket;
+    if (resolvedTaxBucket) {
+      row.tax_regime_bucket = resolvedTaxBucket;
+    }
     const resolvedEntrySource = purchase.entrySource ?? existingPurchase?.entrySource;
     if (resolvedEntrySource !== undefined) {
       row.entry_source = resolvedEntrySource || null;
