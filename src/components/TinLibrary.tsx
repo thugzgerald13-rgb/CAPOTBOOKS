@@ -5,7 +5,8 @@ import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
 import { formatTIN, cn } from '../lib/utils';
-import { Building2, Search, Trash2, Plus, Users, Factory, Upload, Loader2 } from 'lucide-react';
+import { Building2, Search, Trash2, Plus, Users, Factory, Upload, Loader2, Pencil, Check, X } from 'lucide-react';
+import type { TinEntry } from '../types';
 
 interface ParsedTinRecord {
   id: string;
@@ -18,6 +19,15 @@ interface ParsedTinRecord {
 
 const slugifyKey = (val: string) =>
   val.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+const normalizeTextKey = (val?: string | null): string =>
+  String(val || '').trim().replace(/\s+/g, ' ').toLowerCase();
+
+const normalizeTinDigits = (val?: string | null): string => {
+  const digits = String(val || '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.length >= 9 ? digits.substring(0, 9) : digits;
+};
 
 const normalizeTinValue = (raw: string): string => {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -40,12 +50,28 @@ const buildStableTinId = (
   return `tin_${partyType}_${slugifyKey(name) || Date.now()}`;
 };
 
-const buildDedupKey = (rec: { clientId?: string; tin?: string; name?: string }): string => {
-  const cid = String(rec.clientId || '').trim().toLowerCase();
-  if (cid) return `cid:${cid}`;
-  const tinDigits = String(rec.tin || '').replace(/\D/g, '');
-  if (tinDigits.length >= 9) return `tin:${tinDigits.substring(0, 9)}`;
-  return `name:${String(rec.name || '').trim().toLowerCase()}`;
+const findDuplicateConflict = (
+  candidate: { tin?: string; name?: string; tradeName?: string },
+  records: TinEntry[],
+  excludeId?: number | string | null
+): { field: 'TIN' | 'Entity Name' | 'Business Trade Name'; value: string } | null => {
+  const candTin = normalizeTinDigits(candidate.tin);
+  const candName = normalizeTextKey(candidate.name);
+  const candTrade = normalizeTextKey(candidate.tradeName);
+
+  for (const r of records) {
+    if (excludeId != null && String(r.id) === String(excludeId)) continue;
+    if (candTin && normalizeTinDigits(r.tin) === candTin) {
+      return { field: 'TIN', value: candidate.tin || r.tin };
+    }
+    if (candName && normalizeTextKey(r.name) === candName) {
+      return { field: 'Entity Name', value: candidate.name || r.name };
+    }
+    if (candTrade && normalizeTextKey(r.tradeName) === candTrade) {
+      return { field: 'Business Trade Name', value: candidate.tradeName || r.tradeName || '' };
+    }
+  }
+  return null;
 };
 
 const detectHeaderColumns = (rows: string[][]) => {
@@ -134,12 +160,13 @@ export function TinLibrary() {
   const { canAction: canTinAction } = useGranularPermissions('tinlibrary');
   const canDelete = usePermission('delete_transactions') && canTinAction('delete');
   const canAdd = canTinAction('add');
+  const canEdit = canTinAction('edit');
   const canImport = canTinAction('import');
 
   const { currentClient, currentClientId, saveTinEntry, saveTinEntriesBatch, deleteTinEntry, showToast } = useAccounting();
   const [activeTab, setActiveTab] = useState<'customers' | 'suppliers'>('customers');
 
-  // Form state
+  // Add form state
   const [clientId, setClientId] = useState('');
   const [tin, setTin] = useState('');
   const [name, setName] = useState('');
@@ -147,10 +174,20 @@ export function TinLibrary() {
   const [address, setAddress] = useState('');
   const [searchTerm, setSearchTerm] = useState('');
   const [isImporting, setIsImporting] = useState(false);
+
+  // Inline edit state
+  const [editingId, setEditingId] = useState<number | string | null>(null);
+  const [editClientId, setEditClientId] = useState('');
+  const [editTin, setEditTin] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editTradeName, setEditTradeName] = useState('');
+  const [editAddress, setEditAddress] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const lib = currentClient?.tinLibrary || { customers: [], suppliers: [] };
-  const records = activeTab === 'customers' ? lib.customers : lib.suppliers;
+  const records: TinEntry[] = activeTab === 'customers' ? lib.customers : lib.suppliers;
 
   const q = searchTerm.trim().toLowerCase();
   const filtered = records.filter((r) => {
@@ -163,6 +200,88 @@ export function TinLibrary() {
       String(r.address || '').toLowerCase().includes(q)
     );
   });
+
+  const handleTabChange = (tab: 'customers' | 'suppliers') => {
+    setActiveTab(tab);
+    setEditingId(null);
+  };
+
+  const startEdit = (record: TinEntry) => {
+    if (!canEdit) {
+      showToast('You do not have permission to edit TIN records.');
+      return;
+    }
+    setEditingId(record.id);
+    setEditClientId(record.clientId || '');
+    setEditTin(record.tin || '');
+    setEditName(record.name || '');
+    setEditTradeName(record.tradeName || '');
+    setEditAddress(record.address || '');
+  };
+
+  const cancelEdit = () => {
+    setEditingId(null);
+    setEditClientId('');
+    setEditTin('');
+    setEditName('');
+    setEditTradeName('');
+    setEditAddress('');
+  };
+
+  const handleSaveEdit = async () => {
+    if (!canEdit) {
+      showToast('You do not have permission to edit TIN records.');
+      return;
+    }
+    if (!currentClient || !currentClientId || editingId == null) return;
+
+    const trimmedName = editName.trim();
+    const trimmedTin = editTin.trim();
+    const trimmedClientId = editClientId.trim();
+    const trimmedTradeName = editTradeName.trim();
+    const trimmedAddress = editAddress.trim();
+
+    if (!trimmedName) {
+      showToast(`${activeTab === 'customers' ? 'Customer' : 'Supplier'} Name is required`, 'error');
+      return;
+    }
+    if (trimmedTin && trimmedTin.length !== 11) {
+      showToast('TIN must be 9 digits format (XXX-XXX-XXX) or leave blank', 'error');
+      return;
+    }
+
+    const conflict = findDuplicateConflict(
+      { tin: trimmedTin, name: trimmedName, tradeName: trimmedTradeName },
+      records,
+      editingId
+    );
+    if (conflict) {
+      showToast(`Duplicate ${conflict.field}: "${conflict.value}" already exists in ${activeTab}.`, 'error');
+      return;
+    }
+
+    const partyType: 'customer' | 'supplier' = activeTab === 'customers' ? 'customer' : 'supplier';
+    const updatedRecord: TinEntry = {
+      id: editingId,
+      clientId: trimmedClientId || undefined,
+      tin: trimmedTin,
+      name: trimmedName,
+      tradeName: trimmedTradeName || undefined,
+      address: trimmedAddress || undefined,
+    };
+
+    setIsSavingEdit(true);
+    try {
+      await saveTinEntry(updatedRecord, partyType);
+      showToast('Record updated');
+      cancelEdit();
+    } catch (error) {
+      console.error('TIN library update failed:', error);
+      showToast('Unable to update TIN record', 'error');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const parseRowsToRecords = (
     rows: string[][],
@@ -201,7 +320,6 @@ export function TinLibrary() {
       const cols = rows[i].map((c) => String(c || '').trim());
       if (cols.length < 2) continue;
 
-      // RELIEF DAT format row (D, P or D, S)
       if (!isMarkdownTable && cols.length >= 10 && cols[0] === 'D' && (cols[1] === 'P' || cols[1] === 'S')) {
         const ptin = normalizeTinValue(cols[2]);
         let pname = cols[3];
@@ -220,7 +338,6 @@ export function TinLibrary() {
         continue;
       }
 
-      // Standard headerless row detection: find TIN-like column (8-12 digits)
       let tinColIdx = -1;
       let maxDigits = 0;
       for (let j = 0; j < cols.length; j++) {
@@ -312,18 +429,34 @@ export function TinLibrary() {
 
       const newRecords = parseRowsToRecords(rows, partyType, isMarkdownTable);
 
-      // Deduplicate against existing entries and within the uploaded file
+      // Strict duplicate check across TIN, Entity Name, and Business Trade Name
       const existingList = activeTab === 'customers' ? lib.customers : lib.suppliers;
-      const existingKeys = new Set(existingList.map((r) => buildDedupKey(r)));
-      const seenKeys = new Set<string>();
+      const seenTins = new Set<string>(existingList.map((r) => normalizeTinDigits(r.tin)).filter(Boolean));
+      const seenNames = new Set<string>(existingList.map((r) => normalizeTextKey(r.name)).filter(Boolean));
+      const seenTradeNames = new Set<string>(existingList.map((r) => normalizeTextKey(r.tradeName)).filter(Boolean));
+
       const uniqueRecords: ParsedTinRecord[] = [];
+      let skippedDuplicates = 0;
 
       for (const rec of newRecords) {
-        const key = buildDedupKey(rec);
-        if (!seenKeys.has(key) && !existingKeys.has(key)) {
-          seenKeys.add(key);
-          uniqueRecords.push(rec);
+        const tinKey = normalizeTinDigits(rec.tin);
+        const nameKey = normalizeTextKey(rec.name);
+        const tradeKey = normalizeTextKey(rec.tradeName);
+
+        const isDuplicate =
+          (tinKey && seenTins.has(tinKey)) ||
+          (nameKey && seenNames.has(nameKey)) ||
+          (tradeKey && seenTradeNames.has(tradeKey));
+
+        if (isDuplicate) {
+          skippedDuplicates++;
+          continue;
         }
+
+        if (tinKey) seenTins.add(tinKey);
+        if (nameKey) seenNames.add(nameKey);
+        if (tradeKey) seenTradeNames.add(tradeKey);
+        uniqueRecords.push(rec);
       }
 
       if (uniqueRecords.length > 0 && currentClient && currentClientId) {
@@ -334,11 +467,12 @@ export function TinLibrary() {
             await saveTinEntry(record, partyType);
           }
         }
-        showToast(`Uploaded ${uniqueRecords.length} new ${activeTab} record${uniqueRecords.length === 1 ? '' : 's'}`);
+        const skipNote = skippedDuplicates > 0 ? ` (${skippedDuplicates} duplicate${skippedDuplicates === 1 ? '' : 's'} skipped)` : '';
+        showToast(`Uploaded ${uniqueRecords.length} new ${activeTab} record${uniqueRecords.length === 1 ? '' : 's'}${skipNote}`);
       } else if (newRecords.length === 0) {
         showToast('No valid records found. Ensure Name (and TIN or Client ID) columns are present.', 'error');
       } else {
-        showToast('All records in the file already exist in the registry.');
+        showToast(`Skipped ${skippedDuplicates} record${skippedDuplicates === 1 ? '' : 's'}: duplicate TIN, Entity Name, or Business Trade Name.`);
       }
     } catch (error) {
       console.error('TIN library upload failed:', error);
@@ -369,6 +503,15 @@ export function TinLibrary() {
     }
     if (trimmedTin && trimmedTin.length !== 11) {
       showToast('TIN must be 9 digits format (XXX-XXX-XXX) or leave blank', 'error');
+      return;
+    }
+
+    const conflict = findDuplicateConflict(
+      { tin: trimmedTin, name: trimmedName, tradeName: trimmedTradeName },
+      records
+    );
+    if (conflict) {
+      showToast(`Duplicate ${conflict.field}: "${conflict.value}" already exists in ${activeTab}.`, 'error');
       return;
     }
 
@@ -405,10 +548,23 @@ export function TinLibrary() {
     if (!currentClientId) return;
     try {
       await deleteTinEntry(String(id), activeTab === 'customers' ? 'customer' : 'supplier');
+      if (editingId != null && String(editingId) === String(id)) {
+        cancelEdit();
+      }
       showToast('Record deleted');
     } catch (error) {
       console.error('TIN library delete failed:', error);
       showToast('Unable to delete TIN record', 'error');
+    }
+  };
+
+  const handleEditKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void handleSaveEdit();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      cancelEdit();
     }
   };
 
@@ -418,7 +574,7 @@ export function TinLibrary() {
       <div className="p-4 md:p-6 flex-1">
         <div className="flex gap-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-xl mb-6">
           <button
-            onClick={() => setActiveTab('customers')}
+            onClick={() => handleTabChange('customers')}
             className={cn(
               'flex-1 py-2 px-4 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-all',
               activeTab === 'customers'
@@ -429,7 +585,7 @@ export function TinLibrary() {
             <Users className="w-4 h-4" /> Customers
           </button>
           <button
-            onClick={() => setActiveTab('suppliers')}
+            onClick={() => handleTabChange('suppliers')}
             className={cn(
               'flex-1 py-2 px-4 rounded-lg font-bold text-sm flex items-center justify-center gap-2 transition-all',
               activeTab === 'suppliers'
@@ -553,31 +709,122 @@ export function TinLibrary() {
                   <th>Entity Name</th>
                   <th>Business Trade Name</th>
                   <th>Address</th>
-                  <th className="w-16"></th>
+                  <th className="w-24 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((record) => (
-                  <tr key={record.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors">
-                    <td className="font-mono text-xs font-semibold text-slate-600 dark:text-slate-300">
-                      {record.clientId || '—'}
-                    </td>
-                    <td className="font-mono text-sm font-semibold">{record.tin || '—'}</td>
-                    <td className="font-medium">{record.name}</td>
-                    <td className="text-sm text-slate-700 dark:text-slate-300">{record.tradeName || '—'}</td>
-                    <td className="text-xs text-slate-500">{record.address || '—'}</td>
-                    <td className="text-center">
-                      <button
-                        onClick={() => handleDelete(record.id)}
-                        disabled={!canDelete}
-                        title={canDelete ? 'Delete record' : 'Delete Transactions permission not granted'}
-                        className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {filtered.map((record) => {
+                  const isEditing = editingId != null && String(editingId) === String(record.id);
+                  if (isEditing) {
+                    return (
+                      <tr key={record.id} className="bg-purple-50/50 dark:bg-purple-950/20">
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={editClientId}
+                            onChange={(e) => setEditClientId(e.target.value)}
+                            onKeyDown={handleEditKeyDown}
+                            placeholder="Client ID"
+                            className="form-input font-mono text-xs py-1.5 px-2 w-24"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={editTin}
+                            onChange={(e) => setEditTin(formatTIN(e.target.value))}
+                            onKeyDown={handleEditKeyDown}
+                            placeholder="000-000-000"
+                            maxLength={11}
+                            className="form-input font-mono text-xs py-1.5 px-2 w-32"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            onKeyDown={handleEditKeyDown}
+                            placeholder="Entity Name"
+                            className="form-input text-xs py-1.5 px-2 min-w-[160px]"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={editTradeName}
+                            onChange={(e) => setEditTradeName(e.target.value)}
+                            onKeyDown={handleEditKeyDown}
+                            placeholder="Trade Name"
+                            className="form-input text-xs py-1.5 px-2 min-w-[140px]"
+                          />
+                        </td>
+                        <td className="p-2">
+                          <input
+                            type="text"
+                            value={editAddress}
+                            onChange={(e) => setEditAddress(e.target.value)}
+                            onKeyDown={handleEditKeyDown}
+                            placeholder="Business Address"
+                            className="form-input text-xs py-1.5 px-2 min-w-[180px]"
+                          />
+                        </td>
+                        <td className="p-2 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={handleSaveEdit}
+                              disabled={isSavingEdit}
+                              title="Save changes"
+                              className="p-1.5 text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded-lg transition-colors disabled:opacity-50"
+                            >
+                              {isSavingEdit ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                            </button>
+                            <button
+                              onClick={cancelEdit}
+                              disabled={isSavingEdit}
+                              title="Cancel edit"
+                              className="p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                            >
+                              <X className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  }
+
+                  return (
+                    <tr key={record.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors">
+                      <td className="font-mono text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        {record.clientId || '—'}
+                      </td>
+                      <td className="font-mono text-sm font-semibold">{record.tin || '—'}</td>
+                      <td className="font-medium">{record.name}</td>
+                      <td className="text-sm text-slate-700 dark:text-slate-300">{record.tradeName || '—'}</td>
+                      <td className="text-xs text-slate-500">{record.address || '—'}</td>
+                      <td className="text-center">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            onClick={() => startEdit(record)}
+                            disabled={!canEdit}
+                            title={canEdit ? 'Edit record' : 'Edit permission not granted'}
+                            className="p-1.5 text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/20 rounded-lg transition-colors disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(record.id)}
+                            disabled={!canDelete}
+                            title={canDelete ? 'Delete record' : 'Delete Transactions permission not granted'}
+                            className="p-1.5 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors disabled:opacity-40 disabled:grayscale disabled:cursor-not-allowed"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {filtered.length === 0 && (
                   <tr>
                     <td colSpan={6} className="text-center py-8 text-slate-500 dark:text-slate-400">
