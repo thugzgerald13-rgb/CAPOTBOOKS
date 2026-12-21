@@ -192,7 +192,6 @@ export function PaidBulkTemplateImportModal({
   const [rows, setRows] = useState<ValidatedImportRow[]>([]);
   const [parseError, setParseError] = useState<string | null>(null);
   const [parsing, setParsing] = useState(false);
-  const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [posting, setPosting] = useState(false);
   const [progressLabel, setProgressLabel] = useState('');
 
@@ -470,7 +469,7 @@ export function PaidBulkTemplateImportModal({
     const ready = rows.filter((r) => r.status === 'ready');
     const duplicates = rows.filter((r) => r.status === 'duplicate');
     const errors = rows.filter((r) => r.status === 'error');
-    const postable = skipDuplicates ? ready : [...ready, ...duplicates];
+    const postable = ready;
     return {
       total: rows.length,
       readyCount: ready.length,
@@ -480,7 +479,7 @@ export function PaidBulkTemplateImportModal({
       totalGross: round2(postable.reduce((s, r) => s + r.grossAmount, 0)),
       totalVat: round2(postable.reduce((s, r) => s + r.vatAmount, 0)),
     };
-  }, [rows, skipDuplicates]);
+  }, [rows]);
 
   const handleConfirmPost = async () => {
     if (!canUsePaidImport || !currentClientId || summary.postable.length === 0) return;
@@ -695,15 +694,10 @@ export function PaidBulkTemplateImportModal({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <label className="inline-flex items-center gap-2 text-slate-600 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={skipDuplicates}
-                    onChange={(e) => setSkipDuplicates(e.target.checked)}
-                    className="w-4 h-4 rounded accent-cyan-600"
-                  />
-                  Skip duplicate Invoice Nos. already recorded in this workspace
-                </label>
+                <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300 font-semibold">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  Duplicate Invoice Nos. are strictly blocked from re-import.
+                </span>
                 <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
                   <Info className="w-3.5 h-3.5" /> Showing up to first 100 rows · VAT Total: <span className="font-mono font-bold text-slate-600 dark:text-slate-300">{peso(summary.totalVat)}</span>
                 </span>

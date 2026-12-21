@@ -131,6 +131,7 @@ function parseSoaWorkbook(
 ): { sheets: ParsedSoaSheetMeta[]; invoices: ParsedSoaInvoice[]; legend: Record<string, string> } {
   const sheets: ParsedSoaSheetMeta[] = [];
   const invoices: ParsedSoaInvoice[] = [];
+  const seenWorkbookInvoiceNos = new Set<string>();
   const legend: Record<string, string> = { ...DEFAULT_LEGEND_LABELS };
   const today = getLocalTodayIso();
 
@@ -266,7 +267,9 @@ function parseSoaWorkbook(
       }
 
       if (!grouped.has(invKey)) {
-        const isDuplicate = existingInvoiceNos.has(invoiceNo.trim().toLowerCase());
+        const normInv = invoiceNo.trim().toLowerCase();
+        const isDuplicate = Boolean(normInv) && (existingInvoiceNos.has(normInv) || seenWorkbookInvoiceNos.has(normInv));
+        if (normInv) seenWorkbookInvoiceNos.add(normInv);
         grouped.set(invKey, {
           key: invKey,
           sheetName,
@@ -420,7 +423,7 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
     }
   };
 
-  const selectedRows = rows.filter((r) => r.selected);
+  const selectedRows = rows.filter((r) => r.selected && !r.isDuplicate);
   const totalGross = round2(selectedRows.reduce((s, r) => s + r.grossAmount, 0));
   const totalVat = round2(selectedRows.reduce((s, r) => s + r.outputTax, 0));
   const totalPaid = round2(selectedRows.reduce((s, r) => s + r.paymentAmount, 0));
@@ -463,7 +466,13 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
 
       // 2. Record each grouped invoice via saveBillingInvoice
       let savedCount = 0;
+      const savedInBatch = new Set<string>();
       for (const item of selectedRows) {
+        const normNo = item.invoiceNo.trim().toLowerCase();
+        if (item.isDuplicate || (normNo && (existingInvoiceNos.has(normNo) || savedInBatch.has(normNo)))) {
+          continue;
+        }
+        if (normNo) savedInBatch.add(normNo);
         const invId = `soa_imp_${Date.now().toString(36)}_${savedCount}_${Math.random().toString(36).slice(2, 6)}`;
         const invoice: BillingInvoice = {
           id: invId,
@@ -618,16 +627,18 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
                       <td className="px-3 py-2">
                         <input
                           type="checkbox"
-                          checked={r.selected}
-                          onChange={(e) => setRows((prev) => prev.map((x, i) => (i === idx ? { ...x, selected: e.target.checked } : x)))}
-                          className="accent-indigo-600"
+                          checked={!r.isDuplicate && r.selected}
+                          disabled={r.isDuplicate}
+                          title={r.isDuplicate ? 'Duplicate Invoice No. — blocked from re-import' : undefined}
+                          onChange={(e) => setRows((prev) => prev.map((x, i) => (i === idx && !x.isDuplicate ? { ...x, selected: e.target.checked } : x)))}
+                          className="accent-indigo-600 disabled:opacity-40 disabled:cursor-not-allowed"
                         />
                       </td>
                       <td className="px-2 py-2 font-mono text-[11px] whitespace-nowrap">{r.date}</td>
                       <td className="px-2 py-2 font-mono font-bold whitespace-nowrap">
                         {r.invoiceNo}
                         {r.isDuplicate && (
-                          <span className="ml-1 text-[9px] font-sans font-bold uppercase px-1 py-0.5 rounded bg-amber-200 text-amber-800">Exists</span>
+                          <span className="ml-1 text-[9px] font-sans font-bold uppercase px-1 py-0.5 rounded bg-amber-200 text-amber-800">Duplicate · Blocked</span>
                         )}
                       </td>
                       <td className="px-2 py-2 max-w-[180px] truncate" title={`${r.customerName} — ${r.customerAddress}`}>{r.customerName}</td>
