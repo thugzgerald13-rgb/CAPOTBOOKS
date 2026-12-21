@@ -14,6 +14,7 @@ import { copyPaymentMessage, openPaymentReminderEmail, downloadTemplatedInvoiceP
 import { toast } from './ui/Toast';
 import { SoaTab } from './SoaTab';
 import { SoaExcelImportModal } from './SoaExcelImportModal';
+import { EditBillingInvoiceModal } from './EditBillingInvoiceModal';
 import { useAuth } from '../context/AuthContext';
 import { isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { FileSpreadsheet } from 'lucide-react';
@@ -174,6 +175,7 @@ export function Billing() {
   useFeatureVisibility();
   const canUseSoaExcelImport = isAdmin || isFeatureVisible('soa-excel-import');
   const [soaExcelImportOpen, setSoaExcelImportOpen] = useState(false);
+  const [editingInvoice, setEditingInvoice] = useState<BillingInvoice | null>(null);
   const [activeTab, setActiveTab] = useState<'billing' | 'soa' | 'memos'>('billing');
   const [memoType, setMemoType] = useState<'credit' | 'debit'>('credit');
   const [memoNo, setMemoNo] = useState('');
@@ -1373,6 +1375,9 @@ export function Billing() {
                     <RefreshCw className="w-3.5 h-3.5" /> {generatingRecurringId === inv.id ? 'Generating…' : 'Generate Next Bill'}
                   </button>
                 )}
+                {canBillingAction('edit') && <button type="button" onClick={() => setEditingInvoice(inv)} title="Edit invoice details and line items" className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 rounded-lg transition-all">
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>}
                 {canBillingAction('print') && <button onClick={() => handleDownloadPdf(inv)} className="text-xs text-slate-600 dark:text-slate-300 font-bold border border-slate-200 dark:border-slate-700 rounded-lg px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 transition flex items-center gap-1.5">
                   <FileDown className="w-3.5 h-3.5" /> PDF
                 </button>}
@@ -1521,6 +1526,7 @@ export function Billing() {
       {canUseSoaExcelImport && (
         <SoaExcelImportModal open={soaExcelImportOpen} onClose={() => setSoaExcelImportOpen(false)} />
       )}
+      <EditBillingInvoiceModal invoice={editingInvoice} onClose={() => setEditingInvoice(null)} />
     </div>
   );
 }
