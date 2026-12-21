@@ -352,7 +352,7 @@ export function computeIncomeTaxByRegime(
   const isNonIndividual =
     input.taxpayerClassification === 'Non-Individual' ||
     (input.taxpayerSubClassification &&
-      ['corporation_regular', 'corporation_msme', 'opc', 'partnership', 'gpp', 'cooperative'].includes(
+      ['corporation_regular', 'corporation_msme', 'opc', 'partnership', 'gpp', 'cooperative', 'non_profit_mixed', 'ecozone'].includes(
         input.taxpayerSubClassification,
       )) ||
     (input.incomeTaxRegime && input.incomeTaxRegime.startsWith('corp_'));
@@ -517,7 +517,7 @@ export function computeIncomeTaxByRegime(
   // ============================================================================
   const subClass: TaxpayerSubClassification =
     input.taxpayerSubClassification &&
-    ['corporation_regular', 'corporation_msme', 'opc', 'partnership', 'gpp', 'cooperative'].includes(
+    ['corporation_regular', 'corporation_msme', 'opc', 'partnership', 'gpp', 'cooperative', 'non_profit_mixed', 'ecozone'].includes(
       input.taxpayerSubClassification,
     )
       ? input.taxpayerSubClassification
@@ -564,8 +564,8 @@ export function computeIncomeTaxByRegime(
     };
   }
 
-  // 2. Special 5% Gross Income Earned (PEZA / Special Rate Corporation — 1702-MX)
-  if (input.incomeTaxRegime === 'corp_special_5') {
+  // 2. Special 5% Gross Income Earned (PEZA / SBMA / Ecozone Corporation — 1702-MX)
+  if (input.incomeTaxRegime === 'corp_special_5' || (subClass === 'ecozone' && !input.incomeTaxRegime)) {
     const specialTaxDue = totalGrossIncome * 0.05;
     return {
       classification,
@@ -655,7 +655,7 @@ export function computeIncomeTaxByRegime(
     netIncomeTaxPayable: Math.max(0, totalIncomeTaxDue - taxCreditsApplied),
     isExemptFromPercentageTax: false,
     applicableQuarterlyForm: '1702Q',
-    applicableAnnualForm: '1702-RT',
+    applicableAnnualForm: subClass === 'non_profit_mixed' || subClass === 'ecozone' ? '1702-MX' : '1702-RT',
   };
 }
 
@@ -828,7 +828,7 @@ export function resolveBusinessWorkflow(
     rawClass.toLowerCase().includes('partnership') ||
     rawClass.toLowerCase().includes('opc') ||
     (entity?.taxpayerSubClassification !== undefined &&
-      ['corporation_regular', 'corporation_msme', 'domestic_corp', 'msme_corp', 'opc', 'partnership', 'gpp', 'cooperative'].includes(
+      ['corporation_regular', 'corporation_msme', 'domestic_corp', 'msme_corp', 'opc', 'partnership', 'gpp', 'cooperative', 'non_profit_mixed', 'ecozone'].includes(
         entity.taxpayerSubClassification,
       )) ||
     (entity?.incomeTaxRegime !== undefined && entity.incomeTaxRegime.startsWith('corp_'));
@@ -891,6 +891,8 @@ export function resolveBusinessWorkflow(
       ].includes(entity.incomeTaxRegime)
     ) {
       incomeTaxRegime = entity.incomeTaxRegime;
+    } else if (subClassification === 'ecozone') {
+      incomeTaxRegime = 'corp_special_5';
     } else if (subClassification === 'corporation_regular') {
       incomeTaxRegime = entity?.deductionMethod === 'osd_40' ? 'corp_25_osd' : 'corp_25_regular';
     } else {
@@ -962,10 +964,12 @@ export function resolveBusinessWorkflow(
 
   const annualItrForm: '1701' | '1701A' | '1702-RT' | '1702-EX' | '1702-MX' =
     classification === 'Non-Individual'
-      ? incomeTaxRegime === 'corp_gpp_exempt'
-        ? '1702-EX'
-        : incomeTaxRegime === 'corp_special_5'
-          ? '1702-MX'
+      ? subClassification === 'non_profit_mixed' ||
+        subClassification === 'ecozone' ||
+        incomeTaxRegime === 'corp_special_5'
+        ? '1702-MX'
+        : incomeTaxRegime === 'corp_gpp_exempt'
+          ? '1702-EX'
           : '1702-RT'
       : (incomeTaxRegime === '8_percent_flat' || incomeTaxRegime === 'graduated_osd') &&
           subClassification !== 'mixed_income'

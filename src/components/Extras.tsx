@@ -768,6 +768,8 @@ export function Extras() {
                         <option value="partnership">Taxable General Partnership</option>
                         <option value="gpp">General Professional Partnership (GPP — Tax Exempt 1702-EX)</option>
                         <option value="cooperative">Exempt Cooperative / Non-Stock Non-Profit (1702-EX)</option>
+                        <option value="non_profit_mixed">Exempt / Non-Profit Corp with Regular Income (Mixed — 1702-MX)</option>
+                        <option value="ecozone">PEZA / SBMA / BOI / Ecozone Corp (5% GIE — 1702-MX)</option>
                       </>
                     )}
                   </select>
@@ -833,7 +835,7 @@ export function Extras() {
                         <option value="corp_25_regular">25% Regular Corporate Income Tax (RCIT) + Itemized</option>
                         <option value="corp_25_osd">25% Regular Corporate Income Tax (RCIT) + 40% OSD</option>
                         <option value="corp_gpp_exempt">0% Tax Exempt (GPP / Exempt Cooperative — Form 1702-EX)</option>
-                        <option value="corp_special_5">5% Special Rate on Gross Income Earned (PEZA — Form 1702-MX)</option>
+                        <option value="corp_special_5">5% Special Rate on Gross Income Earned (PEZA / SBMA / Ecozone — Form 1702-MX)</option>
                       </>
                     )}
                   </select>
@@ -1583,8 +1585,9 @@ export function Extras() {
                         <option value="opc">One Person Corporation (OPC)</option>
                         <option value="partnership">Taxable Partnership</option>
                         <option value="gpp">General Professional Partnership (GPP)</option>
-                        <option value="cooperative">Exempt Cooperative</option>
-                        <option value="ecozone">PEZA / BOI Ecozone Enterprise (5% GIE)</option>
+                        <option value="cooperative">Exempt Cooperative / Non-Stock Non-Profit (1702-EX)</option>
+                        <option value="non_profit_mixed">Exempt / Non-Profit Corp with Regular Income (Mixed — 1702-MX)</option>
+                        <option value="ecozone">PEZA / SBMA / BOI / Ecozone Corp (5% GIE — 1702-MX)</option>
                       </>
                     )}
                   </select>
@@ -1638,7 +1641,7 @@ export function Extras() {
                         <option value="corp_25_regular">25% Regular RCIT + Itemized (Form 1702-RT)</option>
                         <option value="corp_25_osd">25% Regular RCIT + 40% OSD (Form 1702-RT)</option>
                         <option value="corp_gpp_exempt">0% Tax Exempt — GPP / Coop (BIR Form 1702-EX)</option>
-                        <option value="corp_special_5">5% Special Rate — PEZA / GIE (BIR Form 1702-MX)</option>
+                        <option value="corp_special_5">5% Special Rate — PEZA / SBMA / Ecozone GIE (BIR Form 1702-MX)</option>
                       </>
                     )}
                   </select>

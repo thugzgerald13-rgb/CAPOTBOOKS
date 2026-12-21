@@ -44,9 +44,9 @@ type TaxpayerProfile = {
 
 const TAXPAYER_FIELDS = [
   { key: 'taxpayer_classification', label: 'Taxpayer classification', options: [['Individual','Individual'],['Non-Individual','Non-Individual']] },
-  { key: 'taxpayer_sub_classification', label: 'Sub-classification', options: [['sole_proprietor','Sole Proprietor'],['professional','Professional'],['mixed_income','Mixed Income'],['corporation_regular','Regular Corporation'],['corporation_msme','MSME Corporation'],['domestic_corp','Domestic Corporation'],['msme_corp','MSME Corporation'],['opc','One Person Corporation'],['partnership','Partnership'],['gpp','General Professional Partnership'],['cooperative','Cooperative']] },
+  { key: 'taxpayer_sub_classification', label: 'Sub-classification', options: [['sole_proprietor','Sole Proprietor'],['professional','Professional'],['mixed_income','Mixed Income'],['corporation_regular','Regular Corporation'],['corporation_msme','MSME Corporation'],['domestic_corp','Domestic Corporation'],['msme_corp','MSME Corporation'],['opc','One Person Corporation'],['partnership','Partnership'],['gpp','General Professional Partnership'],['cooperative','Cooperative'],['non_profit_mixed','Exempt / Non-Profit Corp (Mixed — 1702-MX)'],['ecozone','PEZA / SBMA / Ecozone Corp (5% GIE — 1702-MX)']] },
   { key: 'vat_registration_type', label: 'VAT / business tax registration', options: [['vat','VAT Registered'],['non-vat','Non-VAT'],['exempt','VAT Exempt'],['zero-rated','Zero-Rated']] },
-  { key: 'income_tax_regime', label: 'Income tax rate / regime', options: [['8_percent_flat','8% Flat Rate'],['graduated_itemized','Graduated – Itemized'],['graduated_osd','Graduated – 40% OSD'],['corp_20_msme','20% Corporate – MSME'],['corp_20_osd','20% Corporate – MSME OSD'],['corp_25_regular','25% Regular Corporate'],['corp_25_osd','25% Corporate – OSD'],['corp_gpp_exempt','GPP / Cooperative Exempt'],['corp_special_5','5% Special GIE']] },
+  { key: 'income_tax_regime', label: 'Income tax rate / regime', options: [['8_percent_flat','8% Flat Rate'],['graduated_itemized','Graduated – Itemized'],['graduated_osd','Graduated – 40% OSD'],['corp_20_msme','20% Corporate – MSME'],['corp_20_osd','20% Corporate – MSME OSD'],['corp_25_regular','25% Regular Corporate'],['corp_25_osd','25% Corporate – OSD'],['corp_gpp_exempt','GPP / Cooperative Exempt'],['corp_special_5','5% Special GIE (PEZA / SBMA / Ecozone)']] },
   { key: 'deduction_method', label: 'Deduction method', options: [['itemized','Itemized'],['osd','OSD'],['osd_40','40% OSD'],['none','None'],['none_8_percent','None – 8% Flat']] },
   { key: 'taxpayer_tier', label: 'Taxpayer tier', options: [['micro','Micro'],['small','Small'],['medium','Medium'],['large','Large']] },
   { key: 'industry', label: 'Industry type', options: [['retail','Retail / Trading'],['general-services','General Services'],['manufacturing','Manufacturing'],['construction','Construction']] },
@@ -118,7 +118,7 @@ function buildTaxpayerTestCandidate(base: TaxpayerProfile, fieldKey: string, val
   };
 
   const individualSubClasses = ['sole_proprietor', 'professional', 'mixed_income'];
-  const corporateSubClasses = ['corporation_regular', 'corporation_msme', 'domestic_corp', 'msme_corp', 'opc', 'partnership', 'gpp', 'cooperative'];
+  const corporateSubClasses = ['corporation_regular', 'corporation_msme', 'domestic_corp', 'msme_corp', 'opc', 'partnership', 'gpp', 'cooperative', 'non_profit_mixed', 'ecozone'];
 
   switch (fieldKey) {
     case 'taxpayer_classification':
@@ -133,9 +133,11 @@ function buildTaxpayerTestCandidate(base: TaxpayerProfile, fieldKey: string, val
         ? 'graduated_itemized'
         : value === 'gpp' || value === 'cooperative'
           ? 'corp_gpp_exempt'
-          : value === 'corporation_regular'
-            ? 'corp_25_regular'
-            : 'corp_20_msme';
+          : value === 'ecozone'
+            ? 'corp_special_5'
+            : value === 'corporation_regular'
+              ? 'corp_25_regular'
+              : 'corp_20_msme';
       break;
     case 'vat_registration_type':
       candidate.vatRegistrationType = value;
@@ -147,9 +149,11 @@ function buildTaxpayerTestCandidate(base: TaxpayerProfile, fieldKey: string, val
         candidate.taxpayerClassification = 'Non-Individual';
         candidate.taxpayerSubClassification = value === 'corp_gpp_exempt'
           ? 'gpp'
-          : value.startsWith('corp_25')
-            ? 'corporation_regular'
-            : 'corporation_msme';
+          : value === 'corp_special_5'
+            ? 'ecozone'
+            : value.startsWith('corp_25')
+              ? 'corporation_regular'
+              : 'corporation_msme';
       } else {
         candidate.taxpayerClassification = 'Individual';
         candidate.taxpayerSubClassification = 'sole_proprietor';

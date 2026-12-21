@@ -241,7 +241,9 @@ export type TaxpayerSubClassification =
   | 'opc'
   | 'partnership'
   | 'gpp'
-  | 'cooperative';
+  | 'cooperative'
+  | 'non_profit_mixed'
+  | 'ecozone';
 
 /** EOPT Act (RA 11976) Taxpayer Size Classification based on Gross Sales. */
 export type TaxpayerSizeTier = 'micro' | 'small' | 'medium' | 'large';
