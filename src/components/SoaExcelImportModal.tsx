@@ -13,6 +13,7 @@ export interface SoaExcelImportModalProps {
 }
 
 type SoaLegendCode = 'RF' | 'SF' | 'OS' | 'OI' | 'AR' | 'MS' | 'PD' | string;
+type PdTreatment = 'payment_only' | 'income' | 'advance';
 
 interface ParsedSoaSheetMeta {
   sheetName: string;
@@ -46,6 +47,12 @@ interface ParsedSoaInvoice {
   vatType: string;
   status: 'Outstanding' | 'Partial' | 'Paid';
   description: string;
+  hasPdCharge: boolean;
+  pdBaseAmount: number;
+  pdVatAmount: number;
+  pdTreatment: PdTreatment;
+  pdAutoReason?: string;
+  pdRawDescriptions: string[];
   isDuplicate: boolean;
   selected: boolean;
 }
@@ -124,10 +131,193 @@ function findMatchingTinCustomer(
   return undefined;
 }
 
+
+function applyPdTreatment(inv: ParsedSoaInvoice, treatment: PdTreatment): ParsedSoaInvoice {
+  if (!inv.hasPdCharge) return inv;
+  const base = round2(inv.pdBaseAmount);
+  const vat = round2(inv.pdVatAmount);
+  const totalPd = round2(base + vat);
+  const labelText = inv.pdRawDescriptions.length > 0 ? inv.pdRawDescriptions.join('; ') : 'Settled Payment';
+
+  if (treatment === 'income') {
+    const lineItems: BillingInvoiceLineItem[] = (inv.pdRawDescriptions.length > 0 ? inv.pdRawDescriptions : ['Settled Fee']).map((d, idx) => ({
+      id: `li_pd_inc_${inv.invoiceNo}_${idx}`,
+      description: `[PD-Income] ${d}`,
+      qty: 1,
+      unitPrice: idx === 0 ? base : 0,
+      amount: idx === 0 ? base : 0,
+      natureBilling: 'Income',
+      lineKind: 'fee',
+    }));
+    const status: ParsedSoaInvoice['status'] =
+      inv.paymentAmount >= totalPd - 0.004 && totalPd > 0 ? 'Paid' : inv.paymentAmount > 0 ? 'Partial' : 'Outstanding';
+    return {
+      ...inv,
+      pdTreatment: 'income',
+      netOfVat: base,
+      outputTax: vat,
+      advancesAmount: 0,
+      grossAmount: totalPd,
+      vatType: vat > 0 ? 'VAT' : 'Non-VAT',
+      status,
+      lineItems,
+      description: `[PD-Income] ${labelText}`.slice(0, 220),
+    };
+  }
+
+  if (treatment === 'advance') {
+    const lineItems: BillingInvoiceLineItem[] = [
+      {
+        id: `li_pd_adv_${inv.invoiceNo}`,
+        description: `[PD-Advance] ${labelText}`,
+        qty: 1,
+        unitPrice: totalPd,
+        amount: totalPd,
+        natureBilling: 'Advances',
+        lineKind: 'client_advance',
+      },
+    ];
+    const status: ParsedSoaInvoice['status'] =
+      inv.paymentAmount >= totalPd - 0.004 && totalPd > 0 ? 'Paid' : inv.paymentAmount > 0 ? 'Partial' : 'Outstanding';
+    return {
+      ...inv,
+      pdTreatment: 'advance',
+      netOfVat: 0,
+      outputTax: 0,
+      advancesAmount: totalPd,
+      grossAmount: totalPd,
+      vatType: 'Exempt',
+      status,
+      lineItems,
+      description: `[PD-Advance] ${labelText}`.slice(0, 220),
+    };
+  }
+
+  // Default: payment_only — NEVER automatically booked as income or Output VAT
+  const settleAmt = round2(inv.paymentAmount > 0 ? inv.paymentAmount : totalPd);
+  const lineItems: BillingInvoiceLineItem[] = [
+    {
+      id: `li_pd_pay_${inv.invoiceNo}`,
+      description: `[PD-Payment Only] ${labelText}`,
+      qty: 1,
+      unitPrice: settleAmt,
+      amount: settleAmt,
+      natureBilling: 'Advances',
+      lineKind: 'client_advance',
+    },
+  ];
+  return {
+    ...inv,
+    pdTreatment: 'payment_only',
+    netOfVat: 0,
+    outputTax: 0,
+    advancesAmount: 0,
+    grossAmount: settleAmt,
+    vatType: 'Exempt',
+    status: 'Paid',
+    lineItems,
+    description: `[PD-Payment Only] ${labelText}`.slice(0, 220),
+  };
+}
+
+
+const MONTH_YEAR_RE = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s*[-/]?\s*\d{2,4}\b/gi;
+const ADVANCE_DESC_RE = /\b(bir|sss|phic|philhealth|hdmf|pag[\s-]?ibig|sec|dti|permit|mayor|barangay|penalty|penalties|surcharge|compromise|advance|reimburs|tax payment|withholding)\b/i;
+
+const normalizeDescPattern = (s: string): string =>
+  String(s || '')
+    .replace(/^\[[A-Z0-9-]+\]\s*/i, '')
+    .replace(MONTH_YEAR_RE, '<period>')
+    .replace(/\d+/g, '#')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+
+function inferPdTreatmentFromHistory(
+  pdInv: ParsedSoaInvoice,
+  sheetNonPdInvoices: ParsedSoaInvoice[],
+  existingClientInvoices: BillingInvoice[],
+): { treatment: PdTreatment; reason: string } {
+  const descJoined = pdInv.pdRawDescriptions.join(' ').trim();
+  const pdPattern = normalizeDescPattern(descJoined);
+  const pdBase = round2(pdInv.pdBaseAmount);
+  const custKey = normalizeMatchKey(pdInv.customerName);
+
+  // Build unified history of prior invoices for this customer (sheet + saved Billing history)
+  type HistEntry = { kind: 'income' | 'advance'; pattern: string; baseAmount: number; hasVat: boolean };
+  const history: HistEntry[] = [];
+
+  for (const prev of sheetNonPdInvoices) {
+    if (normalizeMatchKey(prev.customerName) !== custKey) continue;
+    const isAdv = prev.advancesAmount > 0 && prev.netOfVat <= 0;
+    history.push({
+      kind: isAdv ? 'advance' : 'income',
+      pattern: normalizeDescPattern(prev.description),
+      baseAmount: round2(isAdv ? prev.advancesAmount : prev.netOfVat),
+      hasVat: prev.outputTax > 0,
+    });
+  }
+
+  for (const saved of existingClientInvoices) {
+    if (normalizeMatchKey(saved.customerName) !== custKey) continue;
+    const savedLines = Array.isArray(saved.lineItems) ? saved.lineItems : [];
+    const hasAdvLine = savedLines.some((li) => li.natureBilling === 'Advances' || li.lineKind === 'client_advance');
+    const isAdv = hasAdvLine && Number(saved.netOfVat || 0) <= 0;
+    history.push({
+      kind: isAdv ? 'advance' : 'income',
+      pattern: normalizeDescPattern(saved.description || savedLines.map((l) => l.description).join(' ')),
+      baseAmount: round2(isAdv ? Number(saved.amount || 0) : Number(saved.netOfVat || saved.amount || 0)),
+      hasVat: Number(saved.outputTax || 0) > 0,
+    });
+  }
+
+  // 1. Explicit advance keywords (BIR/SSS/PHIC/HDMF/SEC/DTI/Permit/Penalties) -> Client Advance
+  if (ADVANCE_DESC_RE.test(descJoined) && pdInv.pdVatAmount <= 0) {
+    return { treatment: 'advance', reason: 'Auto: advance/gov keyword' };
+  }
+
+  // 2. Match previous invoices by normalized description pattern (e.g. "<period>" retainer) or exact base amount
+  if (history.length > 0) {
+    const patternMatches = pdPattern
+      ? history.filter((h) => h.pattern && (h.pattern === pdPattern || h.pattern.includes(pdPattern) || pdPattern.includes(h.pattern)))
+      : [];
+    if (patternMatches.length > 0) {
+      const incCount = patternMatches.filter((h) => h.kind === 'income').length;
+      const advCount = patternMatches.length - incCount;
+      const winner: PdTreatment = incCount >= advCount ? 'income' : 'advance';
+      return { treatment: winner, reason: `Auto: matched prev. ${winner === 'income' ? 'Income' : 'Advance'} (${Math.max(incCount, advCount)}x)` };
+    }
+
+    const amtMatches = pdBase > 0 ? history.filter((h) => Math.abs(h.baseAmount - pdBase) < 0.01) : [];
+    if (amtMatches.length > 0) {
+      const incCount = amtMatches.filter((h) => h.kind === 'income').length;
+      const advCount = amtMatches.length - incCount;
+      const winner: PdTreatment = incCount >= advCount ? 'income' : 'advance';
+      return { treatment: winner, reason: `Auto: matched prev. amount (${winner === 'income' ? 'Income' : 'Advance'})` };
+    }
+  }
+
+  // 3. Explicit paired VAT line on PD invoice -> Income
+  if (pdInv.pdVatAmount > 0) {
+    return { treatment: 'income', reason: 'Auto: paired VAT line' };
+  }
+
+  // 4. Fallback to what this customer's invoices are mostly recorded as
+  if (history.length > 0) {
+    const incTotal = history.filter((h) => h.kind === 'income').length;
+    const advTotal = history.length - incTotal;
+    const winner: PdTreatment = incTotal >= advTotal ? 'income' : 'advance';
+    return { treatment: winner, reason: `Auto: mostly ${winner === 'income' ? 'Income' : 'Advance'} (${Math.max(incTotal, advTotal)}/${history.length})` };
+  }
+
+  return { treatment: 'payment_only', reason: 'Auto: no prior history' };
+}
+
 function parseSoaWorkbook(
   workbook: XLSX.WorkBook,
   existingInvoiceNos: Set<string>,
   customerLibrary: TinEntry[],
+  existingBillingInvoices: BillingInvoice[],
 ): { sheets: ParsedSoaSheetMeta[]; invoices: ParsedSoaInvoice[]; legend: Record<string, string> } {
   const sheets: ParsedSoaSheetMeta[] = [];
   const invoices: ParsedSoaInvoice[] = [];
@@ -291,6 +481,11 @@ function parseSoaWorkbook(
           vatType: 'Non-VAT',
           status: 'Outstanding',
           description: '',
+          hasPdCharge: false,
+          pdBaseAmount: 0,
+          pdVatAmount: 0,
+          pdTreatment: 'payment_only',
+          pdRawDescriptions: [],
           isDuplicate,
           selected: !isDuplicate,
         });
@@ -313,6 +508,18 @@ function parseSoaWorkbook(
           });
         }
         if (isPaymentOnly) continue;
+        // PD row with AMOUNT > 0: capture charge details for explicit user classification
+        // (defaults to 'payment_only' so PD rows are NEVER automatically booked as income).
+        if (rawType === 'PD' && amt > 0) {
+          grp.hasPdCharge = true;
+          if (isVatLine(desc)) {
+            grp.pdVatAmount = round2(grp.pdVatAmount + amt);
+          } else {
+            grp.pdBaseAmount = round2(grp.pdBaseAmount + amt);
+            if (desc) grp.pdRawDescriptions.push(desc);
+          }
+          continue;
+        }
       }
 
       if (isVatLine(desc)) {
@@ -362,7 +569,21 @@ function parseSoaWorkbook(
       }
     }
 
-    for (const inv of grouped.values()) {
+    const allGrouped = Array.from(grouped.values());
+    const sheetNonPdInvoices = allGrouped.filter(
+      (g) => !g.hasPdCharge || g.netOfVat > 0 || g.advancesAmount > 0 || g.outputTax > 0
+    );
+
+    for (const rawInvObj of allGrouped) {
+      const hasNonPdCharges = rawInvObj.netOfVat > 0 || rawInvObj.advancesAmount > 0 || rawInvObj.outputTax > 0;
+      let inv = rawInvObj;
+      if (rawInvObj.hasPdCharge && !hasNonPdCharges) {
+        const inferred = inferPdTreatmentFromHistory(rawInvObj, sheetNonPdInvoices, existingBillingInvoices);
+        inv = {
+          ...applyPdTreatment(rawInvObj, inferred.treatment),
+          pdAutoReason: inferred.reason,
+        };
+      }
       if (inv.grossAmount <= 0 && inv.paymentAmount <= 0) continue;
       if (inv.outputTax > 0) inv.vatType = 'VAT';
       else if (inv.types.includes('AR') && inv.netOfVat <= 0) inv.vatType = 'Exempt';
@@ -406,7 +627,7 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
     try {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array', cellDates: true });
-      const parsed = parseSoaWorkbook(wb, existingInvoiceNos, currentClient?.tinLibrary?.customers || []);
+      const parsed = parseSoaWorkbook(wb, existingInvoiceNos, currentClient?.tinLibrary?.customers || [], currentClient?.billingInvoices || []);
       if (parsed.invoices.length === 0) {
         setError('No invoice or account activity rows found. Check that the sheet contains DATE, TYPE, INVOICE, DESCRIPTION, and AMOUNT columns.');
         setSheets([]);
@@ -642,7 +863,27 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
                         )}
                       </td>
                       <td className="px-2 py-2 max-w-[180px] truncate" title={`${r.customerName} — ${r.customerAddress}`}>{r.customerName}</td>
-                      <td className="px-2 py-2 font-mono text-[10px]">{r.types.join(', ')}</td>
+                      <td className="px-2 py-2 font-mono text-[10px]">
+                        <div>{r.types.join(', ')}</div>
+                        {r.hasPdCharge && !r.isDuplicate && (
+                          <select
+                            value={r.pdTreatment}
+                            onChange={(e) => {
+                              const nextMode = e.target.value as PdTreatment;
+                              setRows((prev) => prev.map((x, i) => (i === idx ? { ...applyPdTreatment(x, nextMode), pdAutoReason: 'Manual override' } : x)));
+                            }}
+                            className="mt-1 font-sans text-[10px] font-semibold rounded border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 px-1.5 py-0.5"
+                            title="Auto-classified from previous invoices; click to override"
+                          >
+                            <option value="payment_only">Payment Only (Not Income)</option>
+                            <option value="income">Record as Income</option>
+                            <option value="advance">Client Advance</option>
+                          </select>
+                        )}
+                        {r.hasPdCharge && r.pdAutoReason && !r.isDuplicate && (
+                          <div className="font-sans text-[9px] text-slate-500 dark:text-slate-400 mt-0.5">{r.pdAutoReason}</div>
+                        )}
+                      </td>
                       <td className="px-2 py-2 text-right font-mono tabular-nums">{peso(r.netOfVat)}</td>
                       <td className="px-2 py-2 text-right font-mono tabular-nums">{peso(r.outputTax)}</td>
                       <td className="px-2 py-2 text-right font-mono tabular-nums">{peso(r.advancesAmount)}</td>
