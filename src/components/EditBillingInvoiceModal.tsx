@@ -28,7 +28,8 @@ const isAdvanceLine = (li: BillingInvoiceLineItem): boolean =>
   li.natureBilling === 'Advances' || li.lineKind === 'client_advance';
 
 export function EditBillingInvoiceModal({ invoice, onClose, onSaved }: EditBillingInvoiceModalProps) {
-  const { currentClient, saveBillingInvoice, showToast } = useAccounting();
+  const { currentClient, saveBillingInvoice, deleteBillingInvoice, showToast } = useAccounting();
+  const isCasMode = currentClient?.booksMode === 'cas';
 
   const [invoiceNo, setInvoiceNo] = useState('');
   const [date, setDate] = useState('');
@@ -41,12 +42,14 @@ export function EditBillingInvoiceModal({ invoice, onClose, onSaved }: EditBilli
   const [discountPercent, setDiscountPercent] = useState('0');
   const [description, setDescription] = useState('');
   const [lines, setLines] = useState<EditableLine[]>([]);
+  const [amendmentReason, setAmendmentReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!invoice) return;
     setError('');
+    setAmendmentReason('');
     setInvoiceNo(invoice.invoiceNo || '');
     setDate(invoice.date || '');
     setDueDate(invoice.dueDate || invoice.date || '');
@@ -200,15 +203,34 @@ export function EditBillingInvoiceModal({ invoice, onClose, onSaved }: EditBilli
       status: nextStatus,
     };
 
+    if (isCasMode && !amendmentReason.trim()) {
+      setError('Reason for amendment is required in BIR CAS append-only mode.');
+      return;
+    }
+
     setSaving(true);
     setError('');
     try {
-      await saveBillingInvoice(invoice.id, updated);
-      showToast(`Invoice ${cleanInvNo} updated.`);
-      onSaved?.(updated);
+      if (isCasMode) {
+        const reasonText = `Amended & re-issued: ${amendmentReason.trim()}`;
+        await deleteBillingInvoice(invoice.id, reasonText);
+        const amendedId = `inv_amend_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const amendedInvoice: BillingInvoice = {
+          ...updated,
+          id: amendedId,
+          parentInvoiceId: invoice.id,
+        };
+        await saveBillingInvoice(amendedId, amendedInvoice);
+        showToast(`Original invoice voided into CAS audit trail and re-issued as ${cleanInvNo}.`);
+        onSaved?.(amendedInvoice);
+      } else {
+        await saveBillingInvoice(invoice.id, updated);
+        showToast(`Invoice ${cleanInvNo} updated.`);
+        onSaved?.(updated);
+      }
       onClose();
     } catch (err) {
-      setError(`Unable to update invoice: ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Unable to ${isCasMode ? 'amend and re-issue' : 'update'} invoice: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setSaving(false);
     }
@@ -217,6 +239,14 @@ export function EditBillingInvoiceModal({ invoice, onClose, onSaved }: EditBilli
   return (
     <Modal open={!!invoice} onClose={onClose} title={`Edit Invoice ${invoice?.invoiceNo || ''}`} maxWidth="max-w-4xl">
       <form onSubmit={handleSave} className="space-y-4">
+        {isCasMode && (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div>
+              <strong>BIR CAS Append-Only Mode:</strong> Saving will void the original invoice into the immutable audit trail and issue a new amended record—never overwriting the posted row in place.
+            </div>
+          </div>
+        )}
         {error && (
           <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -439,6 +469,22 @@ export function EditBillingInvoiceModal({ invoice, onClose, onSaved }: EditBilli
           </div>
         </div>
 
+        {isCasMode && (
+          <div>
+            <label className="form-label">
+              Reason for Amendment <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="text"
+              value={amendmentReason}
+              onChange={(e) => setAmendmentReason(e.target.value)}
+              placeholder="e.g., Corrected line item amount / updated customer TIN"
+              required
+              className="form-input"
+            />
+          </div>
+        )}
+
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-700">
           <button
             type="button"
@@ -452,7 +498,7 @@ export function EditBillingInvoiceModal({ invoice, onClose, onSaved }: EditBilli
             disabled={saving}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold shadow-sm"
           >
-            <Save className="w-3.5 h-3.5" /> {saving ? 'Saving…' : 'Save Changes'}
+            <Save className="w-3.5 h-3.5" /> {saving ? (isCasMode ? 'Amending…' : 'Saving…') : (isCasMode ? 'Void Original & Re-issue' : 'Save Changes')}
           </button>
         </div>
       </form>
