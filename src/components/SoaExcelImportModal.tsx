@@ -242,7 +242,11 @@ function parseSoaWorkbook(
       if (!dt && !rawType && !rawInv && !desc && payAmt === 0 && amt === 0) continue;
       if (/^balance\s+forwarded$/i.test(desc) || /^total$/i.test(desc)) continue;
 
-      const isPayment = rawType === 'PD' || (payAmt > 0 && amt === 0);
+      // A row with TYPE='PD' AND AMOUNT > 0 (e.g. a paid retainer/VAT row in an SOA)
+      // represents BOTH a billed charge (must be recorded as income/VAT so revenue is not
+      // underdeclared) AND a settled payment. Only treat a row as payment-only when amt === 0.
+      const isPaymentOnly = (rawType === 'PD' && amt === 0) || (payAmt > 0 && amt === 0);
+      const hasInlinePayment = payAmt > 0 || (rawType === 'PD' && amt > 0);
       let invKey = '';
       let invoiceNo = rawInv;
 
@@ -252,7 +256,7 @@ function parseSoaWorkbook(
       } else if (isVatLine(desc) && lastInvoiceKey) {
         invKey = lastInvoiceKey;
         invoiceNo = grouped.get(lastInvoiceKey)?.invoiceNo || '';
-      } else if (isPayment && lastInvoiceKey) {
+      } else if (isPaymentOnly && lastInvoiceKey) {
         invKey = lastInvoiceKey;
         invoiceNo = grouped.get(lastInvoiceKey)?.invoiceNo || '';
       } else {
@@ -293,7 +297,7 @@ function parseSoaWorkbook(
       if (dt && dt < grp.date) grp.date = dt;
       if (rawType && !grp.types.includes(rawType)) grp.types.push(rawType);
 
-      if (isPayment) {
+      if (hasInlinePayment) {
         const pVal = payAmt > 0 ? payAmt : amt;
         if (pVal > 0) {
           grp.paymentAmount = round2(grp.paymentAmount + pVal);
@@ -305,7 +309,7 @@ function parseSoaWorkbook(
             reference: rawReceipt || desc || undefined,
           });
         }
-        continue;
+        if (isPaymentOnly) continue;
       }
 
       if (isVatLine(desc)) {
