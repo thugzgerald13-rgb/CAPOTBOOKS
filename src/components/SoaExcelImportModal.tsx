@@ -70,29 +70,44 @@ const DEFAULT_LEGEND_LABELS: Record<string, string> = {
 const round2 = (n: number) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
 const peso = (n: number) => `₱${(Number(n) || 0).toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+function toSafeIsoDate(y: number, m: number, d: number): string {
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return '';
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return '';
+  const maxDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const safeDay = Math.min(d, maxDay);
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(safeDay).padStart(2, '0')}`;
+}
+
 function parseExcelDate(val: unknown): string {
   if (val instanceof Date && !Number.isNaN(val.getTime())) {
-    const y = val.getFullYear();
-    const m = String(val.getMonth() + 1).padStart(2, '0');
-    const d = String(val.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return toSafeIsoDate(val.getFullYear(), val.getMonth() + 1, val.getDate());
   }
   if (typeof val === 'number' && val > 20000 && val < 80000) {
     const epoch = new Date(Date.UTC(1899, 11, 30));
     epoch.setUTCDate(epoch.getUTCDate() + Math.floor(val));
-    return epoch.toISOString().slice(0, 10);
+    return toSafeIsoDate(epoch.getUTCFullYear(), epoch.getUTCMonth() + 1, epoch.getUTCDate());
   }
   const s = String(val ?? '').trim();
   if (!s) return '';
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) return toSafeIsoDate(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
-    const y = parsed.getFullYear();
-    const m = String(parsed.getMonth() + 1).padStart(2, '0');
-    const d = String(parsed.getDate()).padStart(2, '0');
-    return `${y}-${m}-${d}`;
+    return toSafeIsoDate(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
   }
   return '';
+}
+
+function formatImportError(err: unknown): string {
+  if (!err) return 'Unknown error';
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'object') {
+    const e = err as Record<string, unknown>;
+    const parts = [e.message, e.details, e.hint, e.code ? `(${e.code})` : ''].filter(Boolean).map(String);
+    if (parts.length > 0) return parts.join(' — ');
+    try { return JSON.stringify(err); } catch { /* ignore */ }
+  }
+  return String(err);
 }
 
 function parseAmount(val: unknown): number {
@@ -352,14 +367,30 @@ function parseSoaWorkbook(
       const rowText = row.map((c) => String(c ?? '').trim());
       const lowerText = rowText.map((s) => s.toLowerCase());
 
-      // Detect "Bill To:" label and capture customer name + next row address
+      // Detect "Bill To:" label and capture customer name + next row address (bounded to left columns)
       const billToIdx = lowerText.findIndex((s) => s === 'bill to:' || s === 'bill to');
       if (billToIdx >= 0) {
-        const nameCell = rowText.slice(billToIdx + 1).find((s) => s.length > 0 && !/statement|client id/i.test(s));
-        if (nameCell && !customerName) customerName = nameCell;
-        const nextRow = (rows[r + 1] || []).map((c) => String(c ?? '').trim());
-        const addrCell = nextRow.slice(billToIdx + 1).find((s) => s.length > 0 && !/statement|client id|^\d{1,5}$/i.test(s));
-        if (addrCell && !customerAddress) customerAddress = addrCell;
+        const maxBillCol = Math.min(row.length, billToIdx + 5);
+        for (let c = billToIdx + 1; c < maxBillCol; c++) {
+          const rawCell = row[c];
+          if (rawCell instanceof Date) continue;
+          const s = rowText[c];
+          if (s && !/statement|client id|gmt[+-]|^(RF|SF|OS|OI|AR|MS|PD)$/i.test(s)) {
+            if (!customerName) customerName = s;
+            break;
+          }
+        }
+        const nextRowRaw = rows[r + 1] || [];
+        const nextRow = nextRowRaw.map((c) => String(c ?? '').trim());
+        const maxAddrCol = Math.min(nextRow.length, billToIdx + 5);
+        for (let c = billToIdx + 1; c < maxAddrCol; c++) {
+          if (nextRowRaw[c] instanceof Date) continue;
+          const s = nextRow[c];
+          if (s && s.length > 3 && !/statement|client id|gmt[+-]|^\d{1,5}$|^(RF|SF|OS|OI|AR|MS|PD)$/i.test(s)) {
+            if (!customerAddress) customerAddress = s;
+            break;
+          }
+        }
       }
 
       // Detect Statement Date / Client ID / Balance Due
@@ -405,7 +436,7 @@ function parseSoaWorkbook(
     const matchedCustomer = findMatchingTinCustomer(customerLibrary, clientCode, resolvedCustomer);
     const resolvedTin = matchedCustomer?.tin || '';
     const resolvedAddress = customerAddress || matchedCustomer?.address || '';
-    sheets.push({
+    const sheetMeta: ParsedSoaSheetMeta = {
       sheetName,
       customerName: resolvedCustomer,
       customerTin: resolvedTin,
@@ -414,7 +445,8 @@ function parseSoaWorkbook(
       matchedLibraryEntry: !!matchedCustomer,
       statementDate,
       balanceDue,
-    });
+    };
+    const beforeSheetInvoiceCount = invoices.length;
 
     // 2. Group activity rows by Invoice No. (or synthetic standalone payment/unnumbered key)
     const grouped = new Map<string, ParsedSoaInvoice>();
@@ -596,6 +628,9 @@ function parseSoaWorkbook(
       inv.description = inv.lineItems.map((li) => li.description).join('; ').slice(0, 220);
       invoices.push(inv);
     }
+    if (invoices.length > beforeSheetInvoiceCount) {
+      sheets.push(sheetMeta);
+    }
   }
 
   return { sheets, invoices, legend };
@@ -638,7 +673,7 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
       setRows(parsed.invoices);
       setLegend(parsed.legend);
     } catch (err) {
-      setError(`Could not parse Excel file: ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Could not parse Excel file: ${formatImportError(err)}`);
       setSheets([]);
       setRows([]);
     }
@@ -725,7 +760,7 @@ export function SoaExcelImportModal({ open, onClose, onImported }: SoaExcelImpor
       setFileName('');
       onClose();
     } catch (err) {
-      setError(`Import failed: ${err instanceof Error ? err.message : String(err)}`);
+      setError(`Import failed: ${formatImportError(err)}`);
     } finally {
       setImporting(false);
     }

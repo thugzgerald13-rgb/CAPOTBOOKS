@@ -3138,7 +3138,44 @@ export function AccountingProvider({
 
   const saveBillingInvoice = async (id: string, invoice: any) => {
     if (!user || !currentClientId) return;
-    const row = { id: String(id), client_id: currentClientId, date: invoice.date || null, due_date: invoice.dueDate || null, invoice_no: invoice.invoiceNo || '', customer_tin: invoice.customerTin || null, customer_name: invoice.customerName || null, customer_address: invoice.customerAddress || null, customer_email: invoice.customerEmail || null, vat_type: invoice.vatType || null, line_items: Array.isArray(invoice.lineItems) ? invoice.lineItems : [], discount_percent: Number(invoice.discountPercent || 0), template_id: invoice.templateId || null, amount: Number(invoice.amount || 0), net_of_vat: Number(invoice.netOfVat || 0), output_tax: Number(invoice.outputTax || 0), description: invoice.description || null, status: invoice.status || 'Outstanding', payment_type: invoice.paymentType || null, date_paid: invoice.datePaid || null, is_recurring: !!invoice.isRecurring, recurrence_frequency: invoice.recurrenceFrequency || null, next_billing_date: invoice.nextBillingDate || null, parent_invoice_id: invoice.parentInvoiceId || null };
+    const safeDate = (val: any): string | null => {
+      const s = String(val || '').trim().slice(0, 10);
+      const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+      if (!m) return null;
+      const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+      if (y < 1990 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+      const maxD = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+      return `${m[1]}-${m[2]}-${String(Math.min(d, maxD)).padStart(2, '0')}`;
+    };
+    const coreRow = {
+      id: String(id),
+      client_id: currentClientId,
+      date: safeDate(invoice.date),
+      due_date: safeDate(invoice.dueDate),
+      invoice_no: String(invoice.invoiceNo || ''),
+      customer_tin: invoice.customerTin || null,
+      customer_name: invoice.customerName || null,
+      customer_address: invoice.customerAddress || null,
+      vat_type: invoice.vatType || null,
+      amount: Number(invoice.amount || 0),
+      net_of_vat: Number(invoice.netOfVat || 0),
+      output_tax: Number(invoice.outputTax || 0),
+      description: invoice.description || null,
+      status: invoice.status || 'Outstanding',
+      payment_type: invoice.paymentType || null,
+      date_paid: safeDate(invoice.datePaid),
+      is_recurring: !!invoice.isRecurring,
+      recurrence_frequency: invoice.recurrenceFrequency || null,
+      next_billing_date: safeDate(invoice.nextBillingDate),
+      parent_invoice_id: invoice.parentInvoiceId || null,
+    };
+    const row = {
+      ...coreRow,
+      customer_email: invoice.customerEmail || null,
+      line_items: Array.isArray(invoice.lineItems) ? invoice.lineItems : [],
+      discount_percent: Number(invoice.discountPercent || 0),
+      template_id: invoice.templateId || null,
+    };
     const fullRow = {
       ...row,
       amount_paid: Number(invoice.amountPaid || 0),
@@ -3149,9 +3186,12 @@ export function AccountingProvider({
       sc_pwd_discount: Number(invoice.scPwdDiscount || 0),
     };
     let { error } = await supabase.from('billing_invoices').upsert(fullRow, { onConflict: 'id' });
-    if (error && isMissingBillingPartialColumn(error)) {
+    if (error && (isMissingBillingPartialColumn(error) || isMissingOptionalTableOrColumn(error))) {
       writeBillingPartialCache(String(id), invoice);
       ({ error } = await supabase.from('billing_invoices').upsert(row, { onConflict: 'id' }));
+      if (error && isMissingOptionalTableOrColumn(error)) {
+        ({ error } = await supabase.from('billing_invoices').upsert(coreRow, { onConflict: 'id' }));
+      }
     }
     if (error) throw error;
     const prevInv = ((clients[currentClientId]?.billingInvoices || []) as any[]).find(i => String(i.id) === String(id));
