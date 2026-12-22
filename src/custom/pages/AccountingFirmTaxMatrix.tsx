@@ -20,7 +20,6 @@ import {
   CheckCircle2,
   ExternalLink,
   UserCheck,
-  Building2,
   Filter,
   FileSpreadsheet,
   Sparkles,
@@ -611,24 +610,6 @@ export default function AccountingFirmTaxMatrix({ Universal }: AccountingFirmTax
         <section className="card-surface px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 min-w-0">
             {ViewModeSwitcher}
-            <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 pl-2 border-l border-slate-200 dark:border-slate-700">
-              <Building2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span>Viewing single-client calendar for:</span>
-              <select
-                aria-label="Select client for compliance calendar"
-                value={currentClientId || ''}
-                onChange={(e) => {
-                  if (e.target.value) setCurrentClientId(e.target.value);
-                }}
-                className="rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-2.5 py-1 text-xs font-semibold text-slate-900 dark:text-slate-100"
-              >
-                {portfolioClients.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {getClientLegalDisplayName(c) || c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
           </div>
           <Button
             variant="secondary"

@@ -1,13 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { PageHeader } from './ui/PageHeader';
-import { printReportPage } from '../lib/reportPrint';
 import { useAccounting } from '../context/AccountingContext';
 import { usePermission } from '../lib/teamPermissions';
 import { useGranularPermissions } from '../lib/useGranularPermissions';
 import {
-  FileText, Printer, Sparkles, CheckCircle2, AlertCircle, Calendar
+  FileText, Sparkles, CheckCircle2, AlertCircle, Calendar
 } from 'lucide-react';
-import { TaxDeadline, Client } from '../types';
+import { TaxDeadline } from '../types';
 import { getComplianceStatusInfo, estimateBirPenalty, computeComplianceRiskScore } from '../lib/complianceUtils';
 import { resolveBusinessWorkflow, computeBusinessTax, computeIncomeTaxByRegime, getApplicableBirFormCodes } from '../lib/taxEngine';
 import { generateStandardDeadlines } from './BIRForms';
@@ -17,9 +16,8 @@ import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
 export function ComplianceTracker() {
   const { canAction: canComplianceAction, canDropdownOption: canComplianceDropdown } = useGranularPermissions('compliance_tracker');
   const canEdit = usePermission('edit_transactions') && canComplianceAction('edit');
-  const canPrint = usePermission('view_reports') && canComplianceAction('print');
 
-  const { currentClient, currentClientId, setCurrentClientId, clients, businessProfile, activePage, navigateToPage, setBirFormTab, saveTaxDeadlines, ownerClientId } = useAccounting();
+  const { currentClient, currentClientId, setCurrentClientId, businessProfile, activePage, navigateToPage, setBirFormTab, saveTaxDeadlines, ownerClientId } = useAccounting();
 
   const getSimulatedToday = () => {
     const today = new Date();
@@ -410,14 +408,6 @@ export function ComplianceTracker() {
     void saveTaxDeadlines(updatedDeadlines);
   };
 
-  const handlePrint = () => {
-    if (!canPrint) return;
-    printReportPage('BIR Tax Declarations & Compliance Tracker', {
-      orientation: 'landscape',
-      subtitle: `FY ${selectedYear}`,
-    });
-  };
-
   const yearsList = [2026, 2025, 2024, 2023];
   const riskScore = computeComplianceRiskScore(computedDeadlines);
   const riskColor = riskScore.level === 'Low' ? 'text-emerald-600 bg-emerald-50 border-emerald-200 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-400' : riskScore.level === 'Medium' ? 'text-amber-600 bg-amber-50 border-amber-200 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-400' : 'text-rose-600 bg-rose-50 border-rose-200 dark:bg-rose-950/30 dark:border-rose-800 dark:text-rose-400';
@@ -444,40 +434,6 @@ export function ComplianceTracker() {
         
         {/* Left Control Sidebar */}
         <div className="w-full lg:w-80 shrink-0 bg-slate-50 dark:bg-slate-800/40 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 flex flex-col gap-5">
-          {/* Active Taxpayer Dropdown */}
-          <div className="space-y-2">
-            <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 block mb-1">Active Entity / Profile</h4>
-            <div className="relative">
-              <select
-                value={currentClientId || ''}
-                onChange={e => setCurrentClientId(e.target.value)}
-                className="w-full text-xs font-bold border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-2.5 rounded-xl outline-none focus:ring-2 focus:ring-blue-500/20"
-              >
-                {/* Own business option */}
-                {businessProfile ? (
-                  <option value={ownerClientId || ''}>🏢 Own Business: {businessProfile.name}</option>
-                ) : (
-                  <option value={ownerClientId || ''}>🏢 Own Business (Unconfigured)</option>
-                )}
-                
-                {/* List other clients if available */}
-                {clients && (Object.values(clients) as Client[])
-                  .filter((c: Client) => c.id !== ownerClientId)
-                  .map((client: Client) => (
-                    <option key={client.id} value={client.id}>
-                      👤 Client: {client.registeredName || client.name}
-                    </option>
-                  ))
-                }
-              </select>
-            </div>
-            <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">
-              Data, transactions, and declarations will automatically sync with this selected profile.
-            </p>
-          </div>
-
-          <hr className="border-slate-200 dark:border-slate-700" />
-
           {/* Configuration */}
           <div className="space-y-4">
             <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 block">
@@ -535,18 +491,6 @@ export function ComplianceTracker() {
             </div>
           </div>
 
-          <hr className="border-slate-200 dark:border-slate-700" />
-
-          {/* Actions */}
-          <div className="mt-auto space-y-2">
-            <button 
-              onClick={handlePrint}
-              disabled={!canPrint}
-              className="w-full py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2 shadow"
-            >
-              <Printer className="w-4 h-4" /> Print BIR Return
-            </button>
-          </div>
         </div>
 
         {/* Right Active BIR Form Rendering Sheet */}
