@@ -909,30 +909,34 @@ export function nextAvailableCode(code: string, usedIds: string[]): string {
 function forwardSubAccountCode(
   childCode: string,
   oldParentCode: string,
-  newParentCode: string
-): string | null {
-  // 1. Prefix-delimited sub-account code (e.g. 2001-01 -> 2002-01, 111100.01 -> 111200.01, A-1001-01 -> A-1002-01)
-  if (
-    childCode.length > oldParentCode.length &&
-    childCode.startsWith(oldParentCode) &&
-    /^[-._/\sA-Za-z]/.test(childCode.slice(oldParentCode.length))
-  ) {
+  newParentCode: string,
+  childIndex: number
+): string {
+  // 1. Direct prefix sub-account code (any delimiter OR digit suffix:
+  //    2001-01 -> 2002-01, 2001.1 -> 2002.1, 200101 -> 200201, A-1001-01 -> A-1002-01)
+  if (childCode.length > oldParentCode.length && childCode.startsWith(oldParentCode)) {
     return `${newParentCode}${childCode.slice(oldParentCode.length)}`;
   }
 
-  // 2. Numeric-offset sub-account code (e.g. parent 111100 -> 111200, child 111101 -> 111201)
-  const oldPM = oldParentCode.match(/^(.*?)(\d+)$/);
-  const newPM = newParentCode.match(/^(.*?)(\d+)$/);
-  const childM = childCode.match(/^(.*?)(\d+)$/);
-  if (oldPM && newPM && childM && oldPM[1] === newPM[1] && childM[1] === oldPM[1] && childM[2].length === oldPM[2].length) {
-    const delta = parseInt(newPM[2], 10) - parseInt(oldPM[2], 10);
-    const width = childM[2].length;
-    const nextNum = parseInt(childM[2], 10) + delta;
-    if (nextNum < 0 || (!childM[1] && width === 6 && nextNum > 999999)) return null;
-    return `${childM[1]}${String(nextNum).padStart(width, '0')}`;
+  // 2. 6-digit numeric hierarchy block (e.g. parent 111100 -> 111200, child 111110 -> 111210 or 111101 -> 111201;
+  //    parent 111110 -> 111120, child 111111 -> 111121)
+  if (/^\d{6}$/.test(oldParentCode) && /^\d{6}$/.test(newParentCode) && /^\d{6}$/.test(childCode)) {
+    const oldP = Number(oldParentCode);
+    const newP = Number(newParentCode);
+    const childN = Number(childCode);
+    const blockSpan = oldP % 1000 === 0 ? 1000 : oldP % 100 === 0 ? 100 : oldP % 10 === 0 ? 10 : 0;
+    const newBlockSpan = newP % 1000 === 0 ? 1000 : newP % 100 === 0 ? 100 : newP % 10 === 0 ? 10 : 0;
+    if (blockSpan > 0 && newBlockSpan >= blockSpan && childN > oldP && childN < oldP + blockSpan) {
+      const offset = childN - oldP;
+      const candidate = newP + offset;
+      if (candidate <= 999999) {
+        return String(candidate).padStart(6, '0');
+      }
+    }
   }
 
-  return null;
+  // 3. Fallback: attach explicitly as a sub-account of newParentCode (never chronological +1)
+  return `${newParentCode}-${String(childIndex + 1).padStart(2, '0')}`;
 }
 
 export function shiftAccountsForInsertion(
@@ -971,23 +975,29 @@ export function shiftAccountsForInsertion(
 
   if (siblingCandidates.length === 0) return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
 
-  // Detect natural step size for 6-digit numeric parent codes (e.g. 111100, 111200 -> step 100)
-  // so sub-accounts like 111101..111199 have room to shift cleanly with their parent.
+  // Build parent -> direct children map (sorted stably by existing code)
+  const childrenByParent = new Map<string, CoaAccount[]>();
+  for (const acc of accountsList) {
+    if (!acc.parentId) continue;
+    const pid = String(acc.parentId);
+    const list = childrenByParent.get(pid) || [];
+    list.push(acc);
+    childrenByParent.set(pid, list);
+  }
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+  }
+
+  // Determine step size for 6-digit numeric parent codes so parents with sub-accounts
+  // (e.g. 111100 with 111110/111120 or 111101/111102) step by 100 (or 10) instead of colliding at +1.
   let step = 1;
-  if (!prefix && insertDigits.length === 6 && insertNumber % 100 === 0) {
-    const allSiblingsMultipleOf100 = siblingCandidates.every(s => s.num % 100 === 0);
-    const hasNumericChild = accountsList.some(a =>
-      siblingCandidates.some(s => String(a.parentId || '') === s.code && /^\d{6}$/.test(String(a.id)))
+  if (!prefix && insertDigits.length === 6) {
+    const parentHasNumericChild = siblingCandidates.some(s =>
+      (childrenByParent.get(s.code) || []).some(c => /^\d{6}$/.test(String(c.id)))
     );
-    if (allSiblingsMultipleOf100 && (siblingCandidates.length > 1 || hasNumericChild)) {
+    if (insertNumber % 100 === 0 && (parentHasNumericChild || siblingCandidates.every(s => s.num % 100 === 0))) {
       step = 100;
-    }
-  } else if (!prefix && insertDigits.length === 6 && insertNumber % 10 === 0) {
-    const allSiblingsMultipleOf10 = siblingCandidates.every(s => s.num % 10 === 0);
-    const hasNumericChild = accountsList.some(a =>
-      siblingCandidates.some(s => String(a.parentId || '') === s.code && /^\d{6}$/.test(String(a.id)))
-    );
-    if (allSiblingsMultipleOf10 && (siblingCandidates.length > 1 || hasNumericChild)) {
+    } else if (insertNumber % 10 === 0 && (parentHasNumericChild || siblingCandidates.every(s => s.num % 10 === 0))) {
       step = 10;
     }
   }
@@ -995,6 +1005,7 @@ export function shiftAccountsForInsertion(
   const mapping = new Map<string, string>();
   let shiftedCount = 0;
 
+  // Shift matching siblings forward by `step` (if step > 1, only shift siblings aligned to that step or >= insertNumber)
   for (const s of siblingCandidates) {
     const newNumber = s.num + step;
     if (!prefix && s.width === 6 && newNumber > 999999) {
@@ -1005,30 +1016,22 @@ export function shiftAccountsForInsertion(
     shiftedCount += 1;
   }
 
-  // Recursively forward all descendant sub-accounts together with their shifted parent's new code
-  const childrenByParent = new Map<string, CoaAccount[]>();
-  for (const acc of accountsList) {
-    if (!acc.parentId) continue;
-    const pid = String(acc.parentId);
-    const list = childrenByParent.get(pid) || [];
-    list.push(acc);
-    childrenByParent.set(pid, list);
-  }
-
+  // Recursively forward ALL descendant sub-accounts so every sub-account's code
+  // follows its forwarded parent's code as a sub-account (never chronologically).
   const queue: Array<[string, string]> = Array.from(mapping.entries());
   while (queue.length > 0) {
     const [oldParentCode, newParentCode] = queue.shift()!;
     const children = childrenByParent.get(oldParentCode) || [];
-    for (const child of children) {
+    children.forEach((child, idx) => {
       const oldChildCode = String(child.id);
-      if (mapping.has(oldChildCode)) continue;
-      const newChildCode = forwardSubAccountCode(oldChildCode, oldParentCode, newParentCode);
+      if (mapping.has(oldChildCode)) return;
+      const newChildCode = forwardSubAccountCode(oldChildCode, oldParentCode, newParentCode, idx);
       if (newChildCode && newChildCode !== oldChildCode) {
         mapping.set(oldChildCode, newChildCode);
         shiftedCount += 1;
         queue.push([oldChildCode, newChildCode]);
       }
-    }
+    });
   }
 
   if (mapping.size === 0) return { accounts: accountsList, shiftedCount: 0, mapping };
