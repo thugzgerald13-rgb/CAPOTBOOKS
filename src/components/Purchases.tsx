@@ -11,7 +11,6 @@ import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
 import { useEntitlements, isFreeTierOnly, hasPaidOnlyFeature } from '../lib/subscription';
 import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
 import { ApPaymentModal, computeOpenApBills } from './ApPaymentModal';
-import { getCoaAccounts } from '../lib/accountingBalances';
 import { isFeatureExplicitlyEnabled, isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, inferNormalSide } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
@@ -191,7 +190,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const { currentClient, currentClientId, businessProfile, currentDat, savePurchase, deletePurchase, showToast, setHistoryTab, navigateToPage } = useAccounting();
   const [apPaymentOpen, setApPaymentOpen] = useState(false);
   const [apPaymentBillId, setApPaymentBillId] = useState<string | number | null>(null);
-  const openApBills = useMemo(() => computeOpenApBills(currentClient?.purchases || [], currentClient?.journalVouchers || [], currentClient ? getCoaAccounts(currentClient) : []), [currentClient]);
+  const openApBills = useMemo(() => computeOpenApBills(currentClient), [currentClient]);
   const openApById = useMemo(() => new Map(openApBills.map((item) => [item.billId, item])), [openApBills]);
 
   // Hide Withholding Tax (EWT) fields unless 0619-E / 1601-EQ is in Additional BIR Forms
@@ -1166,7 +1165,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                     setApPaymentOpen(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
-                  title="Record payment for open Accounts Payable (On Account) bills and JV payables"
+                  title="Record payment for open Purchases A/P bills and General Ledger payables"
                 >
                   <Wallet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>AP Payment</span>

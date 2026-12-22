@@ -2,9 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertTriangle, X, Search, ChevronDown, ChevronUp } from 'lucide-react';
 import { Modal } from './ui/Modal';
 import { useAccounting } from '../context/AccountingContext';
-import { getCoaAccounts } from '../lib/accountingBalances';
+import { entryDateKey, getAccountBalances, getCoaAccounts } from '../lib/accountingBalances';
 import { getLocalTodayIso, MONTHS } from '../lib/utils';
-import type { CoaAccount, JournalVoucher, JournalVoucherLine, Purchase } from '../types';
+import type { Client, CoaAccount, JournalVoucher, JournalVoucherLine, Purchase } from '../types';
 
 export interface ApPaymentModalProps {
   open: boolean;
@@ -14,7 +14,7 @@ export interface ApPaymentModalProps {
 }
 
 export interface OpenApBill {
-  source: 'purchase' | 'jv';
+  source: 'purchase' | 'gl';
   billId: string;
   date: string;
   reference: string;
@@ -28,7 +28,6 @@ export interface OpenApBill {
   paidAmount: number;
   remaining: number;
   bill?: Purchase;
-  jv?: JournalVoucher;
 }
 
 const round2 = (n: number) => Math.round(((Number(n) || 0) + Number.EPSILON) * 100) / 100;
@@ -40,39 +39,22 @@ const normalizeText = (v?: string | null) => String(v || '').trim().toLowerCase(
 const isApAccountTitle = (title?: string | null) =>
   /accounts?\s*payable/i.test(String(title || ''));
 
-const isPayableAccount = (
-  accountId?: string | null,
-  accountName?: string | null,
-  coaAccounts: CoaAccount[] = [],
-): { matched: boolean; coa?: CoaAccount } => {
-  const idNorm = normalizeText(accountId);
-  const nameNorm = normalizeText(accountName);
-  const coa = coaAccounts.find(
-    (a) =>
-      (idNorm && normalizeText(a.id) === idNorm) ||
-      (nameNorm && normalizeText(a.name) === nameNorm),
-  );
-  const title = coa?.name || accountName || '';
-  const typeNorm = normalizeText(coa?.type);
+const isGlPayableAccount = (account: CoaAccount): boolean => {
+  const title = String(account.name || '').trim();
+  const typeNorm = normalizeText(account.type);
 
   // Exclude unearned/deferred revenue unless explicitly labeled Payable
   if (/(unearned|deferred)\s+(revenue|income)/i.test(title) && !/payable/i.test(title)) {
-    return { matched: false, coa };
+    return false;
   }
 
   if (typeNorm.includes('liability')) {
-    return { matched: true, coa };
+    return true;
   }
 
-  if (
-    /\b(payable|payables|accrued|due\s+to|advances?\s+from|withholding|sss|philhealth|pag-?ibig|loans?\s+payable|notes?\s+payable)\b/i.test(
-      title,
-    )
-  ) {
-    return { matched: true, coa };
-  }
-
-  return { matched: false, coa };
+  return /\b(payable|payables|accrued|due\s+to|advances?\s+from|withholding|sss|philhealth|pag-?ibig|loans?\s+payable|notes?\s+payable)\b/i.test(
+    title,
+  );
 };
 
 const purchaseGross = (p: Purchase) =>
@@ -83,72 +65,50 @@ const purchaseGross = (p: Purchase) =>
       (Number(p.zeroRatedAmount) || 0),
   );
 
-const extractJvRefTag = (details?: string | null): string | null => {
-  const m = String(details || '').match(/\[Ref:(jv:[^\]]+)\]/i);
-  return m ? m[1] : null;
-};
-
-// Parse compound AP settlement tags embedded in JV memos:
-// [AP-SETTLE:purchase:<billId>:<amount>] or [AP-SETTLE:jv:<jvId>:<lineId>:<amount>]
-const extractApSettleTags = (memo?: string | null): Array<{ source: 'purchase' | 'jv'; id: string; amount: number }> => {
+// Parse compound AP settlement tags embedded in JV memos for Purchase bills:
+// [AP-SETTLE:purchase:<billId>:<amount>]
+const extractPurchaseSettleTags = (memo?: string | null): Array<{ id: string; amount: number }> => {
   const text = String(memo || '');
-  const results: Array<{ source: 'purchase' | 'jv'; id: string; amount: number }> = [];
+  const results: Array<{ id: string; amount: number }> = [];
   const purchaseRe = /\[AP-SETTLE:purchase:([^:\]]+):([0-9.]+)\]/gi;
   let m: RegExpExecArray | null;
   while ((m = purchaseRe.exec(text)) !== null) {
     const amt = round2(parseFloat(m[2]) || 0);
-    if (amt > 0) results.push({ source: 'purchase', id: m[1], amount: amt });
-  }
-  const jvRe = /\[AP-SETTLE:(jv:[^:\]]+:[^:\]]+):([0-9.]+)\]/gi;
-  while ((m = jvRe.exec(text)) !== null) {
-    const amt = round2(parseFloat(m[2]) || 0);
-    if (amt > 0) results.push({ source: 'jv', id: m[1], amount: amt });
+    if (amt > 0) results.push({ id: m[1], amount: amt });
   }
   return results;
 };
 
-export function computeOpenApBills(
-  purchases: Purchase[],
-  journalVouchers: JournalVoucher[] = [],
-  coaAccounts: CoaAccount[] = [],
-): OpenApBill[] {
-  const activePurchases = (purchases || []).filter((p) => !(p as any).isVoided && !(p as any).is_voided);
-  const apBills = activePurchases.filter(
-    (p) => normalizeText(p.paymentMethod) === 'on account',
-  );
-  const nonCreditPurchases = activePurchases.filter(
-    (p) => normalizeText(p.paymentMethod) !== 'on account',
-  );
+export function computeOpenApBills(clientOrPurchases: Client | Purchase[] | null | undefined): OpenApBill[] {
+  if (!clientOrPurchases) return [];
+  const isClient = !Array.isArray(clientOrPurchases);
+  const client = isClient ? clientOrPurchases : null;
+  const purchases = isClient ? clientOrPurchases.purchases || [] : clientOrPurchases;
+  const journalVouchers = client?.journalVouchers || [];
+  const coaAccounts = client ? getCoaAccounts(client, { includeHidden: true }) : [];
+
+  const activePurchases = purchases.filter((p) => !(p as any).isVoided && !(p as any).is_voided);
+  const apBills = activePurchases.filter((p) => normalizeText(p.paymentMethod) === 'on account');
+  const nonCreditPurchases = activePurchases.filter((p) => normalizeText(p.paymentMethod) !== 'on account');
 
   const defaultApCoa = coaAccounts.find((a) => isApAccountTitle(a.name));
   const defaultApTitle = defaultApCoa?.name || 'Accounts Payable';
   const defaultApId = defaultApCoa?.id;
 
-  // 1. Track prior settlements from Purchases (Other Payments / Cash / Check / E-payments)
+  // 1. Track prior settlements against Purchase On Account (A/P) bills
   const paidByBillId = new Map<string, number>();
   const paidBySupplierInv = new Map<string, number>();
-  const paidByJvRefTag = new Map<string, number>();
-  const paidByAcctRef = new Map<string, number>();
 
   for (const pay of nonCreditPurchases) {
     const payAmt = purchaseGross(pay);
     if (payAmt <= 0) continue;
 
-    // 1a. Tagged JV settlement via [Ref:jv:...] in transactionDetails
-    const jvTag = extractJvRefTag((pay as any).transactionDetails);
-    if (jvTag) {
-      paidByJvRefTag.set(jvTag, round2((paidByJvRefTag.get(jvTag) || 0) + payAmt));
-      continue;
-    }
-
-    // 1b. Direct parentPurchaseId match (Purchase A/P bill settlement)
     const parentId = pay.parentPurchaseId ? String(pay.parentPurchaseId) : '';
     if (parentId) {
       paidByBillId.set(parentId, round2((paidByBillId.get(parentId) || 0) + payAmt));
       continue;
     }
 
-    // 1c. Fallback: manual settlement on Accounts Payable matched by supplier + invoiceNo
     const isApPay =
       isApAccountTitle(pay.accountTitle) ||
       (Array.isArray(pay.otherPaymentEntries) && pay.otherPaymentEntries.some((e) => isApAccountTitle(e.accountTitle)));
@@ -158,45 +118,20 @@ export function computeOpenApBills(
       const key = `${supKey}::${invKey}`;
       paidBySupplierInv.set(key, round2((paidBySupplierInv.get(key) || 0) + payAmt));
     }
-
-    // 1d. Fallback: manual Other Payment debiting a specific payable account with matching JV reference in invoiceNo
-    if (invKey) {
-      const entries =
-        Array.isArray(pay.otherPaymentEntries) && pay.otherPaymentEntries.length > 0
-          ? pay.otherPaymentEntries
-          : [{ accountId: (pay as any).accountId, accountTitle: pay.accountTitle, amount: payAmt }];
-      for (const entry of entries) {
-        const entryAmt = round2(Number(entry.amount) || 0);
-        if (entryAmt <= 0) continue;
-        const acctCheck = isPayableAccount(entry.accountId, entry.accountTitle, coaAccounts);
-        if (acctCheck.matched) {
-          const acctKey = normalizeText(acctCheck.coa?.name || entry.accountTitle);
-          const k = `${acctKey}::${invKey}`;
-          paidByAcctRef.set(k, round2((paidByAcctRef.get(k) || 0) + entryAmt));
-        }
-      }
-    }
   }
 
-  // 1e. Track compound AP settlements posted via Journal Voucher (with Discount/Interest/Bank Charges/Penalties)
-  const activeJvs = (journalVouchers || []).filter((jv) => !jv.isVoided && !(jv as any).is_voided);
-  const compoundApSettleJvIds = new Set<string>();
+  // Also include compound AP settlements posted via Journal Voucher (with Discount/Interest/Bank Charges/Penalties)
+  const activeJvs = journalVouchers.filter((jv) => !jv.isVoided && !(jv as any).is_voided);
   for (const jv of activeJvs) {
-    const tags = extractApSettleTags(jv.memo);
-    if (tags.length === 0) continue;
-    compoundApSettleJvIds.add(String(jv.id));
-    for (const tag of tags) {
-      if (tag.source === 'purchase') {
-        paidByBillId.set(tag.id, round2((paidByBillId.get(tag.id) || 0) + tag.amount));
-      } else {
-        paidByJvRefTag.set(tag.id, round2((paidByJvRefTag.get(tag.id) || 0) + tag.amount));
-      }
+    for (const tag of extractPurchaseSettleTags(jv.memo)) {
+      paidByBillId.set(tag.id, round2((paidByBillId.get(tag.id) || 0) + tag.amount));
     }
   }
 
-  const results: OpenApBill[] = [];
+  const purchaseResults: OpenApBill[] = [];
+  let totalOpenPurchaseAp = 0;
 
-  // 2. Open Purchase On Account (A/P) bills
+  // 2. Open Purchase On Account (A/P) bills (bill-by-bill supplier tracking)
   for (const bill of apBills) {
     const billId = String(bill.id);
     const grossAmount = purchaseGross(bill);
@@ -210,7 +145,8 @@ export function computeOpenApBills(
     const paidAmount = round2(Math.min(netPayable, matchedPaid));
     const remaining = round2(Math.max(0, netPayable - paidAmount));
     if (remaining > 0.004) {
-      results.push({
+      totalOpenPurchaseAp = round2(totalOpenPurchaseAp + remaining);
+      purchaseResults.push({
         source: 'purchase',
         billId,
         date: String(bill.date || ''),
@@ -229,84 +165,58 @@ export function computeOpenApBills(
     }
   }
 
-  // 3. Open Payables initially recorded via Journal Voucher (JV)
-  const jvDebitOffsetsByVoucherRef = new Map<string, number>();
-  for (const jv of activeJvs) {
-    if (compoundApSettleJvIds.has(String(jv.id))) continue; // already accounted for via exact [AP-SETTLE:...] tags
-    const refText = normalizeText(`${jv.reference || ''} ${jv.memo || ''}`);
-    const parentJvId = jv.parentVoucherId ? String(jv.parentVoucherId) : '';
-    for (const line of jv.lines || []) {
-      const dr = round2(Number(line.debit) || 0);
-      if (dr <= 0) continue;
-      const acctCheck = isPayableAccount(line.accountId, line.accountName, coaAccounts);
-      if (!acctCheck.matched) continue;
-      const acctNorm = normalizeText(acctCheck.coa?.name || line.accountName);
-      if (parentJvId) {
-        const k = `id:${parentJvId}::${acctNorm}`;
-        jvDebitOffsetsByVoucherRef.set(k, round2((jvDebitOffsetsByVoucherRef.get(k) || 0) + dr));
-      } else if (refText) {
-        const k = `text:${jv.id}::${acctNorm}`;
-        jvDebitOffsetsByVoucherRef.set(k, round2((jvDebitOffsetsByVoucherRef.get(k) || 0) + dr));
-      }
-    }
-  }
+  // 3. General Ledger Payables (live credit balances from getAccountBalances)
+  const glResults: OpenApBill[] = [];
+  if (client) {
+    const glBalances = getAccountBalances(client);
+    const glAccountsList = client.glAccounts || [];
 
-  for (const jv of activeJvs) {
-    if (compoundApSettleJvIds.has(String(jv.id))) continue;
-    const jvRefNorm = normalizeText(jv.reference);
-    for (const line of jv.lines || []) {
-      const cr = round2(Number(line.credit) || 0);
-      if (cr <= 0) continue;
+    for (const row of glBalances) {
+      if (!isGlPayableAccount(row.account)) continue;
+      // In accountingBalances.ts: balance = debit - credit, so credit balance = credit - debit
+      const glCreditBalance = round2(row.credit - row.debit);
+      if (glCreditBalance <= 0.004) continue;
 
-      const acctCheck = isPayableAccount(line.accountId, line.accountName, coaAccounts);
-      if (!acctCheck.matched) continue;
+      const isApAcct = isApAccountTitle(row.account.name);
+      // Avoid double-counting Accounts Payable already represented by individual open Purchase A/P bills.
+      // Any remaining GL balance (from Opening Balance, JV, Payroll, or manual GL entries) is shown here.
+      const effectiveRemaining = isApAcct
+        ? round2(Math.max(0, glCreditBalance - totalOpenPurchaseAp))
+        : glCreditBalance;
+      if (effectiveRemaining <= 0.004) continue;
 
-      const payableTitle = acctCheck.coa?.name || line.accountName || 'Accounts Payable';
-      const payableId = acctCheck.coa?.id || line.accountId || undefined;
-      const acctNorm = normalizeText(payableTitle);
-      const itemId = `jv:${jv.id}:${line.id}`;
-
-      let matchedPaid = paidByJvRefTag.get(itemId) || 0;
-      if (jvRefNorm) {
-        matchedPaid = round2(matchedPaid + (paidByAcctRef.get(`${acctNorm}::${jvRefNorm}`) || 0));
-      }
-      matchedPaid = round2(matchedPaid + (jvDebitOffsetsByVoucherRef.get(`id:${jv.id}::${acctNorm}`) || 0));
-      if (jvRefNorm && jvRefNorm.length >= 3) {
-        for (const otherJv of activeJvs) {
-          if (String(otherJv.id) === String(jv.id)) continue;
-          if (compoundApSettleJvIds.has(String(otherJv.id))) continue;
-          if (otherJv.parentVoucherId && String(otherJv.parentVoucherId) === String(jv.id)) continue;
-          const otherText = normalizeText(`${otherJv.reference || ''} ${otherJv.memo || ''}`);
-          if (!otherText.includes(jvRefNorm)) continue;
-          const offset = jvDebitOffsetsByVoucherRef.get(`text:${otherJv.id}::${acctNorm}`) || 0;
-          if (offset > 0) {
-            matchedPaid = round2(matchedPaid + offset);
+      const glAcct = glAccountsList.find((g) => g.accountId === row.account.id || g.id === row.account.id);
+      let latestCreditDate = '';
+      if (glAcct?.entries && glAcct.entries.length > 0) {
+        for (const entry of glAcct.entries) {
+          if (Number(entry.credit || 0) > 0) {
+            const d = entryDateKey(entry);
+            if (d && d > latestCreditDate) latestCreditDate = d;
           }
         }
       }
 
-      const paidAmount = round2(Math.min(cr, matchedPaid));
-      const remaining = round2(Math.max(0, cr - paidAmount));
-      if (remaining > 0.004) {
-        results.push({
-          source: 'jv',
-          billId: itemId,
-          date: String(jv.date || ''),
-          reference: String(jv.reference || jv.id),
-          payee: String(jv.memo || '').trim() || `JV ${jv.reference || jv.id}`,
-          payableAccountId: payableId,
-          payableAccountTitle: payableTitle,
-          grossAmount: cr,
-          netPayable: cr,
-          paidAmount,
-          remaining,
-          jv,
-        });
-      }
+      const acctCode = (row.account as any).code || row.account.id;
+      glResults.push({
+        source: 'gl',
+        billId: `gl:${row.account.id}`,
+        date: latestCreditDate || 'GL Balance',
+        reference: String(acctCode || ''),
+        payee: isApAcct ? `${row.account.name} (GL Unlinked)` : row.account.name,
+        payableAccountId: row.account.id,
+        payableAccountTitle: row.account.name,
+        grossAmount: isApAcct ? effectiveRemaining : round2(row.credit),
+        netPayable: isApAcct ? effectiveRemaining : round2(row.credit),
+        paidAmount: isApAcct ? 0 : round2(row.debit),
+        remaining: effectiveRemaining,
+      });
     }
   }
 
-  return results.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  purchaseResults.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  glResults.sort((a, b) => String(a.payableAccountTitle || '').localeCompare(String(b.payableAccountTitle || '')));
+
+  return [...purchaseResults, ...glResults];
 }
 
 const findCoaMatch = (
@@ -330,7 +240,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
   const [checkNumber, setCheckNumber] = useState('');
   const [notes, setNotes] = useState('');
   const [search, setSearch] = useState('');
-  const [sourceFilter, setSourceFilter] = useState<'all' | 'purchase' | 'jv'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'purchase' | 'gl'>('all');
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [payAmounts, setPayAmounts] = useState<Record<string, string>>({});
 
@@ -354,16 +264,16 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
   );
 
   const openBills = useMemo(
-    () => computeOpenApBills(currentClient?.purchases || [], currentClient?.journalVouchers || [], coaAccounts),
-    [currentClient?.purchases, currentClient?.journalVouchers, coaAccounts],
+    () => computeOpenApBills(currentClient),
+    [currentClient],
   );
 
   const purchaseOpenCount = useMemo(
     () => openBills.filter((b) => b.source === 'purchase').length,
     [openBills],
   );
-  const jvOpenCount = useMemo(
-    () => openBills.filter((b) => b.source === 'jv').length,
+  const glOpenCount = useMemo(
+    () => openBills.filter((b) => b.source === 'gl').length,
     [openBills],
   );
 
@@ -579,11 +489,9 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
             debit: payAmt,
             credit: 0,
           });
-          settleTags.push(
-            item.source === 'jv'
-              ? `[AP-SETTLE:${item.billId}:${payAmt.toFixed(2)}]`
-              : `[AP-SETTLE:purchase:${item.billId}:${payAmt.toFixed(2)}]`,
-          );
+          if (item.source === 'purchase') {
+            settleTags.push(`[AP-SETTLE:purchase:${item.billId}:${payAmt.toFixed(2)}]`);
+          }
           refSummaries.push(`${item.payee}${item.reference ? ` (${item.reference})` : ''}`);
         });
 
@@ -683,15 +591,14 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
         const payId = `ap_pay_${Date.now().toString(36)}_${postedCount}_${Math.random().toString(36).slice(2, 6)}`;
         const debitAcctId = item.payableAccountId || defaultApAccount.id;
         const debitAcctTitle = item.payableAccountTitle || defaultApAccount.title;
-        const isJv = item.source === 'jv';
-        const refLabel = isJv
-          ? `AP Payment for JV ${item.reference} (${debitAcctTitle})`
+        const isGl = item.source === 'gl';
+        const refLabel = isGl
+          ? `AP Payment for GL Payable: ${debitAcctTitle}`
           : `AP Payment for ${item.reference ? `Invoice #${item.reference}` : 'A/P Bill'}`;
         const refNote = [
           refLabel,
           payAmt < item.remaining - 0.01 ? '(Partial)' : '(Full)',
           notes.trim() ? `· ${notes.trim()}` : '',
-          isJv ? `[Ref:${item.billId}]` : '',
         ]
           .filter(Boolean)
           .join(' ');
@@ -703,8 +610,8 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
           paymentMethod,
           bankName: bankName.trim() || undefined,
           checkNumber: checkNumber.trim() || undefined,
-          invoiceNo: item.reference || '',
-          supplierName: item.payee || '',
+          invoiceNo: isGl ? (checkNumber.trim() || item.reference || '') : (item.reference || ''),
+          supplierName: item.payee || debitAcctTitle,
           supplierAddress: item.supplierAddress || '',
           supplierTin: item.supplierTin || '',
           amount: 0,
@@ -720,7 +627,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
           accountTitle: debitAcctTitle,
           transactionDetails: refNote,
           entrySource: 'other-payments',
-          parentPurchaseId: isJv ? undefined : item.billId,
+          parentPurchaseId: isGl ? undefined : item.billId,
           otherPaymentEntries: [
             {
               accountId: debitAcctId,
@@ -809,7 +716,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
           />
         </div>
 
-        {/* Open Payables Table (Purchases A/P + JV Payables) */}
+        {/* Open Payables Table (Purchases A/P + General Ledger Payables) */}
         <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
           <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900/70 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -841,14 +748,14 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSourceFilter('jv')}
+                  onClick={() => setSourceFilter('gl')}
                   className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${
-                    sourceFilter === 'jv'
+                    sourceFilter === 'gl'
                       ? 'bg-indigo-600 text-white'
                       : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
                   }`}
                 >
-                  JV Payables ({jvOpenCount})
+                  General Ledger ({glOpenCount})
                 </button>
               </div>
             </div>
@@ -858,7 +765,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search payee, account, ref..."
+                placeholder="Search payee, account, code..."
                 className="w-full pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
               />
             </div>
@@ -867,7 +774,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
           {filteredBills.length === 0 ? (
             <div className="px-4 py-8 text-center text-xs text-slate-500 dark:text-slate-400">
               {openBills.length === 0
-                ? 'No open payables found. Record an On Account (A/P) purchase bill or a JV crediting a payable account first.'
+                ? 'No open payables found in Purchases or General Ledger.'
                 : 'No open payables match your current filter or search.'}
             </div>
           ) : (
@@ -885,18 +792,18 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                     </th>
                     <th className="px-3 py-2 text-left">Date</th>
                     <th className="px-3 py-2 text-left">Source / Account</th>
-                    <th className="px-3 py-2 text-left">Payee / Memo</th>
-                    <th className="px-3 py-2 text-left">Ref / Inv #</th>
-                    <th className="px-3 py-2 text-right">Net Payable</th>
-                    <th className="px-3 py-2 text-right">Paid</th>
-                    <th className="px-3 py-2 text-right">Balance</th>
+                    <th className="px-3 py-2 text-left">Supplier / GL Payable</th>
+                    <th className="px-3 py-2 text-left">Inv # / Acct Code</th>
+                    <th className="px-3 py-2 text-right">Total Credits</th>
+                    <th className="px-3 py-2 text-right">Paid / DR</th>
+                    <th className="px-3 py-2 text-right">Open Balance</th>
                     <th className="px-3 py-2 text-right w-32">Payable Settled</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {filteredBills.map((item) => {
                     const checked = Boolean(selectedIds[item.billId]);
-                    const isJv = item.source === 'jv';
+                    const isGl = item.source === 'gl';
                     return (
                       <tr
                         key={item.billId}
@@ -919,19 +826,19 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                           <div className="flex flex-col gap-0.5">
                             <span
                               className={`inline-flex w-fit px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                isJv
+                                isGl
                                   ? 'bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300'
                                   : 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300'
                               }`}
                             >
-                              {isJv ? 'JV' : 'Purchase'}
+                              {isGl ? 'General Ledger' : 'Purchase'}
                             </span>
                             <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[165px]" title={item.payableAccountTitle}>
                               {item.payableAccountTitle}
                             </span>
                           </div>
                         </td>
-                        <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[170px]" title={item.payee}>
+                        <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[180px]" title={item.payee}>
                           {item.payee}
                         </td>
                         <td className="px-3 py-2 font-mono whitespace-nowrap text-slate-700 dark:text-slate-200">
@@ -989,7 +896,6 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
 
           {showAdjustments && (
             <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-white dark:bg-slate-950/30 border-t border-slate-200 dark:border-slate-700">
-              {/* Purchase / Early Payment Discount */}
               <div className="space-y-1.5">
                 <label className="form-label text-emerald-700 dark:text-emerald-400">
                   Discount (− Cash · CR)
@@ -1019,7 +925,6 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                 </select>
               </div>
 
-              {/* Interest Expense */}
               <div className="space-y-1.5">
                 <label className="form-label text-amber-700 dark:text-amber-400">
                   Interest (+ Cash · DR)
@@ -1049,7 +954,6 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                 </select>
               </div>
 
-              {/* Bank Charges */}
               <div className="space-y-1.5">
                 <label className="form-label text-amber-700 dark:text-amber-400">
                   Bank Charges (+ Cash · DR)
@@ -1079,7 +983,6 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                 </select>
               </div>
 
-              {/* Penalties & Other Charges */}
               <div className="space-y-1.5">
                 <label className="form-label text-rose-700 dark:text-rose-400">
                   Penalties / Other (+ Cash · DR)
@@ -1127,7 +1030,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                 : `Auto-Posted Entry: DR [Payable Account] / CR ${paymentMethod === 'Cash' ? 'Cash' : bankName.trim() || 'Cash in Bank'}`}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Open payable balance decreases by exact Payable Settled ({peso(totalPayableSettled)}) regardless of discount or extra charges.
+              General Ledger payables update live from your GL balances; Purchase A/P bills decrease by exact Payable Settled ({peso(totalPayableSettled)}).
             </div>
           </div>
           <div className="text-right">
