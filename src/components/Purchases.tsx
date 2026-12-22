@@ -6,10 +6,11 @@ import { Modal } from './ui/Modal';
 import { Combobox } from './ui/Combobox';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS, getLocalTodayIso } from '../lib/utils';
-import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw, FileSpreadsheet } from 'lucide-react';
+import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw, FileSpreadsheet, Wallet } from 'lucide-react';
 import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
 import { useEntitlements, isFreeTierOnly, hasPaidOnlyFeature } from '../lib/subscription';
 import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
+import { ApPaymentModal, computeOpenApBills } from './ApPaymentModal';
 import { isFeatureExplicitlyEnabled, isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, inferNormalSide } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
@@ -187,6 +188,10 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   ].filter((option) => canPurchaseDropdown('withholding', option.permission));
 
   const { currentClient, currentClientId, businessProfile, currentDat, savePurchase, deletePurchase, showToast, setHistoryTab, navigateToPage } = useAccounting();
+  const [apPaymentOpen, setApPaymentOpen] = useState(false);
+  const [apPaymentBillId, setApPaymentBillId] = useState<string | number | null>(null);
+  const openApBills = useMemo(() => computeOpenApBills(currentClient?.purchases || []), [currentClient?.purchases]);
+  const openApById = useMemo(() => new Map(openApBills.map((item) => [item.billId, item])), [openApBills]);
 
   // Hide Withholding Tax (EWT) fields unless 0619-E / 1601-EQ is in Additional BIR Forms
   // OR Top Withholding Agent is enabled in Client / Business Profiles.
@@ -1152,6 +1157,25 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                   <span>Bulk Import (Template)</span>
                 </button>
               )}
+              {canPurchaseAction('add') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApPaymentBillId(null);
+                    setApPaymentOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                  title="Record payment for open Accounts Payable (On Account) supplier bills"
+                >
+                  <Wallet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>AP Payment</span>
+                  {openApBills.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-600 text-white leading-none">
+                      {openApBills.length}
+                    </span>
+                  )}
+                </button>
+              )}
               {(canViewInvoiced || canViewOtherPayments) && (
                 <div role="tablist" aria-label="Expense entry type" className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700">
                   {canViewInvoiced && (
@@ -1984,6 +2008,20 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                           </td>
                           <td className="px-3 py-2.5 text-center">
                             <div className="inline-flex items-center justify-center gap-1">
+                            {canPurchaseAction('add') && openApById.has(String(row.id)) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setApPaymentBillId(row.id);
+                                  setApPaymentOpen(true);
+                                }}
+                                title={`Record AP Payment (Open balance: ₱${formatPeso(openApById.get(String(row.id))?.remaining || 0)})`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 cursor-pointer whitespace-nowrap"
+                              >
+                                <Wallet className="w-3 h-3" />
+                                <span>AP Payment</span>
+                              </button>
+                            )}
                             {row.isRecurring && canPurchaseAction('add') && (
                               <button
                                 type="button"
@@ -2031,6 +2069,23 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
           mode="purchases"
           onClose={() => setTemplateImportOpen(false)}
           onImported={() => {}}
+        />
+      )}
+      {!embedded && (
+        <ApPaymentModal
+          open={apPaymentOpen}
+          initialBillId={apPaymentBillId}
+          onClose={() => {
+            setApPaymentOpen(false);
+            setApPaymentBillId(null);
+          }}
+          onPosted={(count) => {
+            toast.success(
+              count === 1
+                ? 'AP Payment posted (DR Accounts Payable / CR Cash).'
+                : `${count} AP Payments posted (DR Accounts Payable / CR Cash).`,
+            );
+          }}
         />
       )}
     </div>
