@@ -450,7 +450,7 @@ export function PurchasesJournal() {
         </div>
 
         {filteredEntries.length > 0 && (
-          <div className="mt-4 flex flex-wrap justify-between items-center gap-3 bg-slate-100 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
+          <div className="no-print print:hidden mt-4 flex flex-wrap justify-between items-center gap-3 bg-slate-100 dark:bg-slate-800/50 p-4 rounded-xl border border-slate-200 dark:border-slate-700">
             <div className="flex gap-8">
               <div>
                 <p className="text-xs text-slate-500 font-bold mb-1 uppercase tracking-wider">Total Debits</p>

@@ -507,7 +507,7 @@ export function GeneralLedger() {
           )}
 
           {accountFilter === ALL_ACCOUNTS_VALUE && visibleAccounts.length > 0 && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="no-print print:hidden rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/60 p-4 flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap gap-6">
                 <div>
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Total Period Debits</div>
