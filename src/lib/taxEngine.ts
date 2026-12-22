@@ -1023,6 +1023,59 @@ export function resolveBusinessWorkflow(
 /**
  * Generate a tailored, workflow-specific calendar of BIR Tax Deadlines for a given year and client/business profile.
  */
+
+/**
+ * Expanded Withholding Tax (0619-E / 1601-EQ / 1604-E) applies ONLY when
+ * 0619-E or 1601-EQ is added in Additional BIR Forms OR Top Withholding Agent is selected.
+ */
+export function isEwtApplicableForProfile(
+  entity?: Partial<Client & BusinessProfile> | null,
+): boolean {
+  if (!entity) return false;
+  if (entity.isTopWithholdingAgent === true) return true;
+  const extras = Array.isArray(entity.additionalBirForms) ? entity.additionalBirForms : [];
+  return extras.some((f) => {
+    const code = String(f || '').trim().toUpperCase().replace(/\s+/g, '');
+    return code === '0619-E' || code === '0619E' || code === '1601-EQ' || code === '1601EQ';
+  });
+}
+
+/**
+ * Returns the exact set of uppercase BIR form codes applicable to a Client/Business Profile.
+ */
+export function getApplicableBirFormCodes(
+  entity?: Partial<Client & BusinessProfile> | null,
+): Set<string> {
+  const wf = resolveBusinessWorkflow(entity);
+  const forms = new Set<string>();
+
+  if (wf.businessTaxForm) forms.add(wf.businessTaxForm.toUpperCase());
+  forms.add(wf.quarterlyItrForm.toUpperCase());
+  forms.add(wf.annualItrForm.toUpperCase());
+
+  if (isEwtApplicableForProfile(entity)) {
+    forms.add('0619-E');
+    forms.add('1601-EQ');
+    forms.add('1604-E');
+  }
+  if (wf.hasEmployees) {
+    forms.add('1601-C');
+    forms.add('1604-C');
+    forms.add('2316');
+  }
+  if (wf.category === 'government') {
+    forms.add('1600-VT');
+    forms.add('1600');
+  }
+
+  const extras = Array.isArray(entity?.additionalBirForms) ? entity.additionalBirForms : [];
+  for (const raw of extras) {
+    const code = String(raw || '').trim().toUpperCase();
+    if (code) forms.add(code);
+  }
+  return forms;
+}
+
 export function generateWorkflowDeadlines(
   year: number,
   entity?: Partial<Client & BusinessProfile> | null,
@@ -1142,8 +1195,9 @@ export function generateWorkflowDeadlines(
     );
   }
 
-  // 3. Expanded Withholding Tax Remittances (0619-E for M1/M2 of each quarter, 1601-EQ for Quarter-End)
-  const ewtSchedule: Array<{ formType: TaxFormCode; title: string; period: string; dueDate: string }> = [
+  // 3. Expanded Withholding Tax Remittances (0619-E / 1601-EQ) — ONLY if 0619-E/1601-EQ added or Top Withholding Agent
+  const ewtApplicable = isEwtApplicableForProfile(entity);
+  const ewtSchedule: Array<{ formType: TaxFormCode; title: string; period: string; dueDate: string }> = !ewtApplicable ? [] : [
     { formType: '0619-E', title: 'Monthly EWT Remittance (Jan)', period: `January ${year}`, dueDate: `${year}-02-10` },
     { formType: '0619-E', title: 'Monthly EWT Remittance (Feb)', period: `February ${year}`, dueDate: `${year}-03-10` },
     { formType: '1601-EQ', title: 'Quarterly EWT Return (1st Quarter)', period: `Q1 ${year}`, dueDate: `${year}-04-30` },
@@ -1168,8 +1222,9 @@ export function generateWorkflowDeadlines(
     });
   }
 
-  // 4. Monthly Compensation Withholding (1601-C) if entity has employees
-  if (wf.hasEmployees) {
+  // 4. Monthly Compensation Withholding (1601-C) if entity has employees or explicitly added in Additional BIR Forms
+  const extraFormSet = new Set((Array.isArray(entity?.additionalBirForms) ? entity.additionalBirForms : []).map((f) => String(f || '').trim().toUpperCase()));
+  if (wf.hasEmployees || extraFormSet.has('1601-C')) {
     const months = [
       { name: 'January', due: `${year}-02-10` },
       { name: 'February', due: `${year}-03-10` },

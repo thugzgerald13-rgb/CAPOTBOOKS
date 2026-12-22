@@ -35,6 +35,8 @@ import { useAccounting } from '../../context/AccountingContext';
 import { getClientLegalDisplayName } from '../../lib/accountingBalances';
 import { assertPaidExportAllowed } from '../../lib/subscription';
 import { adjustDeadlineForWeekend } from '../../lib/complianceUtils';
+import { resolveBusinessWorkflow, isEwtApplicableForProfile } from '../../lib/taxEngine';
+import { isSecAfsApplicable } from '../../lib/workspaceVisibility';
 import { supabase } from '../../lib/supabase';
 import { cn } from '../../lib/utils';
 import type { Client, TaxDeadline } from '../../types';
@@ -148,7 +150,7 @@ const MATRIX_COLUMNS: MatrixColumnDef[] = [
       return adjustDeadlineForWeekend(`${year}-${pad2(dueM)}-15`);
     },
     periodLabel: (year, quarter) => (quarter === 4 ? `Annual ${year}` : `Q${quarter} ${year}`),
-    matchFormTypes: ['1701Q', '1702Q', '1701', '1702-RT', '1702-EX'],
+    matchFormTypes: ['1701Q', '1702Q', '1701', '1701A', '1702-RT', '1702-EX', '1702-MX'],
   },
   {
     key: 'statutory',
@@ -205,6 +207,16 @@ function nextStatus(current: MatrixStatus): MatrixStatus {
 function buildDeterministicId(clientId: string, colKey: ColumnKey, period: string): string {
   const safePeriod = period.replace(/[^a-zA-Z0-9]+/g, '_').toLowerCase();
   return `mtx_${clientId}_${colKey}_${safePeriod}`;
+}
+
+
+function isMatrixColumnApplicable(colKey: ColumnKey, client: Client): boolean {
+  const wf = resolveBusinessWorkflow(client);
+  if (colKey === 'vat_pt') return wf.businessTaxForm !== null;
+  if (colKey === 'ewt_1601eq') return isEwtApplicableForProfile(client);
+  if (colKey === 'statutory') return wf.hasEmployees;
+  if (colKey === 'afs_gis') return isSecAfsApplicable(client);
+  return true;
 }
 
 export default function AccountingFirmComplianceMatrix({
@@ -904,6 +916,15 @@ export default function AccountingFirmComplianceMatrix({
                       </td>
 
                       {visibleColumns.map((col) => {
+                        if (!isMatrixColumnApplicable(col.key, client)) {
+                          return (
+                            <td key={col.key} className="px-2.5 py-2.5 text-center align-middle">
+                              <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-semibold text-slate-400 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-500">
+                                N/A
+                              </span>
+                            </td>
+                          );
+                        }
                         const cell = cells.find((c) => c.col.key === col.key)!;
                         const { rec, overdue } = cell;
                         const cellKey = `${client.id}:${col.key}`;

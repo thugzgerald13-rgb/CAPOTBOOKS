@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { TaxDeadline, Client } from '../types';
 import { getComplianceStatusInfo, estimateBirPenalty, computeComplianceRiskScore } from '../lib/complianceUtils';
-import { resolveBusinessWorkflow, computeBusinessTax, computeIncomeTaxByRegime } from '../lib/taxEngine';
+import { resolveBusinessWorkflow, computeBusinessTax, computeIncomeTaxByRegime, getApplicableBirFormCodes } from '../lib/taxEngine';
 import { generateStandardDeadlines } from './BIRForms';
 import { supabase } from '../lib/supabase';
 import { YearDropdownDateInput } from './ui/YearDropdownDateInput';
@@ -278,17 +278,55 @@ export function ComplianceTracker() {
       d.dueDate.startsWith(yearStr) || d.period.includes(yearStr)
     );
     
-    // Fallback to workflow deadlines for the selected year if no entries exist yet
-    const activeList = deadlinesList.length > 0 ? deadlinesList : generateStandardDeadlines(selectedYear, currentClient);
-    
-    return activeList.map(d => {
+    // Reconcile stored deadlines against the client's CURRENT profile so inapplicable
+    // BIR forms are hidden and newly applicable forms appear automatically.
+    const isOwnWorkspace = !ownerClientId || String(currentClient.id) === String(ownerClientId);
+    const effectiveProfile = isOwnWorkspace && businessProfile
+      ? {
+          ...businessProfile,
+          ...currentClient,
+          additionalBirForms: Array.from(new Set([
+            ...(Array.isArray(businessProfile.additionalBirForms) ? businessProfile.additionalBirForms : []),
+            ...(Array.isArray(currentClient.additionalBirForms) ? currentClient.additionalBirForms : []),
+          ])),
+          isTopWithholdingAgent: Boolean(currentClient.isTopWithholdingAgent || businessProfile.isTopWithholdingAgent),
+        }
+      : currentClient;
+
+    const applicableCodes = getApplicableBirFormCodes(effectiveProfile);
+    const expectedStandard = generateStandardDeadlines(selectedYear, effectiveProfile);
+    const storedByKey = new Map<string, TaxDeadline>();
+    for (const d of deadlinesList) {
+      const key = `${String(d.formType || '').trim().toUpperCase()}::${String(d.period || '').trim().toLowerCase()}`;
+      storedByKey.set(key, d);
+    }
+
+    const mergedActive: TaxDeadline[] = [];
+    const seenKeys = new Set<string>();
+    for (const std of expectedStandard) {
+      const key = `${String(std.formType || '').trim().toUpperCase()}::${String(std.period || '').trim().toLowerCase()}`;
+      seenKeys.add(key);
+      const saved = storedByKey.get(key);
+      mergedActive.push(saved ? { ...std, ...saved } : std);
+    }
+    // Retain any extra saved deadlines (e.g. Filed/Paid history or custom periods) ONLY if formType is applicable
+    for (const d of deadlinesList) {
+      const code = String(d.formType || '').trim().toUpperCase();
+      const key = `${code}::${String(d.period || '').trim().toLowerCase()}`;
+      if (!seenKeys.has(key) && applicableCodes.has(code)) {
+        seenKeys.add(key);
+        mergedActive.push(d);
+      }
+    }
+
+    return mergedActive.map(d => {
       const overdue = isDeadlineOverdue(d.dueDate, d.status);
       return {
         ...d,
         status: ((d.status === 'Pending' || d.status === 'Processing') && overdue ? 'Overdue' : d.status) as 'Pending' | 'Processing' | 'Filed' | 'Paid' | 'Overdue'
       };
     });
-  }, [currentClient, selectedYear]);
+  }, [currentClient, businessProfile, ownerClientId, selectedYear]);
 
   // Filtering Logic
   const filteredDeadlines = useMemo(() => {

@@ -10,7 +10,7 @@ import { isFeatureExplicitlyEnabled } from './featureVisibility';
 
 import { useEffect, useState } from 'react';
 import type { BusinessProfile, Client } from '../types';
-import { resolveBusinessWorkflow } from './taxEngine';
+import { resolveBusinessWorkflow, isEwtApplicableForProfile } from './taxEngine';
 import { isModuleAvailableForRole, moduleForRoute } from './modules';
 
 export interface WorkspaceVisibilityContext {
@@ -273,11 +273,10 @@ export function isGovernmentCounterpartyApplicable(entity?: Partial<Client & Bus
   return resolveBusinessWorkflow(entity).category === 'government';
 }
 
-/** Expanded Withholding Tax (0619-E / 1601-EQ / 1604-E) applies to Corporations/Non-Individuals and Top Withholding Agents. */
+/** Expanded Withholding Tax (0619-E / 1601-EQ / 1604-E) applies ONLY when 0619-E/1601-EQ is added or Top Withholding Agent is selected. */
 export function isExpandedWithholdingApplicable(entity?: Partial<Client & BusinessProfile> | null): boolean {
-  if (!entity) return true;
-  const wf = resolveBusinessWorkflow(entity);
-  return wf.classification === 'Non-Individual' || wf.isTopWithholdingAgent;
+  if (!entity) return false;
+  return isEwtApplicableForProfile(entity);
 }
 
 /** Alphalist (1604-E / 1604-C / QAP / 1600) applies when EWT, Payroll, or Government GMP withholding is active. */
