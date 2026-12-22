@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, AlertTriangle, X, Search } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, X, Search, ChevronDown, ChevronUp } from 'lucide-react';
 import { Modal } from './ui/Modal';
 import { useAccounting } from '../context/AccountingContext';
 import { getCoaAccounts } from '../lib/accountingBalances';
 import { getLocalTodayIso, MONTHS } from '../lib/utils';
-import type { CoaAccount, JournalVoucher, Purchase } from '../types';
+import type { CoaAccount, JournalVoucher, JournalVoucherLine, Purchase } from '../types';
 
 export interface ApPaymentModalProps {
   open: boolean;
@@ -88,6 +88,25 @@ const extractJvRefTag = (details?: string | null): string | null => {
   return m ? m[1] : null;
 };
 
+// Parse compound AP settlement tags embedded in JV memos:
+// [AP-SETTLE:purchase:<billId>:<amount>] or [AP-SETTLE:jv:<jvId>:<lineId>:<amount>]
+const extractApSettleTags = (memo?: string | null): Array<{ source: 'purchase' | 'jv'; id: string; amount: number }> => {
+  const text = String(memo || '');
+  const results: Array<{ source: 'purchase' | 'jv'; id: string; amount: number }> = [];
+  const purchaseRe = /\[AP-SETTLE:purchase:([^:\]]+):([0-9.]+)\]/gi;
+  let m: RegExpExecArray | null;
+  while ((m = purchaseRe.exec(text)) !== null) {
+    const amt = round2(parseFloat(m[2]) || 0);
+    if (amt > 0) results.push({ source: 'purchase', id: m[1], amount: amt });
+  }
+  const jvRe = /\[AP-SETTLE:(jv:[^:\]]+:[^:\]]+):([0-9.]+)\]/gi;
+  while ((m = jvRe.exec(text)) !== null) {
+    const amt = round2(parseFloat(m[2]) || 0);
+    if (amt > 0) results.push({ source: 'jv', id: m[1], amount: amt });
+  }
+  return results;
+};
+
 export function computeOpenApBills(
   purchases: Purchase[],
   journalVouchers: JournalVoucher[] = [],
@@ -159,6 +178,22 @@ export function computeOpenApBills(
     }
   }
 
+  // 1e. Track compound AP settlements posted via Journal Voucher (with Discount/Interest/Bank Charges/Penalties)
+  const activeJvs = (journalVouchers || []).filter((jv) => !jv.isVoided && !(jv as any).is_voided);
+  const compoundApSettleJvIds = new Set<string>();
+  for (const jv of activeJvs) {
+    const tags = extractApSettleTags(jv.memo);
+    if (tags.length === 0) continue;
+    compoundApSettleJvIds.add(String(jv.id));
+    for (const tag of tags) {
+      if (tag.source === 'purchase') {
+        paidByBillId.set(tag.id, round2((paidByBillId.get(tag.id) || 0) + tag.amount));
+      } else {
+        paidByJvRefTag.set(tag.id, round2((paidByJvRefTag.get(tag.id) || 0) + tag.amount));
+      }
+    }
+  }
+
   const results: OpenApBill[] = [];
 
   // 2. Open Purchase On Account (A/P) bills
@@ -195,11 +230,9 @@ export function computeOpenApBills(
   }
 
   // 3. Open Payables initially recorded via Journal Voucher (JV)
-  const activeJvs = (journalVouchers || []).filter((jv) => !jv.isVoided && !(jv as any).is_voided);
-
-  // Also collect subsequent JVs that debit a payable account and reference an earlier JV
   const jvDebitOffsetsByVoucherRef = new Map<string, number>();
   for (const jv of activeJvs) {
+    if (compoundApSettleJvIds.has(String(jv.id))) continue; // already accounted for via exact [AP-SETTLE:...] tags
     const refText = normalizeText(`${jv.reference || ''} ${jv.memo || ''}`);
     const parentJvId = jv.parentVoucherId ? String(jv.parentVoucherId) : '';
     for (const line of jv.lines || []) {
@@ -212,7 +245,6 @@ export function computeOpenApBills(
         const k = `id:${parentJvId}::${acctNorm}`;
         jvDebitOffsetsByVoucherRef.set(k, round2((jvDebitOffsetsByVoucherRef.get(k) || 0) + dr));
       } else if (refText) {
-        // Match against any earlier JV's reference string later
         const k = `text:${jv.id}::${acctNorm}`;
         jvDebitOffsetsByVoucherRef.set(k, round2((jvDebitOffsetsByVoucherRef.get(k) || 0) + dr));
       }
@@ -220,6 +252,7 @@ export function computeOpenApBills(
   }
 
   for (const jv of activeJvs) {
+    if (compoundApSettleJvIds.has(String(jv.id))) continue;
     const jvRefNorm = normalizeText(jv.reference);
     for (const line of jv.lines || []) {
       const cr = round2(Number(line.credit) || 0);
@@ -237,12 +270,11 @@ export function computeOpenApBills(
       if (jvRefNorm) {
         matchedPaid = round2(matchedPaid + (paidByAcctRef.get(`${acctNorm}::${jvRefNorm}`) || 0));
       }
-      // Subtract debit offsets from child JVs linked by parentVoucherId
       matchedPaid = round2(matchedPaid + (jvDebitOffsetsByVoucherRef.get(`id:${jv.id}::${acctNorm}`) || 0));
-      // Subtract debit offsets from other JVs whose memo/reference mentions this JV's reference
       if (jvRefNorm && jvRefNorm.length >= 3) {
         for (const otherJv of activeJvs) {
           if (String(otherJv.id) === String(jv.id)) continue;
+          if (compoundApSettleJvIds.has(String(otherJv.id))) continue;
           if (otherJv.parentVoucherId && String(otherJv.parentVoucherId) === String(jv.id)) continue;
           const otherText = normalizeText(`${otherJv.reference || ''} ${otherJv.memo || ''}`);
           if (!otherText.includes(jvRefNorm)) continue;
@@ -277,8 +309,20 @@ export function computeOpenApBills(
   return results.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
 }
 
+const findCoaMatch = (
+  coaAccounts: CoaAccount[],
+  patterns: RegExp[],
+  fallbackName: string,
+): { id: string; name: string } => {
+  for (const pat of patterns) {
+    const match = coaAccounts.find((a) => !a.hidden && pat.test(String(a.name || '')));
+    if (match) return { id: match.id, name: match.name };
+  }
+  return { id: fallbackName, name: fallbackName };
+};
+
 export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }: ApPaymentModalProps) {
-  const { currentClient, savePurchase, showToast } = useAccounting();
+  const { currentClient, currentClientId, savePurchase, saveJournalVoucher, showToast } = useAccounting();
 
   const [paymentDate, setPaymentDate] = useState(getLocalTodayIso());
   const [paymentMethod, setPaymentMethod] = useState<'Cash' | 'Check' | 'E-payments'>('Check');
@@ -289,6 +333,18 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
   const [sourceFilter, setSourceFilter] = useState<'all' | 'purchase' | 'jv'>('all');
   const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const [payAmounts, setPayAmounts] = useState<Record<string, string>>({});
+
+  // Optional Settlement Adjustments
+  const [showAdjustments, setShowAdjustments] = useState(false);
+  const [discountInput, setDiscountInput] = useState('');
+  const [discountAccount, setDiscountAccount] = useState('');
+  const [interestInput, setInterestInput] = useState('');
+  const [interestAccount, setInterestAccount] = useState('');
+  const [bankChargesInput, setBankChargesInput] = useState('');
+  const [bankChargesAccount, setBankChargesAccount] = useState('');
+  const [penaltiesInput, setPenaltiesInput] = useState('');
+  const [penaltiesAccount, setPenaltiesAccount] = useState('');
+
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
 
@@ -311,7 +367,6 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
     [openBills],
   );
 
-  // Resolve default Accounts Payable account from COA (for Purchase A/P bills)
   const defaultApAccount = useMemo(() => {
     const match = coaAccounts.find((a) => isApAccountTitle(a.name));
     return {
@@ -319,6 +374,37 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
       title: match?.name || 'Accounts Payable',
     };
   }, [coaAccounts]);
+
+  const defaultAdjAccounts = useMemo(
+    () => ({
+      discount: findCoaMatch(
+        coaAccounts,
+        [/purchase\s*discount/i, /early\s*payment\s*discount/i, /discount\s*earned/i, /other\s*income/i],
+        'Purchase Discounts',
+      ),
+      interest: findCoaMatch(
+        coaAccounts,
+        [/interest\s*expense/i, /finance\s*cost/i, /interest/i],
+        'Interest Expense',
+      ),
+      bankCharges: findCoaMatch(
+        coaAccounts,
+        [/bank\s*charges?/i, /bank\s*fees?/i, /bank\s*service/i],
+        'Bank Charges',
+      ),
+      penalties: findCoaMatch(
+        coaAccounts,
+        [/penalt/i, /surcharge/i, /fines/i, /late\s*fee/i, /miscellaneous\s*expense/i],
+        'Penalties and Surcharges',
+      ),
+    }),
+    [coaAccounts],
+  );
+
+  const visibleCoaOptions = useMemo(
+    () => coaAccounts.filter((a) => !a.hidden).map((a) => ({ id: a.id, name: a.name })),
+    [coaAccounts],
+  );
 
   // Reset form when modal opens
   useEffect(() => {
@@ -330,6 +416,15 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
     setNotes('');
     setSearch('');
     setSourceFilter('all');
+    setShowAdjustments(false);
+    setDiscountInput('');
+    setDiscountAccount(defaultAdjAccounts.discount.name);
+    setInterestInput('');
+    setInterestAccount(defaultAdjAccounts.interest.name);
+    setBankChargesInput('');
+    setBankChargesAccount(defaultAdjAccounts.bankCharges.name);
+    setPenaltiesInput('');
+    setPenaltiesAccount(defaultAdjAccounts.penalties.name);
     setError('');
 
     const initSelected: Record<string, boolean> = {};
@@ -342,7 +437,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
     }
     setSelectedIds(initSelected);
     setPayAmounts(initAmounts);
-  }, [open, initialBillId, openBills]);
+  }, [open, initialBillId, openBills, defaultAdjAccounts]);
 
   const filteredBills = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -363,7 +458,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
     [openBills, selectedIds],
   );
 
-  const totalToPay = useMemo(
+  const totalPayableSettled = useMemo(
     () =>
       round2(
         selectedItems.reduce((sum, item) => {
@@ -373,6 +468,13 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
       ),
     [selectedItems, payAmounts],
   );
+
+  const discountAmt = round2(Math.max(0, parseFloat(discountInput.replace(/,/g, '')) || 0));
+  const interestAmt = round2(Math.max(0, parseFloat(interestInput.replace(/,/g, '')) || 0));
+  const bankChargesAmt = round2(Math.max(0, parseFloat(bankChargesInput.replace(/,/g, '')) || 0));
+  const penaltiesAmt = round2(Math.max(0, parseFloat(penaltiesInput.replace(/,/g, '')) || 0));
+  const hasAdjustments = discountAmt > 0 || interestAmt > 0 || bankChargesAmt > 0 || penaltiesAmt > 0;
+  const netCashOutflow = round2(totalPayableSettled - discountAmt + interestAmt + bankChargesAmt + penaltiesAmt);
 
   const toggleSelect = (billId: string) => {
     setSelectedIds((prev) => ({ ...prev, [billId]: !prev[billId] }));
@@ -387,6 +489,30 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
       }
       return next;
     });
+  };
+
+  const resolveAccountRef = (name: string) => {
+    const match = coaAccounts.find((a) => normalizeText(a.name) === normalizeText(name));
+    return {
+      accountId: match?.id || name,
+      accountName: match?.name || name,
+    };
+  };
+
+  const resolveCashCreditAccount = () => {
+    if (paymentMethod === 'Cash') {
+      const m = findCoaMatch(coaAccounts, [/cash\s+on\s+hand/i, /petty\s+cash/i, /^cash$/i], 'Cash on Hand');
+      return { accountId: m.id, accountName: m.name };
+    }
+    const bankTrim = bankName.trim();
+    if (bankTrim) {
+      const exactBank = coaAccounts.find(
+        (a) => !a.hidden && /cash/i.test(a.name) && a.name.toLowerCase().includes(bankTrim.toLowerCase()),
+      );
+      if (exactBank) return { accountId: exactBank.id, accountName: exactBank.name };
+    }
+    const m = findCoaMatch(coaAccounts, [/cash\s+in\s+bank/i, /cash\s*-\s*bank/i, /cash/i], 'Cash in Bank');
+    return { accountId: m.id, accountName: m.name };
   };
 
   const handlePost = async (e: React.FormEvent) => {
@@ -407,6 +533,16 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
       }
     }
 
+    if (discountAmt > totalPayableSettled + 0.01) {
+      setError(`Discount (${peso(discountAmt)}) cannot exceed total payable being settled (${peso(totalPayableSettled)}).`);
+      return;
+    }
+
+    if (netCashOutflow < -0.005) {
+      setError('Net cash outflow cannot be negative. Check your discount amount.');
+      return;
+    }
+
     setPosting(true);
     try {
       const dateStr = paymentDate || getLocalTodayIso();
@@ -416,6 +552,131 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
           ? `${MONTHS[parts[1] - 1]} ${parts[0]}`
           : '';
 
+      if (hasAdjustments) {
+        // Post as a single balanced compound Cash Payment Voucher so Discount (CR) and
+        // Interest/Bank Charges/Penalties (DR) post cleanly to CDJ + GL + Trial Balance.
+        if (!currentClientId) {
+          throw new Error('No active client selected.');
+        }
+
+        const voucherId = `ap_pay_jv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const refNo =
+          checkNumber.trim() ||
+          `APPAY-${dateStr.replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
+
+        const lines: JournalVoucherLine[] = [];
+        const settleTags: string[] = [];
+        const refSummaries: string[] = [];
+
+        selectedItems.forEach((item, idx) => {
+          const payAmt = round2(parseFloat(String(payAmounts[item.billId] ?? item.remaining).replace(/,/g, '')) || 0);
+          const debitAcctId = item.payableAccountId || defaultApAccount.id || item.payableAccountTitle;
+          const debitAcctTitle = item.payableAccountTitle || defaultApAccount.title;
+          lines.push({
+            id: `${voucherId}_dr_ap_${idx}`,
+            accountId: debitAcctId,
+            accountName: debitAcctTitle,
+            debit: payAmt,
+            credit: 0,
+          });
+          settleTags.push(
+            item.source === 'jv'
+              ? `[AP-SETTLE:${item.billId}:${payAmt.toFixed(2)}]`
+              : `[AP-SETTLE:purchase:${item.billId}:${payAmt.toFixed(2)}]`,
+          );
+          refSummaries.push(`${item.payee}${item.reference ? ` (${item.reference})` : ''}`);
+        });
+
+        if (interestAmt > 0) {
+          const acct = resolveAccountRef(interestAccount || defaultAdjAccounts.interest.name);
+          lines.push({
+            id: `${voucherId}_dr_int`,
+            accountId: acct.accountId,
+            accountName: acct.accountName,
+            debit: interestAmt,
+            credit: 0,
+          });
+        }
+
+        if (bankChargesAmt > 0) {
+          const acct = resolveAccountRef(bankChargesAccount || defaultAdjAccounts.bankCharges.name);
+          lines.push({
+            id: `${voucherId}_dr_bank`,
+            accountId: acct.accountId,
+            accountName: acct.accountName,
+            debit: bankChargesAmt,
+            credit: 0,
+          });
+        }
+
+        if (penaltiesAmt > 0) {
+          const acct = resolveAccountRef(penaltiesAccount || defaultAdjAccounts.penalties.name);
+          lines.push({
+            id: `${voucherId}_dr_pen`,
+            accountId: acct.accountId,
+            accountName: acct.accountName,
+            debit: penaltiesAmt,
+            credit: 0,
+          });
+        }
+
+        if (discountAmt > 0) {
+          const acct = resolveAccountRef(discountAccount || defaultAdjAccounts.discount.name);
+          lines.push({
+            id: `${voucherId}_cr_disc`,
+            accountId: acct.accountId,
+            accountName: acct.accountName,
+            debit: 0,
+            credit: discountAmt,
+          });
+        }
+
+        if (netCashOutflow > 0.004) {
+          const cashAcct = resolveCashCreditAccount();
+          lines.push({
+            id: `${voucherId}_cr_cash`,
+            accountId: cashAcct.accountId,
+            accountName: cashAcct.accountName,
+            debit: 0,
+            credit: netCashOutflow,
+          });
+        }
+
+        const adjParts = [
+          discountAmt > 0 ? `Discount -${peso(discountAmt)}` : '',
+          interestAmt > 0 ? `Interest +${peso(interestAmt)}` : '',
+          bankChargesAmt > 0 ? `Bank Charges +${peso(bankChargesAmt)}` : '',
+          penaltiesAmt > 0 ? `Penalties +${peso(penaltiesAmt)}` : '',
+        ].filter(Boolean);
+
+        const memo = [
+          `AP Payment (${paymentMethod}${bankName.trim() ? ` · ${bankName.trim()}` : ''}): ${refSummaries.join(', ')}`,
+          adjParts.length > 0 ? `[${adjParts.join(' | ')}]` : '',
+          notes.trim() ? `· ${notes.trim()}` : '',
+          settleTags.join(' '),
+        ]
+          .filter(Boolean)
+          .join(' ');
+
+        const voucher: JournalVoucher = {
+          id: voucherId,
+          date: dateStr,
+          reference: refNo,
+          memo,
+          lines,
+          isRecurring: false,
+        };
+
+        await saveJournalVoucher(currentClientId, voucher, []);
+        showToast(
+          `Posted AP Payment for ${selectedItems.length} ${selectedItems.length === 1 ? 'item' : 'items'} (Payable settled: ${peso(totalPayableSettled)} · Net cash: ${peso(netCashOutflow)}).`,
+        );
+        onPosted?.(selectedItems.length);
+        onClose();
+        return;
+      }
+
+      // Standard AP Payment (no adjustments): post via savePurchase (Other Payments -> CDJ + GL)
       let postedCount = 0;
       for (const item of selectedItems) {
         const payAmt = round2(parseFloat(String(payAmounts[item.billId] ?? item.remaining).replace(/,/g, '')) || 0);
@@ -472,7 +733,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
         postedCount++;
       }
 
-      showToast(`Posted ${postedCount} AP Payment${postedCount === 1 ? '' : 's'} totaling ${peso(totalToPay)}.`);
+      showToast(`Posted ${postedCount} AP Payment${postedCount === 1 ? '' : 's'} totaling ${peso(totalPayableSettled)}.`);
       onPosted?.(postedCount);
       onClose();
     } catch (err) {
@@ -610,7 +871,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                 : 'No open payables match your current filter or search.'}
             </div>
           ) : (
-            <div className="max-h-72 overflow-y-auto overflow-x-auto">
+            <div className="max-h-64 overflow-y-auto overflow-x-auto">
               <table className="w-full text-xs">
                 <thead className="bg-slate-50/90 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 sticky top-0">
                   <tr>
@@ -629,7 +890,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
                     <th className="px-3 py-2 text-right">Net Payable</th>
                     <th className="px-3 py-2 text-right">Paid</th>
                     <th className="px-3 py-2 text-right">Balance</th>
-                    <th className="px-3 py-2 text-right w-32">Amount to Pay</th>
+                    <th className="px-3 py-2 text-right w-32">Payable Settled</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -708,22 +969,173 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
           )}
         </div>
 
+        {/* Optional Settlement Adjustments (Discount, Interest, Bank Charges, Penalties) */}
+        <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowAdjustments((prev) => !prev)}
+            className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900/70 flex items-center justify-between text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100/80 dark:hover:bg-slate-800/70 cursor-pointer"
+          >
+            <div className="flex items-center gap-2">
+              <span>Settlement Adjustments (Optional: Discount, Interest, Bank Charges, Penalties)</span>
+              {hasAdjustments && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300">
+                  Active
+                </span>
+              )}
+            </div>
+            {showAdjustments ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          </button>
+
+          {showAdjustments && (
+            <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-white dark:bg-slate-950/30 border-t border-slate-200 dark:border-slate-700">
+              {/* Purchase / Early Payment Discount */}
+              <div className="space-y-1.5">
+                <label className="form-label text-emerald-700 dark:text-emerald-400">
+                  Discount (− Cash · CR)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={discountInput}
+                  onChange={(e) => setDiscountInput(e.target.value)}
+                  placeholder="0.00"
+                  className="form-input font-mono tabular-nums"
+                />
+                <select
+                  value={discountAccount}
+                  onChange={(e) => setDiscountAccount(e.target.value)}
+                  className="w-full text-[11px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                >
+                  {!visibleCoaOptions.some((a) => normalizeText(a.name) === normalizeText(discountAccount)) && (
+                    <option value={discountAccount}>{discountAccount}</option>
+                  )}
+                  {visibleCoaOptions.map((a) => (
+                    <option key={`disc-${a.id}`} value={a.name}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Interest Expense */}
+              <div className="space-y-1.5">
+                <label className="form-label text-amber-700 dark:text-amber-400">
+                  Interest (+ Cash · DR)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={interestInput}
+                  onChange={(e) => setInterestInput(e.target.value)}
+                  placeholder="0.00"
+                  className="form-input font-mono tabular-nums"
+                />
+                <select
+                  value={interestAccount}
+                  onChange={(e) => setInterestAccount(e.target.value)}
+                  className="w-full text-[11px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                >
+                  {!visibleCoaOptions.some((a) => normalizeText(a.name) === normalizeText(interestAccount)) && (
+                    <option value={interestAccount}>{interestAccount}</option>
+                  )}
+                  {visibleCoaOptions.map((a) => (
+                    <option key={`int-${a.id}`} value={a.name}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Bank Charges */}
+              <div className="space-y-1.5">
+                <label className="form-label text-amber-700 dark:text-amber-400">
+                  Bank Charges (+ Cash · DR)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={bankChargesInput}
+                  onChange={(e) => setBankChargesInput(e.target.value)}
+                  placeholder="0.00"
+                  className="form-input font-mono tabular-nums"
+                />
+                <select
+                  value={bankChargesAccount}
+                  onChange={(e) => setBankChargesAccount(e.target.value)}
+                  className="w-full text-[11px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                >
+                  {!visibleCoaOptions.some((a) => normalizeText(a.name) === normalizeText(bankChargesAccount)) && (
+                    <option value={bankChargesAccount}>{bankChargesAccount}</option>
+                  )}
+                  {visibleCoaOptions.map((a) => (
+                    <option key={`bank-${a.id}`} value={a.name}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Penalties & Other Charges */}
+              <div className="space-y-1.5">
+                <label className="form-label text-rose-700 dark:text-rose-400">
+                  Penalties / Other (+ Cash · DR)
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={penaltiesInput}
+                  onChange={(e) => setPenaltiesInput(e.target.value)}
+                  placeholder="0.00"
+                  className="form-input font-mono tabular-nums"
+                />
+                <select
+                  value={penaltiesAccount}
+                  onChange={(e) => setPenaltiesAccount(e.target.value)}
+                  className="w-full text-[11px] px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300"
+                >
+                  {!visibleCoaOptions.some((a) => normalizeText(a.name) === normalizeText(penaltiesAccount)) && (
+                    <option value={penaltiesAccount}>{penaltiesAccount}</option>
+                  )}
+                  {visibleCoaOptions.map((a) => (
+                    <option key={`pen-${a.id}`} value={a.name}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Accounting Preview + Action Footer */}
         <div className="rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-slate-600 dark:text-slate-300 space-y-0.5">
+          <div className="text-xs text-slate-600 dark:text-slate-300 space-y-0.5 max-w-xl">
             <div className="font-bold text-slate-800 dark:text-slate-100">
-              Auto-Posted Entry: DR [Payable Account] / CR {paymentMethod === 'Cash' ? 'Cash' : bankName.trim() || 'Cash in Bank'}
+              {hasAdjustments
+                ? `Balanced Compound Entry (CDJ / GL): DR Payable (${peso(totalPayableSettled)})${
+                    interestAmt > 0 ? ` + DR Interest (${peso(interestAmt)})` : ''
+                  }${bankChargesAmt > 0 ? ` + DR Bank Charges (${peso(bankChargesAmt)})` : ''}${
+                    penaltiesAmt > 0 ? ` + DR Penalties (${peso(penaltiesAmt)})` : ''
+                  } / ${discountAmt > 0 ? `CR Discount (${peso(discountAmt)}) + ` : ''}CR ${
+                    paymentMethod === 'Cash' ? 'Cash' : bankName.trim() || 'Cash in Bank'
+                  } (${peso(netCashOutflow)})`
+                : `Auto-Posted Entry: DR [Payable Account] / CR ${paymentMethod === 'Cash' ? 'Cash' : bankName.trim() || 'Cash in Bank'}`}
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Each selected item debits its exact payable account (Accounts Payable for Purchases; original JV liability account for JV payables) with Non-VAT/Exempt tax so input VAT is never double-counted.
+              Open payable balance decreases by exact Payable Settled ({peso(totalPayableSettled)}) regardless of discount or extra charges.
             </div>
           </div>
           <div className="text-right">
             <div className="text-[11px] uppercase tracking-wider font-bold text-slate-500 dark:text-slate-400">
-              Total AP Payment ({selectedItems.length} {selectedItems.length === 1 ? 'item' : 'items'})
+              Net Cash / Bank Paid ({selectedItems.length} {selectedItems.length === 1 ? 'item' : 'items'})
             </div>
             <div className="text-lg font-black font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-              {peso(totalToPay)}
+              {peso(Math.max(0, netCashOutflow))}
             </div>
           </div>
         </div>
@@ -740,7 +1152,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
           </button>
           <button
             type="submit"
-            disabled={posting || selectedItems.length === 0 || totalToPay <= 0}
+            disabled={posting || selectedItems.length === 0 || totalPayableSettled <= 0}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm disabled:opacity-40 cursor-pointer"
           >
             <CheckCircle2 className="w-3.5 h-3.5" />
