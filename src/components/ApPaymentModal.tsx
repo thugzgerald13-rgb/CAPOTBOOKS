@@ -60,7 +60,7 @@ const isPayableAccount = (
     if (typeNorm.includes('asset')) {
       return { matched: false, coa };
     }
-    if (!typeNorm.includes('liability')) {
+    if (!typeNorm.includes('liabil')) {
       return { matched: false, coa };
     }
     const title = coa.name || accountName || '';
@@ -757,7 +757,7 @@ export function ApPaymentModal({ open, onClose, initialBillId = null, onPosted }
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="AP Payment (Settle Open Payables)" maxWidth="max-w-5xl">
+    <Modal open={open} onClose={onClose} title="AP Payment (Settle Open Payables)" size="xl">
       <form onSubmit={handlePost} className="space-y-4">
         {error && (
           <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
