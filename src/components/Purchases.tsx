@@ -186,7 +186,24 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     { value: 'with', label: 'With Withholding Tax (EWT)', permission: 'withholding' },
   ].filter((option) => canPurchaseDropdown('withholding', option.permission));
 
-  const { currentClient, currentClientId, currentDat, savePurchase, deletePurchase, showToast, setHistoryTab, navigateToPage } = useAccounting();
+  const { currentClient, currentClientId, businessProfile, currentDat, savePurchase, deletePurchase, showToast, setHistoryTab, navigateToPage } = useAccounting();
+
+  // Hide Withholding Tax (EWT) fields unless 0619-E / 1601-EQ is in Additional BIR Forms
+  // OR Top Withholding Agent is enabled in Client / Business Profiles.
+  const showPurchaseWithholding = useMemo(() => {
+    const forms = [
+      ...(Array.isArray(currentClient?.additionalBirForms) ? currentClient.additionalBirForms : []),
+      ...(Array.isArray(businessProfile?.additionalBirForms) ? businessProfile.additionalBirForms : []),
+    ].map((f) => String(f || '').trim().toUpperCase());
+    const hasEwtForm = forms.some((f) => f === '0619-E' || f === '1601-EQ' || f === '0619E' || f === '1601EQ');
+    const isTwa = Boolean(currentClient?.isTopWithholdingAgent || businessProfile?.isTopWithholdingAgent);
+    return hasEwtForm || isTwa;
+  }, [
+    currentClient?.additionalBirForms,
+    currentClient?.isTopWithholdingAgent,
+    businessProfile?.additionalBirForms,
+    businessProfile?.isTopWithholdingAgent,
+  ]);
 
   const [date, setDate] = useState(getLocalTodayIso());
   const [paymentMethod, setPaymentMethod] = useState(() => {
@@ -343,7 +360,15 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
           : parseMoney(zeroRatedAmount)
       );
   const activeInputVat = isOtherPayments ? 0 : round2(inputTax);
-  const activeWht = withholdingOption === 'with' ? round2(whtAmount) : 0;
+  useEffect(() => {
+    if (!showPurchaseWithholding && withholdingOption !== 'w/o') {
+      setWithholdingOption('w/o');
+      setAtcCode('');
+      setWhtAmount(0);
+    }
+  }, [showPurchaseWithholding, withholdingOption]);
+
+  const activeWht = showPurchaseWithholding && withholdingOption === 'with' ? round2(whtAmount) : 0;
   const activeNetPayable = round2(Math.max(0, activeGrossTotal - activeWht));
   const mixedExemptExceedsGross = !isOtherPayments && vatType === 'vat-nonvat' && parseMoney(exemptAmount) > parseMoney(amount) + 0.004;
 
@@ -929,10 +954,10 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       ...(taxRegimeBucket ? { taxRegimeBucket } : {}),
       exemptAmount: isOtherPayments ? otherPaymentTotal : (vatType === 'non-vat' || vatType === 'vat-nonvat' ? parsedExemptAmount : 0),
       zeroRatedAmount: isOtherPayments ? 0 : (vatType === 'zero-rated' ? parsedZeroRatedAmount : 0),
-      withholdingOption,
-      atcCode: withholdingOption === 'with' ? atcCode : null,
-      whtRate: withholdingOption === 'with' ? (ATC_SCHEDULE.find(e => e.code === atcCode)?.rate ?? null) : null,
-      whtAmount: withholdingOption === 'with' ? whtAmount : 0,
+      withholdingOption: showPurchaseWithholding ? withholdingOption : 'w/o',
+      atcCode: showPurchaseWithholding && withholdingOption === 'with' ? atcCode : null,
+      whtRate: showPurchaseWithholding && withholdingOption === 'with' ? (ATC_SCHEDULE.find(e => e.code === atcCode)?.rate ?? null) : null,
+      whtAmount: showPurchaseWithholding && withholdingOption === 'with' ? whtAmount : 0,
       accountId: isOtherPayments
         ? (validOtherPaymentEntries.length === 1 ? resolveCoaId(validOtherPaymentEntries[0].accountTitle) : undefined)
         : resolveCoaId(accountTitle),
@@ -1436,36 +1461,40 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                   </div>
                 )}
 
-                {/* Withholding Tax (supported on Invoiced, AP, AND Other Payments) */}
-                <div>
-                  <label className="form-label text-slate-700 dark:text-slate-200">Withholding Tax (EWT)</label>
-                  <select
-                    value={withholdingOption}
-                    onChange={e => setWithholdingOption(e.target.value as 'w/o' | 'with')}
-                    className="form-input bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700"
-                    disabled={withholdingOptions.length === 0}
-                  >
-                    {withholdingOptions.map(opt => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                {withholdingOption === 'with' && (
+                {/* Withholding Tax (shown only if 0619-E / 1601-EQ is enabled or Top Withholding Agent is selected) */}
+                {showPurchaseWithholding && (
                   <>
-                    <div className="lg:col-span-2">
-                      <label className="form-label text-slate-700 dark:text-slate-200">
-                        ATC / Nature of Income Payment <span className="text-rose-500">*</span>
-                      </label>
-                      <AtcSelect value={atcCode} onChange={setAtcCode} />
-                      <p className="text-[11px] text-slate-400 mt-1">Rates per the BIR Schedule of Alphanumeric Tax Codes (ATC).</p>
-                    </div>
                     <div>
-                      <label className="form-label text-slate-500 dark:text-slate-400">
-                        Withholding Tax (₱){selectedAtcEntry ? ` @ ${selectedAtcEntry.rateLabel}` : ''}
-                      </label>
-                      <input type="text" readOnly value={formatPeso(whtAmount)} className="form-input font-mono tabular-nums text-right bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-bold cursor-not-allowed" />
+                      <label className="form-label text-slate-700 dark:text-slate-200">Withholding Tax (EWT)</label>
+                      <select
+                        value={withholdingOption}
+                        onChange={e => setWithholdingOption(e.target.value as 'w/o' | 'with')}
+                        className="form-input bg-slate-50 dark:bg-slate-900 border-slate-300 dark:border-slate-700"
+                        disabled={withholdingOptions.length === 0}
+                      >
+                        {withholdingOptions.map(opt => (
+                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </select>
                     </div>
+
+                    {withholdingOption === 'with' && (
+                      <>
+                        <div className="lg:col-span-2">
+                          <label className="form-label text-slate-700 dark:text-slate-200">
+                            ATC / Nature of Income Payment <span className="text-rose-500">*</span>
+                          </label>
+                          <AtcSelect value={atcCode} onChange={setAtcCode} />
+                          <p className="text-[11px] text-slate-400 mt-1">Rates per the BIR Schedule of Alphanumeric Tax Codes (ATC).</p>
+                        </div>
+                        <div>
+                          <label className="form-label text-slate-500 dark:text-slate-400">
+                            Withholding Tax (₱){selectedAtcEntry ? ` @ ${selectedAtcEntry.rateLabel}` : ''}
+                          </label>
+                          <input type="text" readOnly value={formatPeso(whtAmount)} className="form-input font-mono tabular-nums text-right bg-slate-100 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 font-bold cursor-not-allowed" />
+                        </div>
+                      </>
+                    )}
                   </>
                 )}
 
