@@ -23,13 +23,20 @@ const ACCOUNT_TYPES = ['Asset', 'Liabilities', 'Equity', 'Capital', 'Revenue', '
 // valid for the client's Chart of Accounts. Existing CAPOT profiles use
 // `Individual` vs `Non-Individual`; sole-proprietor wording is also accepted
 // so the rule continues to work if the profile value is expanded later.
-function isIndividualTaxpayer(classification?: string): boolean {
+function isIndividualTaxpayer(classification?: string, subClassification?: string): boolean {
   const value = String(classification || '').trim().toLowerCase();
-  return value === 'individual' || value.includes('sole proprietor') || value.includes('sole proprietorship');
+  if (value === 'individual' || value.includes('sole proprietor') || value.includes('sole proprietorship')) {
+    return true;
+  }
+  if (!value || value === 'auto') {
+    const sub = String(subClassification || '').trim().toLowerCase();
+    return sub === 'sole_proprietor' || sub === 'professional' || sub === 'mixed_income';
+  }
+  return false;
 }
 
-function ownershipAccountType(classification?: string): 'Equity' | 'Capital' {
-  return isIndividualTaxpayer(classification) ? 'Capital' : 'Equity';
+function ownershipAccountType(classification?: string, subClassification?: string): 'Equity' | 'Capital' {
+  return isIndividualTaxpayer(classification, subClassification) ? 'Capital' : 'Equity';
 }
 
 function defaultAccountsFor(
@@ -1622,7 +1629,7 @@ export function ChartOfAccounts() {
   const [reviewTypeFilter, setReviewTypeFilter] = useState('All');
   const [coaSearch, setCoaSearch] = useState('');
   const [showHiddenAccounts, setShowHiddenAccounts] = useState(false);
-  const [templateClassification, setTemplateClassification] = useState<'Individual' | 'Non-Individual'>(isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual');
+  const [templateClassification, setTemplateClassification] = useState<'Individual' | 'Non-Individual'>(isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Individual' : 'Non-Individual');
   const [templateBusinessType, setTemplateBusinessType] = useState<keyof typeof COA_TEMPLATE_GROUPS>(() => {
     const industry = String(currentClient?.industry || '').toLowerCase();
     if (industry === 'retail') return 'Retail';
@@ -1766,7 +1773,7 @@ export function ChartOfAccounts() {
   // after an early `return`) or React throws "Rendered more/fewer hooks than
   // during the previous render" the moment currentClient toggles between
   // null/defined.
-  const ownershipType = ownershipAccountType(currentClient?.taxpayerClassification);
+  const ownershipType = ownershipAccountType(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification);
   const allowedAccountTypes = useMemo(
     () => ACCOUNT_TYPES.filter(type => type !== (ownershipType === 'Capital' ? 'Equity' : 'Capital')),
     [ownershipType]
@@ -1807,23 +1814,38 @@ export function ChartOfAccounts() {
     if (!currentClientId || !currentClient?.accounts?.length || !canCoaAction('edit')) return;
 
     const rawAccounts = currentClient.accounts;
+    const targetHeaderName = ownershipType === 'Capital' ? 'CAPITAL' : 'EQUITY';
+    const needsHeaderRename = (account: CoaAccount) => {
+      if (!account.isHeader) return false;
+      const upper = String(account.name || '').trim().toUpperCase();
+      if (ownershipType === 'Capital') {
+        return upper === 'EQUITY' || upper === "OWNER'S EQUITY" || upper === "OWNERS' EQUITY" || upper === "STOCKHOLDERS' EQUITY" || upper === "SHAREHOLDERS' EQUITY";
+      }
+      return upper === 'CAPITAL';
+    };
     const mismatched = rawAccounts.some(account =>
-      (account.type === 'Equity' || account.type === 'Capital') && account.type !== ownershipType
+      ((account.type === 'Equity' || account.type === 'Capital') && account.type !== ownershipType) ||
+      needsHeaderRename(account)
     );
     if (!mismatched) {
       classificationMigrationRef.current = '';
       return;
     }
 
-    const migrationKey = `${currentClientId}:${ownershipType}:${rawAccounts.map(a => `${a.id}:${a.type}`).join('|')}`;
+    const migrationKey = `${currentClientId}:${ownershipType}:${rawAccounts.map(a => `${a.id}:${a.type}:${a.name}`).join('|')}`;
     if (classificationMigrationRef.current === migrationKey) return;
     classificationMigrationRef.current = migrationKey;
 
-    const converted = rawAccounts.map(account =>
-      account.type === 'Equity' || account.type === 'Capital'
-        ? { ...account, type: ownershipType }
-        : account
-    );
+    const converted = rawAccounts.map(account => {
+      const isOwnership = account.type === 'Equity' || account.type === 'Capital';
+      const renameHeader = needsHeaderRename(account);
+      if (!isOwnership && !renameHeader) return account;
+      return {
+        ...account,
+        ...(isOwnership ? { type: ownershipType } : {}),
+        ...(renameHeader ? { name: targetHeaderName } : {}),
+      };
+    });
 
     void saveCoaAccounts(converted).catch(error => {
       classificationMigrationRef.current = '';
@@ -1937,7 +1959,7 @@ export function ChartOfAccounts() {
   // also cannot be deleted; a 3rd-level group can be deleted because some groups do
   // not apply to every business type.
   const hierarchyCategoryOptions = getCoaCategoryOptions(
-    isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
+    isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Individual' : 'Non-Individual',
     resolveCoaTemplateBusinessType(currentClient?.industry),
     accounts
   );
@@ -1954,7 +1976,7 @@ export function ChartOfAccounts() {
   // taxpayer classification and business type, resolved to the fixed COA's accounts.
   const reviewCategoryOptions = showUploadChoice
     ? getCoaCategoryOptions(
-        isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
+        isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Individual' : 'Non-Individual',
         resolveCoaTemplateBusinessType(currentClient?.industry),
         defaultAccountsFor(
           currentClient?.taxpayerClassification,
@@ -2508,7 +2530,7 @@ export function ChartOfAccounts() {
       analysis.skipped += analysis.accounts.length - postableAccounts.length;
       analysis.accounts = postableAccounts.map(account => {
         const normalizedType = normalizeUploadedType(account.type).type;
-        const taxpayerType = isIndividualTaxpayer(currentClient?.taxpayerClassification)
+        const taxpayerType = isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification)
           ? (normalizedType === 'Equity' ? 'Capital' : normalizedType)
           : (normalizedType === 'Capital' ? 'Equity' : normalizedType);
         const normalizedAccount = { ...account, type: taxpayerType, normalSide: account.normalSide || inferNormalSide(taxpayerType, account.name) };
@@ -2532,7 +2554,7 @@ export function ChartOfAccounts() {
       setPendingUploadFileName(file.name);
       setPendingUploadAnalysis(analysis);
       const uploadOptions = getCoaCategoryOptions(
-        isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
+        isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Individual' : 'Non-Individual',
         resolveCoaTemplateBusinessType(currentClient?.industry),
         fixedAccounts
       );
@@ -2703,7 +2725,7 @@ export function ChartOfAccounts() {
       const droppedGroupIds = new Set<string>();
       if (!overwrite && currentClient?.accounts?.length) {
         getCoaCategoryOptions(
-          isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
+          isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Individual' : 'Non-Individual',
           resolveCoaTemplateBusinessType(currentClient?.industry),
           fixedAccounts
         ).filter(option => option.depth === 2 && !accounts.some(existing => String(existing.id) === String(option.id)))
@@ -2733,7 +2755,7 @@ export function ChartOfAccounts() {
         .map(account => {
           const cleanName = String(account.name || '').trim();
           const normalizedType = normalizeUploadedType(account.type).type;
-          const taxpayerType = isIndividualTaxpayer(currentClient?.taxpayerClassification)
+          const taxpayerType = isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification)
             ? (normalizedType === 'Equity' ? 'Capital' : normalizedType)
             : (normalizedType === 'Capital' ? 'Equity' : normalizedType);
           // Preserve explicit contra-account normalSide (e.g. Accumulated Depreciation, Drawings, Sales Returns)
@@ -2753,7 +2775,7 @@ export function ChartOfAccounts() {
       let finalAccounts: CoaAccount[];
       if (overwrite) {
         const applyOptions = getCoaCategoryOptions(
-          isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Individual' : 'Non-Individual',
+          isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Individual' : 'Non-Individual',
           businessType,
           fixedAccounts
         );
@@ -3750,7 +3772,7 @@ export function ChartOfAccounts() {
                                     onChange={e => updatePendingReviewType(index, e.target.value)}
                                     className="w-full form-input text-xs py-1 px-1.5 bg-white dark:bg-slate-800"
                                   >
-                                    {ACCOUNT_TYPES.filter(type => type !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital')).map(type => (
+                                    {ACCOUNT_TYPES.filter(type => type !== (isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Equity' : 'Capital')).map(type => (
                                       <option key={type} value={type}>{type}</option>
                                     ))}
                                   </select>
@@ -3978,7 +4000,7 @@ export function ChartOfAccounts() {
                       className="w-full form-input text-xs"
                     >
                       {coaTypeOptions
-                        .filter(opt => opt.value !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital'))
+                        .filter(opt => opt.value !== (isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Equity' : 'Capital'))
                         .map(opt => (
                           <option key={opt.value} value={opt.value}>{opt.value}</option>
                         ))}
@@ -4223,7 +4245,7 @@ export function ChartOfAccounts() {
                           className="w-full form-input text-xs"
                         >
                           {coaTypeOptions
-                            .filter(opt => opt.value === editType || opt.value !== (isIndividualTaxpayer(currentClient?.taxpayerClassification) ? 'Equity' : 'Capital'))
+                            .filter(opt => opt.value === editType || opt.value !== (isIndividualTaxpayer(currentClient?.taxpayerClassification, currentClient?.taxpayerSubClassification) ? 'Equity' : 'Capital'))
                             .map(opt => (
                               <option key={opt.value} value={opt.value}>{opt.value}</option>
                             ))}

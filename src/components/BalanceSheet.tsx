@@ -22,6 +22,7 @@ import {
   type BsAccountInput,
 } from '../lib/balanceSheetTemplates';
 import { generateCSV } from '../lib/utils';
+import { resolveBusinessWorkflow } from '../lib/taxEngine';
 import { AccountDrilldownModal, type DrilldownTarget } from './ui/AccountDrilldownModal';
 import { BalanceSheetFormatEditor } from './BalanceSheetFormatEditor';
 import { NET_INCOME_ID } from '../utils/fileParser';
@@ -58,6 +59,22 @@ export function BalanceSheet() {
   const canEdit = usePermission('edit_transactions');
 
   const { currentClient, currentClientId, saveFinancialReportSnapshot } = useAccounting();
+  const isIndividualProfile = useMemo(
+    () => resolveBusinessWorkflow(currentClient).classification === 'Individual',
+    [currentClient]
+  );
+  const formatOwnershipLabel = (label: string): string => {
+    if (!isIndividualProfile) return label;
+    return String(label || '')
+      .replace(/STOCKHOLDERS['’]?\s+EQUITY/g, 'CAPITAL')
+      .replace(/SHAREHOLDERS['’]?\s+EQUITY/g, 'CAPITAL')
+      .replace(/OWNER['’]?S\s+EQUITY/g, "OWNER'S CAPITAL")
+      .replace(/Stockholders['’]?\s+Equity/gi, "Owner's Capital")
+      .replace(/Shareholders['’]?\s+Equity/gi, "Owner's Capital")
+      .replace(/Owner['’]?s\s+Equity/gi, "Owner's Capital")
+      .replace(/\bEQUITY\b/g, 'CAPITAL')
+      .replace(/\bEquity\b/g, 'Capital');
+  };
   const [balances, setBalances] = useState<Line[]>([]);
   const [reportError, setReportError] = useState<string | null>(null);
 
@@ -146,8 +163,8 @@ export function BalanceSheet() {
     if (Math.abs(priorUnclosedCur) > 0.004 || Math.abs(priorUnclosedPrior) > 0.004) {
       mapped.push({
         account_id: '__PRIOR_UNCLOSED_EARNINGS__',
-        account_name: 'Retained Earnings (Prior Years Unclosed)',
-        account_type: 'Equity',
+        account_name: isIndividualProfile ? "Owner's Capital (Prior Years Unclosed)" : 'Retained Earnings (Prior Years Unclosed)',
+        account_type: isIndividualProfile ? 'Capital' : 'Equity',
         balance: -priorUnclosedCur,
         period_debit: 0,
         period_credit: priorUnclosedCur - priorUnclosedPrior,
@@ -331,7 +348,7 @@ export function BalanceSheet() {
           rows.push(rowOf(curSection, r.label, r.cur, r.prior));
         }
       } else if (r.kind === 'net_income') {
-        rows.push(rowOf(curSection || 'Equity', r.label, r.cur, r.prior));
+        rows.push(rowOf(formatOwnershipLabel(curSection || 'Equity'), formatOwnershipLabel(r.label), r.cur, r.prior));
       } else if (r.kind === 'subtotal') {
         rows.push(rowOf(curSection, r.label, r.cur, r.prior));
       }
@@ -592,7 +609,7 @@ export function BalanceSheet() {
                               : 'pt-4 pb-1.5 pl-4 text-xs font-bold uppercase tracking-wide text-slate-600 dark:text-slate-300'
                           }
                         >
-                          {row.label}
+                          {formatOwnershipLabel(row.label)}
                         </td>
                       </tr>
                     );
@@ -613,7 +630,7 @@ export function BalanceSheet() {
                           key={row.id}
                           className={row.unmapped ? 'bg-amber-50/40 dark:bg-amber-950/20' : undefined}
                         >
-                          <td className="pl-6 py-1.5 font-medium text-slate-800 dark:text-slate-100">{row.label}</td>
+                          <td className="pl-6 py-1.5 font-medium text-slate-800 dark:text-slate-100">{formatOwnershipLabel(row.label)}</td>
                           <td className={`${money} font-semibold`}>{formatAccountAmount(row.cur)}</td>
                           {showPctAssets && <td className={pctCls}>{fmtPct(pctOfAssets(row.cur))}</td>}
                           <td className={`${money} text-slate-400`}>{formatAccountAmount(row.prior)}</td>
@@ -630,7 +647,7 @@ export function BalanceSheet() {
                             colSpan={totalCols}
                             className="pl-6 pt-2 pb-0.5 text-xs font-semibold text-slate-700 dark:text-slate-200"
                           >
-                            {row.label}
+                            {formatOwnershipLabel(row.label)}
                           </td>
                         </tr>
                         {visibleAccts.map(a => (
@@ -653,7 +670,7 @@ export function BalanceSheet() {
                         ))}
                         {visibleAccts.length > 1 && (
                           <tr className="text-xs text-slate-600 dark:text-slate-400">
-                            <td className="pl-8 py-1 italic">Total {row.label}</td>
+                            <td className="pl-8 py-1 italic">Total {formatOwnershipLabel(row.label)}</td>
                             <td className={`${money} border-t border-slate-200 dark:border-slate-700 font-semibold`}>
                               {formatAccountAmount(row.cur)}
                             </td>
@@ -671,7 +688,7 @@ export function BalanceSheet() {
                   if (row.kind === 'net_income') {
                     return (
                       <tr key={row.id}>
-                        <td className="pl-6 py-1.5 font-medium text-slate-800 dark:text-slate-100">{row.label}</td>
+                        <td className="pl-6 py-1.5 font-medium text-slate-800 dark:text-slate-100">{formatOwnershipLabel(row.label)}</td>
                         <td className={`${money} font-semibold`}>{formatAccountAmount(row.cur)}</td>
                         {showPctAssets && <td className={pctCls}>{fmtPct(pctOfAssets(row.cur))}</td>}
                         {priorCell(NET_INCOME_ID, row.prior)}
@@ -690,7 +707,7 @@ export function BalanceSheet() {
                     : 'font-semibold border-t border-slate-200 dark:border-slate-800';
                   return (
                     <tr key={row.id} className={rowCls}>
-                      <td className="pl-4 py-2 uppercase">{row.label}</td>
+                      <td className="pl-4 py-2 uppercase">{formatOwnershipLabel(row.label)}</td>
                       <td className={money}>{formatAccountAmount(row.cur)}</td>
                       {showPctAssets && <td className={pctCls}>{fmtPct(pctOfAssets(row.cur))}</td>}
                       <td className={`${money} text-slate-500 dark:text-slate-400`}>{formatAccountAmount(row.prior)}</td>
@@ -709,7 +726,7 @@ export function BalanceSheet() {
               }`}
             >
               {Math.abs(diffCur) < 0.01
-                ? `BALANCED (${effectiveYear}) — Assets equal Liabilities & Equity`
+                ? `BALANCED (${effectiveYear}) — Assets equal Liabilities & ${isIndividualProfile ? 'Capital' : 'Equity'}`
                 : `UNBALANCED (${effectiveYear}) — Difference: ${formatAccountAmount(diffCur)}`}
               {Math.abs(diffPrior) >= 0.01 && (
                 <div className="text-xs font-medium mt-1">
