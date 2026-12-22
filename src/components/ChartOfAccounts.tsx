@@ -906,6 +906,35 @@ export function nextAvailableCode(code: string, usedIds: string[]): string {
   return candidate;
 }
 
+function forwardSubAccountCode(
+  childCode: string,
+  oldParentCode: string,
+  newParentCode: string
+): string | null {
+  // 1. Prefix-delimited sub-account code (e.g. 2001-01 -> 2002-01, 111100.01 -> 111200.01, A-1001-01 -> A-1002-01)
+  if (
+    childCode.length > oldParentCode.length &&
+    childCode.startsWith(oldParentCode) &&
+    /^[-._/\sA-Za-z]/.test(childCode.slice(oldParentCode.length))
+  ) {
+    return `${newParentCode}${childCode.slice(oldParentCode.length)}`;
+  }
+
+  // 2. Numeric-offset sub-account code (e.g. parent 111100 -> 111200, child 111101 -> 111201)
+  const oldPM = oldParentCode.match(/^(.*?)(\d+)$/);
+  const newPM = newParentCode.match(/^(.*?)(\d+)$/);
+  const childM = childCode.match(/^(.*?)(\d+)$/);
+  if (oldPM && newPM && childM && oldPM[1] === newPM[1] && childM[1] === oldPM[1] && childM[2].length === oldPM[2].length) {
+    const delta = parseInt(newPM[2], 10) - parseInt(oldPM[2], 10);
+    const width = childM[2].length;
+    const nextNum = parseInt(childM[2], 10) + delta;
+    if (nextNum < 0 || (!childM[1] && width === 6 && nextNum > 999999)) return null;
+    return `${childM[1]}${String(nextNum).padStart(width, '0')}`;
+  }
+
+  return null;
+}
+
 export function shiftAccountsForInsertion(
   accountsList: CoaAccount[],
   insertCode: string,
@@ -916,16 +945,16 @@ export function shiftAccountsForInsertion(
   if (!match) return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
 
   const prefix = match[1];
-  const insertNumber = parseInt(match[2], 10);
+  const insertDigits = match[2];
+  const insertNumber = parseInt(insertDigits, 10);
   const codePattern = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\d+)$`);
 
-  // Limit insertion/resequencing to non-header siblings in the same Account Type
+  // Limit primary sibling resequencing to non-header siblings in the same Account Type
   // (and same parentId when supplied) so fixed hierarchy headers are never shifted.
   const targetType = (accountType || '').trim().toLowerCase();
   const targetParent = parentId !== undefined ? String(parentId || '') : null;
-  const mapping = new Map<string, string>();
-  let shiftedCount = 0;
 
+  const siblingCandidates: Array<{ account: CoaAccount; code: string; num: number; width: number }> = [];
   for (const account of accountsList) {
     if (account.isHeader) continue;
     if (targetType && String(account.type || '').trim().toLowerCase() !== targetType) continue;
@@ -937,16 +966,69 @@ export function shiftAccountsForInsertion(
 
     const number = parseInt(accountMatch[1], 10);
     if (number < insertNumber) continue;
+    siblingCandidates.push({ account, code: accountCode, num: number, width: accountMatch[1].length });
+  }
 
-    const width = accountMatch[1].length;
-    const newNumber = number + 1;
-    // Prevent 6-digit numeric overflow (e.g. 999999 -> 1000000).
-    if (!prefix && width === 6 && newNumber > 999999) {
+  if (siblingCandidates.length === 0) return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
+
+  // Detect natural step size for 6-digit numeric parent codes (e.g. 111100, 111200 -> step 100)
+  // so sub-accounts like 111101..111199 have room to shift cleanly with their parent.
+  let step = 1;
+  if (!prefix && insertDigits.length === 6 && insertNumber % 100 === 0) {
+    const allSiblingsMultipleOf100 = siblingCandidates.every(s => s.num % 100 === 0);
+    const hasNumericChild = accountsList.some(a =>
+      siblingCandidates.some(s => String(a.parentId || '') === s.code && /^\d{6}$/.test(String(a.id)))
+    );
+    if (allSiblingsMultipleOf100 && (siblingCandidates.length > 1 || hasNumericChild)) {
+      step = 100;
+    }
+  } else if (!prefix && insertDigits.length === 6 && insertNumber % 10 === 0) {
+    const allSiblingsMultipleOf10 = siblingCandidates.every(s => s.num % 10 === 0);
+    const hasNumericChild = accountsList.some(a =>
+      siblingCandidates.some(s => String(a.parentId || '') === s.code && /^\d{6}$/.test(String(a.id)))
+    );
+    if (allSiblingsMultipleOf10 && (siblingCandidates.length > 1 || hasNumericChild)) {
+      step = 10;
+    }
+  }
+
+  const mapping = new Map<string, string>();
+  let shiftedCount = 0;
+
+  for (const s of siblingCandidates) {
+    const newNumber = s.num + step;
+    if (!prefix && s.width === 6 && newNumber > 999999) {
       return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
     }
-    const newCode = `${prefix}${String(newNumber).padStart(width, '0')}`;
-    mapping.set(accountCode, newCode);
+    const newCode = `${prefix}${String(newNumber).padStart(s.width, '0')}`;
+    mapping.set(s.code, newCode);
     shiftedCount += 1;
+  }
+
+  // Recursively forward all descendant sub-accounts together with their shifted parent's new code
+  const childrenByParent = new Map<string, CoaAccount[]>();
+  for (const acc of accountsList) {
+    if (!acc.parentId) continue;
+    const pid = String(acc.parentId);
+    const list = childrenByParent.get(pid) || [];
+    list.push(acc);
+    childrenByParent.set(pid, list);
+  }
+
+  const queue: Array<[string, string]> = Array.from(mapping.entries());
+  while (queue.length > 0) {
+    const [oldParentCode, newParentCode] = queue.shift()!;
+    const children = childrenByParent.get(oldParentCode) || [];
+    for (const child of children) {
+      const oldChildCode = String(child.id);
+      if (mapping.has(oldChildCode)) continue;
+      const newChildCode = forwardSubAccountCode(oldChildCode, oldParentCode, newParentCode);
+      if (newChildCode && newChildCode !== oldChildCode) {
+        mapping.set(oldChildCode, newChildCode);
+        shiftedCount += 1;
+        queue.push([oldChildCode, newChildCode]);
+      }
+    }
   }
 
   if (mapping.size === 0) return { accounts: accountsList, shiftedCount: 0, mapping };
@@ -954,10 +1036,12 @@ export function shiftAccountsForInsertion(
   // Abort if any shifted code collides with an unshifted account (e.g. a header or another type).
   const beingShiftedAway = new Set(mapping.keys());
   const allIds = new Set(accountsList.map(a => String(a.id)));
+  const seenTargets = new Set<string>();
   for (const newCode of mapping.values()) {
-    if (allIds.has(newCode) && !beingShiftedAway.has(newCode)) {
+    if (seenTargets.has(newCode) || (allIds.has(newCode) && !beingShiftedAway.has(newCode))) {
       return { accounts: accountsList, shiftedCount: 0, mapping: new Map() };
     }
+    seenTargets.add(newCode);
   }
 
   const shiftedAccounts = accountsList.map(account => ({
