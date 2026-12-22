@@ -1165,7 +1165,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                     setApPaymentOpen(true);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-emerald-300 dark:border-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
-                  title="Record payment for open Purchases A/P bills and General Ledger payables"
+                  title="Record payment for open Purchases A/P bills and JV payables"
                 >
                   <Wallet className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                   <span>AP Payment</span>
