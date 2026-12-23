@@ -243,7 +243,7 @@ export function BalanceSheet() {
   const diffPrior = totals.assetsPrior - totals.liabEquityPrior;
   const pctOfAssets = (v: number) => (Math.abs(totals.assetsCur) > 0.004 ? (v / totals.assetsCur) * 100 : null);
 
-  const data = currentClient.bsData || {
+  const rawBsData = currentClient.bsData || {
     companyName: getClientLegalDisplayName(currentClient),
     address:
       [currentClient.street, currentClient.barangay, currentClient.city, currentClient.zipCode]
@@ -258,6 +258,15 @@ export function BalanceSheet() {
     currentLiabilities: [],
     capital: [],
     certifiedBy: '',
+  };
+  const legalDisplayName = getClientLegalDisplayName(currentClient);
+  const savedBsName = String(rawBsData.companyName || '').trim();
+  const data = {
+    ...rawBsData,
+    companyName:
+      !savedBsName || /^new\s+client\s*\d*$/i.test(savedBsName)
+        ? legalDisplayName
+        : savedBsName,
   };
 
   const update = (field: 'companyName' | 'address' | 'reportName', value: string) =>

@@ -374,7 +374,7 @@ export function ProfitAndLoss() {
 
   if (!currentClient || !currentClientId) return null;
 
-  const data = currentClient.plData || {
+  const rawPlData = currentClient.plData || {
     companyName: getClientLegalDisplayName(currentClient),
     address: [currentClient.street, currentClient.barangay, currentClient.city, currentClient.zipCode].filter(Boolean).join(', ') || '',
     reportName: INDUSTRY_REPORT_TITLES[clientIndustry] || 'INCOME STATEMENT',
@@ -383,6 +383,15 @@ export function ProfitAndLoss() {
     costOfRevenue: [],
     operatingExpenses: [],
     provisionForIncomeTax: '0.00',
+  };
+  const legalDisplayName = getClientLegalDisplayName(currentClient);
+  const savedPlName = String(rawPlData.companyName || '').trim();
+  const data = {
+    ...rawPlData,
+    companyName:
+      !savedPlName || /^new\s+client\s*\d*$/i.test(savedPlName)
+        ? legalDisplayName
+        : savedPlName,
   };
 
   const update = (field: 'companyName' | 'address' | 'reportName', value: string) =>

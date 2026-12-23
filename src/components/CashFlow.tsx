@@ -66,10 +66,19 @@ export function CashFlow() {
 
   if (!currentClient || !currentClientId) return null;
 
-  const data = currentClient.cfData || {
+  const rawCfData = currentClient.cfData || {
     companyName: getClientLegalDisplayName(currentClient),
     address: [currentClient.street, currentClient.barangay, currentClient.city, currentClient.zipCode].filter(Boolean).join(', ') || '',
     reportName: 'STATEMENT OF CASH FLOWS',
+  };
+  const legalDisplayName = getClientLegalDisplayName(currentClient);
+  const savedCfName = String(rawCfData.companyName || '').trim();
+  const data = {
+    ...rawCfData,
+    companyName:
+      !savedCfName || /^new\s+client\s*\d*$/i.test(savedCfName)
+        ? legalDisplayName
+        : savedCfName,
   };
 
   const update = (field: 'companyName' | 'address' | 'reportName', value: string) =>
