@@ -395,19 +395,22 @@ export function glAccountCurrentBalance(account: GeneralLedgerAccount): number {
 
 /** Single source of truth for displaying an entity's formal name on reports
  *  (Trial Balance, P&L, Balance Sheet, Invoices, Aging). */
+const isPlaceholderClientName = (val: string): boolean => /^new\s+client\s*\d*$/i.test(val.trim());
+
 export function getClientLegalDisplayName(client: Partial<Client> | null | undefined): string {
   if (!client) return '';
   const trade = String(client.tradeName || '').trim();
   const registered = String(client.registeredName || '').trim();
-  const name = String(client.name || '').trim();
+  const rawName = String(client.name || '').trim();
+  const name = isPlaceholderClientName(rawName) ? '' : rawName;
   const person = [client.firstName, client.middleName, client.lastName]
     .map(v => String(v || '').trim())
     .filter(Boolean)
     .join(' ');
   if (client.taxpayerClassification === 'Individual') {
-    return trade || person || name || registered;
+    return person || trade || registered || name || rawName;
   }
-  return registered || name || trade;
+  return registered || trade || person || name || rawName;
 }
 
 export interface RangeAccountBalance {

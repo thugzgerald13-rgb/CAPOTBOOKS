@@ -336,8 +336,19 @@ export function Extras() {
     }
     const wasNewClient = isNewClient;
     const fileToAttach = birCorFile;
+    const personFullName = [editingClient.firstName, editingClient.middleName, editingClient.lastName]
+      .map(v => String(v || '').trim())
+      .filter(Boolean)
+      .join(' ');
+    const resolvedDisplayName =
+      editingClient.taxpayerClassification === 'Individual'
+        ? (personFullName || String(editingClient.tradeName || '').trim() || String(editingClient.registeredName || '').trim())
+        : (String(editingClient.registeredName || '').trim() || String(editingClient.tradeName || '').trim() || personFullName);
+    const clientToSave: Client = resolvedDisplayName
+      ? { ...editingClient, name: resolvedDisplayName }
+      : editingClient;
     try {
-      await saveClientProfile(editingClient.id, editingClient);
+      await saveClientProfile(clientToSave.id, clientToSave);
       if (wasNewClient && fileToAttach) {
         setBirCorStatus('Saving the COR / 2303 with the client record…');
         try {

@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Clock3, FileDown, Printer, Users } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { useAccounting } from '../context/AccountingContext';
+import { getClientLegalDisplayName } from '../lib/accountingBalances';
 import { usePermission } from '../lib/teamPermissions';
 import { printReportPage } from '../lib/reportPrint';
 import { generateCSV } from '../lib/utils';
@@ -75,7 +76,7 @@ export function AgingReports() {
   const partyLabel = partyType === 'customer' ? 'Customer' : 'Supplier';
   const exportRows: any[][] = [
     [reportTitle],
-    ['Business', currentClient?.name || ''],
+    ['Business', getClientLegalDisplayName(currentClient) || currentClient?.name || ''],
     ['As of', asOfDate],
     ['Aging basis', 'Posting / invoice date; Current = 0–30 days'],
     [],
@@ -148,7 +149,7 @@ export function AgingReports() {
 
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-xs uppercase tracking-wider font-bold text-slate-500">{currentClient.name}</div>
+            <div className="text-xs uppercase tracking-wider font-bold text-slate-500">{getClientLegalDisplayName(currentClient) || currentClient.name}</div>
             <h2 className="text-lg font-black text-slate-800 dark:text-slate-100">{reportTitle}</h2>
             <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">As of {asOfDate} · {filteredParties.length} {partyLabel.toLowerCase()}{filteredParties.length === 1 ? '' : 's'} · {filteredItems.length} open item{filteredItems.length === 1 ? '' : 's'}</div>
           </div>
