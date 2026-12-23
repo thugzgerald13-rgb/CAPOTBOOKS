@@ -11,7 +11,7 @@ import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
 import { useEntitlements, isFreeTierOnly, hasPaidOnlyFeature } from '../lib/subscription';
 import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
 import { ApPaymentModal, computeOpenApBills } from './ApPaymentModal';
-import { PettyCashReplenishmentModal, computeUnreplenishedPettyCash } from './PettyCashReplenishmentModal';
+import { PettyCashReplenishmentModal, computeUnreplenishedPettyCash, getPurchasePcvNo, suggestNextPcvNo } from './PettyCashReplenishmentModal';
 import { isFeatureExplicitlyEnabled, isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, inferNormalSide } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
@@ -818,7 +818,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
             date: r.date,
             paymentMethod: r.paymentMethod,
             bankName: r.paymentMethod === 'Check' ? r.bankName : null,
-            checkNumber: r.paymentMethod === 'Check' ? r.checkNumber : null,
+            checkNumber: (r.paymentMethod === 'Check' || r.paymentMethod === 'Petty Cash') ? (r.checkNumber.trim() || null) : null,
             invoiceNo: r.invoiceNo,
             supplierTin: r.supplierTin,
             supplierName: r.supplierName.trim(),
@@ -953,7 +953,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
       date: formattedDate,
       paymentMethod: effectivePaymentMethod,
       bankName: effectivePaymentMethod === 'Check' ? bankName : null,
-      checkNumber: effectivePaymentMethod === 'Check' ? checkNumber : null,
+      checkNumber: (effectivePaymentMethod === 'Check' || effectivePaymentMethod === 'Petty Cash') ? (checkNumber.trim() || null) : null,
       invoiceNo: invoiceNo.trim(),
       supplierTin: supplierTin.trim(),
       supplierName: supplierName.trim(),
@@ -1350,6 +1350,34 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                   <input type="text" value={checkNumber} onChange={e => setCheckNumber(e.target.value)} placeholder="e.g. 0001234" className="form-input font-mono bg-amber-50/60 dark:bg-amber-900/10 border-amber-200 dark:border-amber-800" />
                 </div>
               </>
+            )}
+
+            {/* Petty Cash Voucher (PCV) Number */}
+            {paymentMethod === 'Petty Cash' && (
+              <div className="lg:col-span-3">
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="form-label !mb-0 text-teal-800 dark:text-teal-300">
+                    PCV No. (Petty Cash Voucher #)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setCheckNumber(suggestNextPcvNo(currentClient?.purchases || [], date))}
+                    className="text-[11px] font-bold text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                  >
+                    Auto-fill next PCV #
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={checkNumber}
+                  onChange={e => setCheckNumber(e.target.value)}
+                  placeholder={`e.g. ${suggestNextPcvNo(currentClient?.purchases || [], date)}`}
+                  className="form-input font-mono bg-teal-50/60 dark:bg-teal-950/20 border-teal-200 dark:border-teal-800"
+                />
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                  Assign the same PCV # to group multiple receipts under one Petty Cash Voucher for replenishment tracking.
+                </p>
+              </div>
             )}
 
             {/* Supplier & Invoice Block (hidden when Multi-Entry grid is active on Other Payments) */}
@@ -1807,6 +1835,15 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                                     <input type="text" value={row.checkNumber} onChange={e => updateMultiRow(row.id, 'checkNumber', e.target.value)} placeholder="Chk # *" className="form-input font-mono !py-1 !text-[11px] !px-1.5 w-1/2" />
                                   </div>
                                 )}
+                                {row.paymentMethod === 'Petty Cash' && (
+                                  <input
+                                    type="text"
+                                    value={row.checkNumber}
+                                    onChange={e => updateMultiRow(row.id, 'checkNumber', e.target.value)}
+                                    placeholder="PCV # (e.g. PCV-2026-001)"
+                                    className="form-input font-mono !py-1 !text-[11px] !px-1.5 w-full bg-teal-50/60 dark:bg-teal-950/20 border-teal-200 dark:border-teal-800"
+                                  />
+                                )}
                               </td>
                               <td className="px-2 py-1.5">
                                 <Combobox
@@ -2011,6 +2048,11 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                               <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300' : String(row.paymentMethod || '').toLowerCase() === 'petty cash' ? 'bg-teal-100 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
                                 {String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'On Account (A/P)' : (row.paymentMethod || '—')}
                               </span>
+                              {getPurchasePcvNo(row) && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800/70">
+                                  {getPurchasePcvNo(row)}
+                                </span>
+                              )}
                               {row.isRecurring && (
                                 <span
                                   title={row.nextDate ? `Next recurring expense: ${row.nextDate}` : 'Recurring expense'}

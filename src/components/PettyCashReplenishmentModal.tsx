@@ -14,6 +14,7 @@ export interface PettyCashReplenishmentModalProps {
 
 export interface UnreplenishedPettyCashItem {
   purchaseId: string;
+  pcvNo: string;
   date: string;
   reference: string;
   payee: string;
@@ -53,6 +54,31 @@ const extractReplenishedIds = (text?: string | null): string[] => {
   return ids;
 };
 
+export function getPurchasePcvNo(p: Purchase): string {
+  if (normalizeText(p.paymentMethod) !== 'petty cash') return '';
+  const direct = String(p.checkNumber || '').trim();
+  if (direct) return direct;
+  const m = String((p as any).transactionDetails || '').match(/\[PCV:([^\]]+)\]/i);
+  return m ? m[1].trim() : '';
+}
+
+export function suggestNextPcvNo(purchases: Purchase[] = [], dateStr?: string): string {
+  const yr = String(dateStr || getLocalTodayIso()).slice(0, 4) || String(new Date().getFullYear());
+  const prefix = `PCV-${yr}-`;
+  let maxSeq = 0;
+  for (const p of purchases) {
+    if ((p as any).isVoided || (p as any).is_voided) continue;
+    const pcv = getPurchasePcvNo(p);
+    if (!pcv) continue;
+    const m = pcv.match(new RegExp(`^PCV-${yr}-(\\d+)$`, 'i')) || pcv.match(/(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(3, '0')}`;
+}
+
 export function computeUnreplenishedPettyCash(client: Client | null | undefined): UnreplenishedPettyCashItem[] {
   if (!client) return [];
   const activePurchases = (client.purchases || []).filter((p) => !(p as any).isVoided && !(p as any).is_voided);
@@ -75,6 +101,7 @@ export function computeUnreplenishedPettyCash(client: Client | null | undefined)
     if (netCashOut <= 0.004) continue;
     items.push({
       purchaseId: pid,
+      pcvNo: getPurchasePcvNo(p),
       date: String(p.date || ''),
       reference: String(p.invoiceNo || ''),
       payee: String(p.supplierName || 'Petty Cash Expense'),
@@ -84,7 +111,11 @@ export function computeUnreplenishedPettyCash(client: Client | null | undefined)
     });
   }
 
-  return items.sort((a, b) => String(a.date || '').localeCompare(String(b.date || '')));
+  return items.sort((a, b) => {
+    const d = String(a.date || '').localeCompare(String(b.date || ''));
+    if (d !== 0) return d;
+    return String(a.pcvNo || '').localeCompare(String(b.pcvNo || ''));
+  });
 }
 
 const findCoaMatch = (
@@ -191,6 +222,7 @@ export function PettyCashReplenishmentModal({ open, onClose, onPosted }: PettyCa
     if (!q) return unreplenishedItems;
     return unreplenishedItems.filter(
       (i) =>
+        i.pcvNo.toLowerCase().includes(q) ||
         i.payee.toLowerCase().includes(q) ||
         i.reference.toLowerCase().includes(q) ||
         i.accountTitle.toLowerCase().includes(q) ||
@@ -286,9 +318,11 @@ export function PettyCashReplenishmentModal({ open, onClose, onPosted }: PettyCa
         selectedItems.length > 0
           ? `[PCF-REPLENISH:${selectedItems.map((i) => i.purchaseId).join(',')}]`
           : '';
+      const uniquePcvs = Array.from(new Set(selectedItems.map((i) => i.pcvNo).filter(Boolean)));
+      const pcvSummary = uniquePcvs.length > 0 ? ` — ${uniquePcvs.join(', ')}` : '';
       const modeLabel =
         selectedItems.length > 0
-          ? `Petty Cash Replenishment (${selectedItems.length} ${selectedItems.length === 1 ? 'PCV' : 'PCVs'})`
+          ? `Petty Cash Replenishment (${selectedItems.length} ${selectedItems.length === 1 ? 'item' : 'items'}${pcvSummary})`
           : 'Petty Cash Fund Establishment / Top-Up';
 
       if (varianceAmt > 0) {
@@ -528,7 +562,7 @@ export function PettyCashReplenishmentModal({ open, onClose, onPosted }: PettyCa
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search supplier, account, ref..."
+                  placeholder="Search PCV #, supplier, account..."
                   className="w-full pl-8 pr-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100"
                 />
               </div>
@@ -567,8 +601,9 @@ export function PettyCashReplenishmentModal({ open, onClose, onPosted }: PettyCa
                       />
                     </th>
                     <th className="px-3 py-2 text-left">Date</th>
+                    <th className="px-3 py-2 text-left">PCV #</th>
                     <th className="px-3 py-2 text-left">Supplier / Payee</th>
-                    <th className="px-3 py-2 text-left">PCV / Inv #</th>
+                    <th className="px-3 py-2 text-left">Inv / OR #</th>
                     <th className="px-3 py-2 text-left">Expense Account</th>
                     <th className="px-3 py-2 text-right">Amount</th>
                   </tr>
@@ -594,7 +629,16 @@ export function PettyCashReplenishmentModal({ open, onClose, onPosted }: PettyCa
                         <td className="px-3 py-2 font-mono whitespace-nowrap text-slate-600 dark:text-slate-300">
                           {item.date || '—'}
                         </td>
-                        <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[190px]" title={item.payee}>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          {item.pcvNo ? (
+                            <span className="inline-flex px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-teal-100 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300">
+                              {item.pcvNo}
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-slate-400 italic">Unassigned</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[180px]" title={item.payee}>
                           {item.payee}
                         </td>
                         <td className="px-3 py-2 font-mono whitespace-nowrap text-slate-700 dark:text-slate-200">
