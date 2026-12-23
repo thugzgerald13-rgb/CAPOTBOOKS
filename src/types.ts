@@ -233,6 +233,8 @@ export type TaxRegimeBucket = 'regular' | 'exempt' | 'special_gie';
 
 export type TaxpayerClassificationType = 'Individual' | 'Non-Individual' | string;
 
+export type RegularIncomeBusinessTax = 'vat' | 'percentage_tax';
+
 export type TaxpayerSubClassification =
   | 'sole_proprietor'
   | 'professional'
@@ -276,6 +278,7 @@ export interface Client {
   branchCode?: string;
   taxpayerClassification?: string;
   taxpayerSubClassification?: TaxpayerSubClassification;
+  regularIncomeBusinessTax?: RegularIncomeBusinessTax;
   taxpayerTier?: TaxpayerSizeTier;
   incomeTaxRegime?: IncomeTaxRegime;
   deductionMethod?: DeductionMethod;
@@ -559,6 +562,7 @@ export interface BusinessProfile {
   branchCode?: string;
   taxpayerClassification?: TaxpayerClassificationType;
   taxpayerSubClassification?: TaxpayerSubClassification;
+  regularIncomeBusinessTax?: RegularIncomeBusinessTax;
   taxpayerTier?: TaxpayerSizeTier;
   incomeTaxRegime?: IncomeTaxRegime;
   deductionMethod?: DeductionMethod;

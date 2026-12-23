@@ -784,6 +784,35 @@ export function Extras() {
                       </>
                     )}
                   </select>
+                  {(editingClient.taxpayerSubClassification === 'non_profit_mixed' || editingClient.taxpayerSubClassification === 'ecozone') && (
+                    <div className="mt-2.5 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30">
+                      <label className="form-label !mb-1 text-indigo-800 dark:text-indigo-200">
+                        Regular Income Business Tax (Mixed Corp — 1702-MX):
+                      </label>
+                      <select
+                        value={editingClient.regularIncomeBusinessTax || ''}
+                        onChange={e => {
+                          const val = (e.target.value || undefined) as 'vat' | 'percentage_tax' | undefined;
+                          setEditingClient(current => {
+                            if (!current) return current;
+                            return {
+                              ...current,
+                              regularIncomeBusinessTax: val,
+                              percentageTaxRate: val === 'percentage_tax' ? (current.percentageTaxRate ?? 0.03) : current.percentageTaxRate,
+                            };
+                          });
+                        }}
+                        className="form-input"
+                      >
+                        <option value="">Follow VAT Registration Type above</option>
+                        <option value="vat">VATable — 12% Output VAT on Regular Income (Form 2550Q + RELIEF)</option>
+                        <option value="percentage_tax">Non-VAT / Percentage Tax on Regular Income (Form 2551Q)</option>
+                      </select>
+                      <p className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-1">
+                        Applies to the Regular / Taxable Income stream only. Exempt / 5% GIE activities remain exempt from VAT/Percentage Tax.
+                      </p>
+                    </div>
+                  )}
                 </div>
                 <div className="sm:col-span-6">
                   <label className="form-label">EOPT Taxpayer Size Tier (RA 11976):</label>
@@ -871,7 +900,7 @@ export function Extras() {
                   <select
                     value={editingClient.percentageTaxRate !== undefined ? String(editingClient.percentageTaxRate) : ''}
                     onChange={e => setEditingClient({ ...editingClient, percentageTaxRate: e.target.value === '' ? undefined : Number(e.target.value) })}
-                    disabled={editingClient.vatRegistrationType !== 'non-vat'}
+                    disabled={editingClient.vatRegistrationType !== 'non-vat' && editingClient.regularIncomeBusinessTax !== 'percentage_tax'}
                     className="form-input w-full disabled:opacity-50"
                   >
                     <option value="">Default (3% / 0% if 8% Flat)</option>
@@ -1602,6 +1631,32 @@ export function Extras() {
                       </>
                     )}
                   </select>
+                  {(editingBusiness.taxpayerSubClassification === 'non_profit_mixed' || editingBusiness.taxpayerSubClassification === 'ecozone') && (
+                    <div className="mt-2.5 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-800 bg-indigo-50/60 dark:bg-indigo-950/30">
+                      <label className="form-label !mb-1 text-indigo-800 dark:text-indigo-200">
+                        Regular Income Business Tax (Mixed Corp — 1702-MX):
+                      </label>
+                      <select
+                        value={editingBusiness.regularIncomeBusinessTax || ''}
+                        onChange={e => {
+                          const val = (e.target.value || undefined) as 'vat' | 'percentage_tax' | undefined;
+                          setEditingBusiness(current => ({
+                            ...current,
+                            regularIncomeBusinessTax: val,
+                            percentageTaxRate: val === 'percentage_tax' ? (current.percentageTaxRate ?? 0.03) : current.percentageTaxRate,
+                          }));
+                        }}
+                        className="form-input"
+                      >
+                        <option value="">Follow VAT Registration Type above</option>
+                        <option value="vat">VATable — 12% Output VAT on Regular Income (Form 2550Q + RELIEF)</option>
+                        <option value="percentage_tax">Non-VAT / Percentage Tax on Regular Income (Form 2551Q)</option>
+                      </select>
+                      <p className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-1">
+                        Applies to the Regular / Taxable Income stream only. Exempt / 5% GIE activities remain exempt from VAT/Percentage Tax.
+                      </p>
+                    </div>
+                  )}
                 </div>
                 <div className="sm:col-span-4">
                   <label className="form-label">Income Tax Regime / Rate:</label>
@@ -1706,7 +1761,7 @@ export function Extras() {
                   <select
                     value={editingBusiness.incomeTaxRegime === '8_percent_flat' ? '0' : (editingBusiness.percentageTaxRate !== undefined ? String(editingBusiness.percentageTaxRate) : '')}
                     onChange={e => setEditingBusiness({ ...editingBusiness, percentageTaxRate: e.target.value === '' ? undefined : Number(e.target.value) })}
-                    disabled={editingBusiness.vatRegistrationType !== 'non-vat' || editingBusiness.incomeTaxRegime === '8_percent_flat' || editingBusiness.taxpayerSubClassification === 'gpp'}
+                    disabled={(editingBusiness.vatRegistrationType !== 'non-vat' && editingBusiness.regularIncomeBusinessTax !== 'percentage_tax') || editingBusiness.incomeTaxRegime === '8_percent_flat' || editingBusiness.taxpayerSubClassification === 'gpp'}
                     className="form-input disabled:opacity-50"
                   >
                     <option value="">Default (3% Sec. 116)</option>

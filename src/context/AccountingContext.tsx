@@ -460,6 +460,7 @@ const getActiveClientSelectColumns = (): string =>
 type CachedClientProfileFlags = {
   taxpayerClassification?: Client['taxpayerClassification'];
   taxpayerSubClassification?: Client['taxpayerSubClassification'];
+  regularIncomeBusinessTax?: Client['regularIncomeBusinessTax'];
   vatRegistrationType?: Client['vatRegistrationType'];
   incomeTaxRegime?: Client['incomeTaxRegime'];
   deductionMethod?: Client['deductionMethod'];
@@ -491,6 +492,7 @@ const writeClientProfileFlags = (clientId: string, flags: CachedClientProfileFla
       ...prev,
       taxpayerClassification: flags.taxpayerClassification ?? prev.taxpayerClassification,
       taxpayerSubClassification: flags.taxpayerSubClassification !== undefined ? flags.taxpayerSubClassification : prev.taxpayerSubClassification,
+      regularIncomeBusinessTax: flags.regularIncomeBusinessTax !== undefined ? flags.regularIncomeBusinessTax : prev.regularIncomeBusinessTax,
       vatRegistrationType: flags.vatRegistrationType ?? prev.vatRegistrationType,
       booksMode: flags.booksMode ?? prev.booksMode,
       incomeTaxRegime: flags.incomeTaxRegime !== undefined ? flags.incomeTaxRegime : prev.incomeTaxRegime,
@@ -1464,6 +1466,7 @@ export function AccountingProvider({
           defaultAdvanceAccountId: row.default_advance_account_id || undefined, defaultAdvanceAccountTitle: row.default_advance_account_title || undefined,
           vatRegistrationType: row.vat_registration_type || cachedFlags?.vatRegistrationType || 'vat',
           taxpayerSubClassification: row.taxpayer_sub_classification || cachedFlags?.taxpayerSubClassification || undefined,
+          regularIncomeBusinessTax: cachedFlags?.regularIncomeBusinessTax || undefined,
           taxpayerTier: row.taxpayer_tier || cachedFlags?.taxpayerTier || undefined,
           incomeTaxRegime: row.income_tax_regime || cachedFlags?.incomeTaxRegime || undefined,
           deductionMethod: row.deduction_method || cachedFlags?.deductionMethod || undefined,
@@ -1765,6 +1768,7 @@ export function AccountingProvider({
             defaultAdvanceAccountId: row.default_advance_account_id || undefined, defaultAdvanceAccountTitle: row.default_advance_account_title || undefined,
             vatRegistrationType: row.vat_registration_type || cachedFlags?.vatRegistrationType || 'vat',
             taxpayerSubClassification: row.taxpayer_sub_classification || cachedFlags?.taxpayerSubClassification || undefined,
+            regularIncomeBusinessTax: cachedFlags?.regularIncomeBusinessTax || undefined,
             taxpayerTier: row.taxpayer_tier || cachedFlags?.taxpayerTier || undefined,
             incomeTaxRegime: row.income_tax_regime || cachedFlags?.incomeTaxRegime || undefined,
             deductionMethod: row.deduction_method || cachedFlags?.deductionMethod || undefined,

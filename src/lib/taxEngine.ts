@@ -811,6 +811,7 @@ export interface BusinessWorkflowProfile {
   quarterlyItrForm: '1701Q' | '1702Q';
   annualItrForm: '1701' | '1701A' | '1702-RT' | '1702-EX' | '1702-MX';
   businessTaxForm: '2550Q' | '2551Q' | null;
+  regularIncomeBusinessTax?: 'vat' | 'percentage_tax';
   requiredForms: TaxFormCode[];
 }
 
@@ -935,7 +936,20 @@ export function resolveBusinessWorkflow(
   const isTopWithholdingAgent =
     entity?.isTopWithholdingAgent ?? (sizeTier === 'medium' || sizeTier === 'large');
 
-  const isReliefApplicable = vatRegistrationType === 'vat' || vatRegistrationType === 'zero-rated';
+  const isMixedCorp = subClassification === 'non_profit_mixed' || subClassification === 'ecozone';
+  const regularIncomeBusinessTax: 'vat' | 'percentage_tax' | undefined = isMixedCorp
+    ? (entity?.regularIncomeBusinessTax === 'vat' || entity?.regularIncomeBusinessTax === 'percentage_tax'
+        ? entity.regularIncomeBusinessTax
+        : vatRegistrationType === 'vat' || vatRegistrationType === 'zero-rated'
+          ? 'vat'
+          : vatRegistrationType === 'non-vat'
+            ? 'percentage_tax'
+            : undefined)
+    : undefined;
+  const isReliefApplicable =
+    vatRegistrationType === 'vat' ||
+    vatRegistrationType === 'zero-rated' ||
+    (isMixedCorp && regularIncomeBusinessTax === 'vat');
 
   const costSectionLabel =
     industry === 'retail'
@@ -981,12 +995,20 @@ export function resolveBusinessWorkflow(
         ? '1701A'
         : '1701';
 
+  const effectivePctRate =
+    isMixedCorp && regularIncomeBusinessTax === 'percentage_tax'
+      ? (entity?.percentageTaxRate !== undefined ? Number(entity.percentageTaxRate) : 0.03)
+      : percentageTaxRate;
   const businessTaxForm: '2550Q' | '2551Q' | null =
-    vatRegistrationType === 'vat' || vatRegistrationType === 'zero-rated'
+    isMixedCorp && regularIncomeBusinessTax === 'vat'
       ? '2550Q'
-      : vatRegistrationType === 'non-vat' && !isPercentageTaxExempt && percentageTaxRate > 0
+      : isMixedCorp && regularIncomeBusinessTax === 'percentage_tax' && effectivePctRate > 0
         ? '2551Q'
-        : null;
+        : vatRegistrationType === 'vat' || vatRegistrationType === 'zero-rated'
+          ? '2550Q'
+          : vatRegistrationType === 'non-vat' && !isPercentageTaxExempt && percentageTaxRate > 0
+            ? '2551Q'
+            : null;
 
   const requiredForms: TaxFormCode[] = [];
   if (businessTaxForm) requiredForms.push(businessTaxForm);
@@ -1016,6 +1038,7 @@ export function resolveBusinessWorkflow(
     quarterlyItrForm,
     annualItrForm,
     businessTaxForm,
+    regularIncomeBusinessTax,
     requiredForms,
   };
 }
