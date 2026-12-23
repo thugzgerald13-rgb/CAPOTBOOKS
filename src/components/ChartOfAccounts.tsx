@@ -310,26 +310,25 @@ function recodeImportedReviewAccounts(
 
   const takeNumericCode = (type: string): string => {
     const base = TYPE_BASE_CODE[type] ?? 900000;
-    let next = nextByBase.get(base) ?? base;
-    while (next <= base + 9900 && usedIds.has(String(next).padStart(6, '0'))) next += 100;
+    let next = nextByBase.get(base) ?? (base + 10);
+    while (next <= base + 9990 && usedIds.has(String(next).padStart(6, '0'))) next += 10;
     const code = String(Math.min(next, 999999)).padStart(6, '0');
-    nextByBase.set(base, next + 100);
+    nextByBase.set(base, next + 10);
     usedIds.add(code);
     return code;
   };
 
-  // Numeric format: a postable account's code sits under its hierarchy parent, e.g.
-  // ASSETS 100000 > CURRENT ASSETS 110000 > CASH AND CASH EQUIVALENTS 111000 >
-  // postable 111100, 111200, ... (steps of 100 below the parent; finer steps of 10
-  // then 1 only if those 9 slots are taken). Returns null when the parent has no
-  // six-digit numeric code, in which case the type-based code is used instead.
+  // Numeric format: a postable account's code sits under its hierarchy parent in steps of 10,
+  // e.g. 510010, 510020, 510030, ... (falling back to step 1 only if all ten-slots are taken
+  // or when numbering sub-accounts under a 10-step parent).
   const takeCodeUnderParent = (parentId?: string): string | null => {
     if (!parentId || !/^\d{6}$/.test(parentId)) return null;
     const parentNumber = Number(parentId);
     let unit = 1;
     while (unit < 100000 && parentNumber % (unit * 10) === 0) unit *= 10;
-    for (let step = Math.min(unit / 10, 100); step >= 1; step /= 10) {
-      for (let i = 1; i <= 9; i++) {
+    for (let step = Math.min(unit / 10, 10); step >= 1; step /= 10) {
+      const maxSlot = Math.max(9, Math.min(999, Math.floor(unit / step) - 1));
+      for (let i = 1; i <= maxSlot; i++) {
         const code = String(parentNumber + step * i).padStart(6, '0');
         if (!usedIds.has(code)) { usedIds.add(code); return code; }
       }
@@ -568,24 +567,25 @@ function recodeReviewWithHierarchy(
     hierarchy.push({ ...fixed, id: newId, ...(newParentId ? { parentId: newParentId } : { parentId: undefined }) });
   }
 
-  // Assign postable codes under the renumbered parent (step 100, then 10, then 1).
+  // Assign postable codes under the renumbered parent by tens (step 10, then 1).
   const usedIds = new Set<string>(hierarchy.map(a => String(a.id)));
   const takeCodeUnder = (parentCode: string, type: string): string => {
     if (/^\d{6}$/.test(parentCode)) {
       const parentNumber = Number(parentCode);
       let unit = 1;
       while (unit < 100000 && parentNumber % (unit * 10) === 0) unit *= 10;
-      for (let step = Math.min(unit / 10, 100); step >= 1; step /= 10) {
-        for (let i = 1; i <= 9; i++) {
+      for (let step = Math.min(unit / 10, 10); step >= 1; step /= 10) {
+        const maxSlot = Math.max(9, Math.min(999, Math.floor(unit / step) - 1));
+        for (let i = 1; i <= maxSlot; i++) {
           const code = String(parentNumber + step * i).padStart(6, '0');
           if (!usedIds.has(code)) { usedIds.add(code); return code; }
         }
       }
     }
-    // Fallback: type-based base code.
+    // Fallback: type-based base code by tens.
     const base = TYPE_BASE_CODE[type] ?? 900000;
-    let next = base + 100;
-    while (usedIds.has(String(next).padStart(6, '0'))) next += 100;
+    let next = base + 10;
+    while (usedIds.has(String(next).padStart(6, '0'))) next += 10;
     const code = String(Math.min(next, 999999)).padStart(6, '0');
     usedIds.add(code);
     return code;
@@ -646,8 +646,8 @@ function normalizeImportedAccountCode(raw: any, type: string, usedIds: Set<strin
   }
   const base = TYPE_BASE_CODE[type] ?? 900000;
   if (format === 'numeric') {
-    for (let i = 0; i < 1000; i++) {
-      const candidate = String(base + i * 100).slice(-6).padStart(6, '0');
+    for (let i = 1; i <= 9999; i++) {
+      const candidate = String(base + i * 10).slice(-6).padStart(6, '0');
       if (!usedIds.has(candidate)) return { id: candidate, generated: true };
     }
   } else {
