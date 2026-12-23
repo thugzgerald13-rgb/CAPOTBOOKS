@@ -1165,6 +1165,25 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
     if (initialCreate) {
       if (!normalizedRows.length) return;
       const conflictTarget = (table === 'coa_accounts' || table === 'coa_columns') ? 'client_id,id' : 'id';
+      if (table === 'coa_accounts') {
+        const keepIds = new Set(normalizedRows.map(r => String(r.id)));
+        const sanitized = normalizedRows.map(r => {
+          const pid = r.parent_id ? String(r.parent_id) : null;
+          return { ...r, parent_id: pid && pid !== String(r.id) && keepIds.has(pid) ? pid : null };
+        });
+        for (const part of chunk(sanitized.map(r => ({ ...r, parent_id: null })))) {
+          if (!part.length) continue;
+          const { error } = await supabase.from(table).upsert(part, { onConflict: conflictTarget });
+          if (error) throw error;
+        }
+        const withParent = sanitized.filter(r => r.parent_id);
+        for (const part of chunk(withParent)) {
+          if (!part.length) continue;
+          const { error } = await supabase.from(table).upsert(part, { onConflict: conflictTarget });
+          if (error) throw error;
+        }
+        return;
+      }
       for (const part of chunk(normalizedRows)) {
         if (!part.length) continue;
         const { error } = await supabase.from(table).upsert(part, { onConflict: conflictTarget });
@@ -1184,23 +1203,63 @@ const persistNormalizedClient = async (client: Client, userId: string, options: 
       .map((r:any) => String(r.id))
       .filter((id:string) => !currentIds.has(id));
 
-    for (const part of chunk(normalizedRows)) {
-      if (!part.length) continue;
-      const conflictTarget = (table === 'coa_accounts' || table === 'coa_columns') ? 'client_id,id' : 'id';
-      const { error } = await supabase.from(table).upsert(part, { onConflict: conflictTarget });
-      if (error) throw error;
-    }
+    if (table === 'coa_accounts') {
+      const sanitized = normalizedRows.map(r => {
+        const pid = r.parent_id ? String(r.parent_id) : null;
+        return { ...r, parent_id: pid && pid !== String(r.id) && currentIds.has(pid) ? pid : null };
+      });
+      // Pass 1: upsert all kept rows with parent_id = null so all parent rows exist
+      // and no kept row references a stale parent before deletion.
+      for (const part of chunk(sanitized.map(r => ({ ...r, parent_id: null })), 100)) {
+        if (!part.length) continue;
+        const { error } = await supabase.from(table).upsert(part, { onConflict: 'client_id,id' });
+        if (error) throw error;
+      }
+      // Pass 2: restore valid parent_id links on kept rows.
+      const withParent = sanitized.filter(r => r.parent_id);
+      for (const part of chunk(withParent, 100)) {
+        if (!part.length) continue;
+        const { error } = await supabase.from(table).upsert(part, { onConflict: 'client_id,id' });
+        if (error) throw error;
+      }
+      // Pass 3: detach parent_id on stale rows before deleting so coa_accounts_parent_fk cannot fail.
+      for (const part of chunk(staleIds, 100)) {
+        if (!part.length) continue;
+        const { error } = await supabase
+          .from(table)
+          .update({ parent_id: null })
+          .eq('client_id', clientId)
+          .in('id', part);
+        if (error) throw error;
+      }
+      for (const part of chunk(staleIds, 100)) {
+        if (!part.length) continue;
+        const { error } = await supabase
+          .from(table)
+          .delete()
+          .eq('client_id', clientId)
+          .in('id', part);
+        if (error) throw error;
+      }
+    } else {
+      for (const part of chunk(normalizedRows)) {
+        if (!part.length) continue;
+        const conflictTarget = table === 'coa_columns' ? 'client_id,id' : 'id';
+        const { error } = await supabase.from(table).upsert(part, { onConflict: conflictTarget });
+        if (error) throw error;
+      }
 
-    // Delete only rows removed from the current aggregate.  Never perform a
-    // blanket client-wide delete.
-    for (const part of chunk(staleIds, 100)) {
-      if (!part.length) continue;
-      const { error } = await supabase
-        .from(table)
-        .delete()
-        .eq('client_id', clientId)
-        .in('id', part);
-      if (error) throw error;
+      // Delete only rows removed from the current aggregate.  Never perform a
+      // blanket client-wide delete.
+      for (const part of chunk(staleIds, 100)) {
+        if (!part.length) continue;
+        const { error } = await supabase
+          .from(table)
+          .delete()
+          .eq('client_id', clientId)
+          .in('id', part);
+        if (error) throw error;
+      }
     }
 
     // Keep the delta-sync cache consistent with this write. A DELETE is
@@ -2731,16 +2790,36 @@ export function AccountingProvider({
     if (!user || !currentClientId) {
       throw new Error('Not signed in or no client selected — please sign in and try again.');
     }
-    const rows = accounts.map(a => {
+    const rawRows = accounts.map(a => {
       const { id, name, type, normalSide, parentId, hidden, openingBalance, ...custom } = a;
-      return { id: String(id), client_id: currentClientId, name: name || '', type: type || '', normal_side: normalSide || null, parent_id: parentId || null, hidden: !!hidden, opening_balance: Number(openingBalance || 0), custom_values: custom };
+      return { id: String(id), client_id: currentClientId, name: name || '', type: type || '', normal_side: normalSide || null, parent_id: parentId ? String(parentId) : null, hidden: !!hidden, opening_balance: Number(openingBalance || 0), custom_values: custom };
     });
+    const keep = new Set(rawRows.map(r => r.id));
+    const rows = rawRows.map(r => ({
+      ...r,
+      parent_id: r.parent_id && r.parent_id !== r.id && keep.has(r.parent_id) ? r.parent_id : null,
+    }));
     const { data: existing, error: readError } = await supabase.from('coa_accounts').select('id').eq('client_id', currentClientId);
     if (readError) throw readError;
-    const keep = new Set(rows.map(r => r.id));
     const stale = (existing || []).map((r: any) => String(r.id)).filter(id => !keep.has(id));
-    for (const part of chunk(rows, 100)) {
+    // Pass 1: upsert all rows with parent_id = null so every parent exists and no kept row points to a stale parent.
+    for (const part of chunk(rows.map(r => ({ ...r, parent_id: null })), 100)) {
       const { error } = await supabase.from('coa_accounts').upsert(part, { onConflict: 'client_id,id' });
+      if (error) throw error;
+    }
+    // Pass 2: restore valid parent_id links now that all parent rows exist.
+    const rowsWithParent = rows.filter(r => r.parent_id);
+    for (const part of chunk(rowsWithParent, 100)) {
+      const { error } = await supabase.from('coa_accounts').upsert(part, { onConflict: 'client_id,id' });
+      if (error) throw error;
+    }
+    // Pass 3: clear parent_id on stale rows before deleting so coa_accounts_parent_fk cannot be violated.
+    for (const part of chunk(stale, 100)) {
+      const { error } = await supabase
+        .from('coa_accounts')
+        .update({ parent_id: null })
+        .eq('client_id', currentClientId)
+        .in('id', part);
       if (error) throw error;
     }
     for (const part of chunk(stale, 100)) {
