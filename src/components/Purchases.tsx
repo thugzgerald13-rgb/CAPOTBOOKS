@@ -6,11 +6,12 @@ import { Modal } from './ui/Modal';
 import { Combobox } from './ui/Combobox';
 import { useAccounting } from '../context/AccountingContext';
 import { formatTIN, MONTHS, getLocalTodayIso } from '../lib/utils';
-import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw, FileSpreadsheet, Wallet } from 'lucide-react';
+import { ShoppingCart, Plus, Trash2, X, Paperclip, Upload, FileText, Image as ImageIcon, Pencil, AlertCircle, CheckCircle2, Lock, RefreshCw, FileSpreadsheet, Wallet, Coins } from 'lucide-react';
 import { addIntervalISO, type RecurrenceFrequency } from '../lib/glPosting';
 import { useEntitlements, isFreeTierOnly, hasPaidOnlyFeature } from '../lib/subscription';
 import { PaidBulkTemplateImportModal } from './PaidBulkTemplateImportModal';
 import { ApPaymentModal, computeOpenApBills } from './ApPaymentModal';
+import { PettyCashReplenishmentModal, computeUnreplenishedPettyCash } from './PettyCashReplenishmentModal';
 import { isFeatureExplicitlyEnabled, isFeatureVisible, useFeatureVisibility } from '../lib/featureVisibility';
 import { getDefaultAccountsForIndustry, getPostableCoaAccounts, inferNormalSide } from '../lib/journalDefaults';
 import { ATC_SCHEDULE } from '../lib/atcSchedule';
@@ -178,6 +179,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
     { value: 'Cash', label: 'Cash', permission: 'cash' },
     { value: 'Check', label: 'Check', permission: 'check' },
     { value: 'E-payments', label: 'E-payments / Bank Transfer', permission: 'bank_transfer' },
+    { value: 'Petty Cash', label: 'Petty Cash', permission: 'cash' },
     { value: 'On Account', label: 'On Account (A/P)', permission: 'credit' },
   ].filter((option) => canPurchaseDropdown('payment_method', option.permission));
 
@@ -192,6 +194,8 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
   const [apPaymentBillId, setApPaymentBillId] = useState<string | number | null>(null);
   const openApBills = useMemo(() => computeOpenApBills(currentClient), [currentClient]);
   const openApById = useMemo(() => new Map(openApBills.map((item) => [item.billId, item])), [openApBills]);
+  const [pettyCashOpen, setPettyCashOpen] = useState(false);
+  const unreplenishedPettyCash = useMemo(() => computeUnreplenishedPettyCash(currentClient), [currentClient]);
 
   // Hide Withholding Tax (EWT) fields unless 0619-E / 1601-EQ is in Additional BIR Forms
   // OR Top Withholding Agent is enabled in Client / Business Profiles.
@@ -1176,6 +1180,22 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                   )}
                 </button>
               )}
+              {canPurchaseAction('add') && (
+                <button
+                  type="button"
+                  onClick={() => setPettyCashOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border border-teal-300 dark:border-teal-700 bg-teal-50 hover:bg-teal-100 dark:bg-teal-950/30 dark:hover:bg-teal-950/50 text-teal-800 dark:text-teal-200 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                  title="View Petty Cash Fund balance, establish/top up fund, or replenish unreplenished petty cash expenses"
+                >
+                  <Coins className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>Petty Cash</span>
+                  {unreplenishedPettyCash.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full text-[10px] font-extrabold bg-teal-600 text-white leading-none">
+                      {unreplenishedPettyCash.length}
+                    </span>
+                  )}
+                </button>
+              )}
               {(canViewInvoiced || canViewOtherPayments) && (
                 <div role="tablist" aria-label="Expense entry type" className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-900 p-1 border border-slate-200 dark:border-slate-700">
                   {canViewInvoiced && (
@@ -1988,7 +2008,7 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                           <td className="px-4 py-2.5 whitespace-nowrap">
                             <div className="flex items-center gap-1">
                               <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">{row.vatType || '—'}</span>
-                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300' : String(row.paymentMethod || '').toLowerCase() === 'petty cash' ? 'bg-teal-100 dark:bg-teal-950/50 text-teal-800 dark:text-teal-300' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}`}>
                                 {String(row.paymentMethod || '').toLowerCase() === 'on account' ? 'On Account (A/P)' : (row.paymentMethod || '—')}
                               </span>
                               {row.isRecurring && (
@@ -2085,6 +2105,15 @@ export function Purchases({ embedded = false, mode = 'invoiced', editPurchase = 
                 ? 'AP Payment posted (DR Payable Account / CR Cash).'
                 : `${count} AP Payments posted (DR Payable Account / CR Cash).`,
             );
+          }}
+        />
+      )}
+      {!embedded && (
+        <PettyCashReplenishmentModal
+          open={pettyCashOpen}
+          onClose={() => setPettyCashOpen(false)}
+          onPosted={() => {
+            toast.success('Petty Cash replenishment posted (DR Petty Cash Fund / CR Cash).');
           }}
         />
       )}

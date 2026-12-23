@@ -389,6 +389,16 @@ function resolveCashAccount(accounts: CoaAccount[]): CoaAccount | undefined {
   return candidates.length === 1 ? candidates[0] : undefined;
 }
 
+function resolvePettyCashAccount(accounts: CoaAccount[]): CoaAccount | undefined {
+  const exact = (label: string) => accounts.find(a => normalize(a.name) === normalize(label));
+  const direct = exact('Petty Cash Fund') || exact('Petty Cash');
+  if (direct) return direct;
+  return accounts.find(a => {
+    const n = normalize(a.name);
+    return n.includes('petty cash') || n.includes('petty');
+  });
+}
+
 // The CRJ "Sales" column credits the primary revenue account. Industry preset
 // charts ship with several revenue accounts (Retail Sales, Service Revenue,
 // …), so fuzzy-matching the bare word "Sales" ties and drops the column.
@@ -1037,12 +1047,15 @@ function postPurchases(client: Client, accounts: CoaAccount[]): Posting[] {
 
     if (cashDue > 0) {
       const isOnAccount = !p.paymentMethod || p.paymentMethod === 'On Account';
+      const isPettyCash = String(p.paymentMethod || '').trim().toLowerCase() === 'petty cash';
       const creditAcct = isOnAccount
         ? findAccountByLabel('Accounts Payable', accounts)
-        : resolveCashAccount(accounts);
+        : isPettyCash
+          ? (resolvePettyCashAccount(accounts) || resolveCashAccount(accounts))
+          : resolveCashAccount(accounts);
       postings.push({
         accountId: creditAcct ? creditAcct.id : SUSPENSE_ACCOUNT_ID,
-        entry: makeLeg(`purchase:${p.id}:credit`, 'credit', cashDue, p.date, creditAcct ? particulars : `[Unmapped: ${isOnAccount ? 'Accounts Payable' : 'Cash'}] ${particulars}`, ref, 'Purchases',
+        entry: makeLeg(`purchase:${p.id}:credit`, 'credit', cashDue, p.date, creditAcct ? particulars : `[Unmapped: ${isOnAccount ? 'Accounts Payable' : isPettyCash ? 'Petty Cash Fund' : 'Cash'}] ${particulars}`, ref, 'Purchases',
           isOnAccount && p.supplierName ? { name: p.supplierName, type: 'supplier' } : undefined),
       });
     }
@@ -1281,7 +1294,7 @@ function cashPurchasesToCdjEntries(client: Client): JournalEntry[] {
   };
 
   return (client.purchases || [])
-    .filter(p => !(p as any)?.isVoided && !(p as any)?.is_voided && !!p.paymentMethod && p.paymentMethod !== 'On Account')
+    .filter(p => !(p as any)?.isVoided && !(p as any)?.is_voided && !!p.paymentMethod && p.paymentMethod !== 'On Account' && String(p.paymentMethod).trim().toLowerCase() !== 'petty cash')
     .map(p => {
       const net = (Number(p.amount) || 0) + (Number(p.exemptAmount) || 0) + (Number(p.zeroRatedAmount) || 0);
       const tax = Number(p.inputTax) || 0;
@@ -2142,6 +2155,7 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
   const particulars = String(purchase?.transactionDetails || purchase?.accountTitle || supplierName || 'Purchase transaction').trim();
   const paymentMethod = String(purchase?.paymentMethod || '').trim().toLowerCase();
   const isAp = !paymentMethod || paymentMethod.includes('account');
+  const isPettyCash = paymentMethod === 'petty cash';
 
   const lines: DbGlPostingLine[] = [];
 
@@ -2217,7 +2231,9 @@ export function buildDbGlLinesForPurchase(purchase: any, accounts: CoaAccount[])
   const netPayable = round2(totalGross - whtAmount);
   const creditAcctId = isAp
     ? resolveDbAccountId('Accounts Payable', accounts, '211100', ['Accounts Payable', 'Payable'])
-    : resolveDbAccountId(purchase?.bankName || purchase?.paymentMethod, accounts, '111100', ['Cash in Bank', 'Cash on Hand', 'Cash']);
+    : isPettyCash
+      ? resolveDbAccountId('Petty Cash Fund', accounts, '111200', ['Petty Cash Fund', 'Petty Cash', 'Cash on Hand', 'Cash'])
+      : resolveDbAccountId(purchase?.bankName || purchase?.paymentMethod, accounts, '111100', ['Cash in Bank', 'Cash on Hand', 'Cash']);
 
   if (netPayable > 0) {
     lines.push({
