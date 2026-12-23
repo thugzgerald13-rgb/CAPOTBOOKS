@@ -1289,7 +1289,7 @@ export function Extras() {
           </div>
         ) : (
           <>
-             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+             <div className="grid grid-cols-1 gap-4">
               {(Object.values(clients) as Client[])
                 .filter((client: Client) => {
                   if (client.id === ownerClientId) return false;
